@@ -14,9 +14,11 @@
     "flows/**/*.ts",
     "desktop/**/*.ts",
     "safari/**/*.mts",
+    "bench/**/*.ts",
     "global-setup.ts",
     "storage.ts",
     "playwright.config.ts",
-    "playwright.desktop.config.ts"
+    "playwright.desktop.config.ts",
+    "playwright.bench.config.ts"
   ]
 }

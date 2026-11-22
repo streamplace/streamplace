@@ -13,7 +13,6 @@ import LoginForm from "./login-form";
 export default function Login() {
   const { theme } = useTheme();
   const closeLoginModal = useStore((state) => state.closeLoginModal);
-  const openPdsModal = useStore((state) => state.openPdsModal);
   const userProfile = useUserProfile();
   const navigation = useNavigation();
   const isReady = useIsReady();
@@ -113,7 +112,7 @@ export default function Login() {
               },
             ]}
           >
-            <LoginForm onOpenPdsModal={openPdsModal} />
+            <LoginForm />
           </View>
         </View>
       </ScrollView>

@@ -13,14 +13,9 @@ import LoginForm from "./login-form";
 interface LoginModalProps {
   visible: boolean;
   onClose: () => void;
-  onOpenPdsModal: () => void;
 }
 
-export default function LoginModal({
-  visible,
-  onClose,
-  onOpenPdsModal,
-}: LoginModalProps) {
+export default function LoginModal({ visible, onClose }: LoginModalProps) {
   const { theme } = useTheme();
   const { t } = useTranslation("common");
 
@@ -85,11 +80,7 @@ export default function LoginModal({
                 <X color={theme.colors.text3} size={20} />
               </TouchableOpacity>
             </View>
-            <LoginForm
-              onSuccess={onClose}
-              onCloseModal={onClose}
-              onOpenPdsModal={onOpenPdsModal}
-            />
+            <LoginForm onSuccess={onClose} />
           </ScrollView>
         </View>
       </KeyboardAvoidingView>

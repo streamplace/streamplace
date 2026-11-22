@@ -23,6 +23,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Alert, Linking, Platform, Pressable, View } from "react-native";
 import { useStore } from "store";
 import { useLogin } from "store/hooks";
+import { LoginQr } from "./login-qr";
+import { OrDivider } from "./or-divider";
+import { useQrLogin } from "./use-qr-login";
+
+const QR_SIZE = 160;
 
 interface LoginFormProps {
   onSuccess?: () => void;
@@ -46,6 +51,7 @@ export default function LoginForm({
   const [handle, setHandle] = useState("");
   const [imageLoading, setImageLoading] = useState(false);
   const [blueskyPermissions, setBlueskyPermissions] = useState(true);
+  const qrUrl = useQrLogin(blueskyPermissions);
   const url = useStore((state) => state.url);
   const { actors } = useActorTypeahead(url, handle);
 
@@ -131,6 +137,28 @@ export default function LoginForm({
 
   return (
     <>
+      {qrUrl !== null && (
+        <View style={[zero.gap.all[4], zero.mb[4]]}>
+          <View
+            testID="login-qr"
+            style={[zero.layout.flex.alignCenter, zero.gap.all[3]]}
+          >
+            <View
+              style={[
+                zero.layout.flex.alignCenter,
+                zero.layout.flex.justifyCenter,
+                { width: QR_SIZE, height: QR_SIZE },
+              ]}
+            >
+              {qrUrl ? <LoginQr value={qrUrl} size={QR_SIZE} /> : <Loader />}
+            </View>
+            <Text size="sm" color="muted">
+              {t("login-scan-qr")}
+            </Text>
+          </View>
+          <OrDivider />
+        </View>
+      )}
       <View
         style={[
           zero.layout.flex.row,

@@ -753,6 +753,13 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 				tlsEnv.StationURL(), httpAddr, bridgeURL, filepath.Join(tlsEnv.dir, "atmoq.log"), local.dataDir, dataDir, tlsEnv.auditPath, unrelated.did, unrelated.handle, unrelated.accessJWT, env.PDSURL, env.PLCURL)
 		} else {
 			vars += fmt.Sprintf("SERVER_HTTPS_URL=%s\nE2E_STATION_DATA_DIR=%s\n", tlsEnv.StationURL(), dataDir)
+			if appBundleID != "" {
+				requestURI, err := tlsEnv.qrLoginPAR(ctx)
+				if err != nil {
+					return fmt.Errorf("prepare e2e QR authorization request: %w", err)
+				}
+				vars += fmt.Sprintf("E2E_QR_REQUEST_URI=%s\n", requestURI)
+			}
 		}
 	}
 	if preliveOut != nil {

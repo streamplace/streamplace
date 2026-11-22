@@ -70,7 +70,11 @@ export const createPlatformSlice: StateCreator<
       const redirectUrl = getNativeOAuthRedirectUrl(
         Constants.expoConfig?.scheme,
       );
-      const res = await openAuthSessionAsync(url, redirectUrl);
+      // Expo 58's proxy task can reopen a stale Custom Tab after cancellation.
+      // Keep the direct-launch behavior used before the native upgrade.
+      const res = await openAuthSessionAsync(url, redirectUrl, {
+        useProxyActivity: false,
+      });
       set({ status: "idle" });
       if (res.type === "success") {
         await get().oauthCallback(res.url);

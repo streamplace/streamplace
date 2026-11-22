@@ -97,6 +97,7 @@ var StatefulDBModels = []any{
 	ViewCountWindow{},
 	Lease{},
 	AccessGrant{},
+	QRLogin{},
 }
 
 var NoPostgresDatabaseCode = "3D000"

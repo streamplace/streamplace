@@ -82,7 +82,7 @@ require (
 	github.com/streamplace/atproto-oauth-golang v0.0.0-20260908211910-e9bac3356167
 	github.com/streamplace/glex v0.0.0-20261110173921-131d6139e2d5
 	github.com/streamplace/muxl/go v0.3.7-0.20261208194043-2037eeb93c36
-	github.com/streamplace/oatproxy v0.0.0-20261012003324-43c7ac5473f7
+	github.com/streamplace/oatproxy v0.0.0-20261122224400-884d72274e27
 	github.com/stretchr/testify v1.12.1
 	github.com/tdewolff/canvas v0.0.0-20260923214215-09804640d00c
 	github.com/tus/tusd/v2 v2.10.1

@@ -343,5 +343,7 @@ Remove the hosts entry after the run. To remove the HTTPS relay, run
 `sudo bash hack/e2e-https-macos.sh uninstall`. The runner deletes its
 disposable simulator and only installs the harness CA there. Logs and failure
 screenshots go to `js/e2e-web/test-results/safari` by default; set
-`E2E_ARTIFACTS` to change that path. SafariDriver does not show the software
-keyboard, so this test does not exercise keyboard layout or autocorrect.
+`E2E_ARTIFACTS` to change that path. The test fills fields through Safari's
+editor because [WebKit #322938](https://bugs.webkit.org/show_bug.cgi?id=322938)
+can make Send Keys silently drop text on iOS. It still taps Send through
+WebDriver, but does not cover the software keyboard or autocorrect.

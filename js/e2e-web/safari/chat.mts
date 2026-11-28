@@ -150,8 +150,17 @@ async function find(selector: string) {
 
 const visible = (selector: string) => until(selector, () => find(selector));
 const click = (element: string) => send(`${element}/click`, {});
-const type = async (selector: string, text: string) => {
-  await send(`${await visible(selector)}/value`, { text });
+const fill = async (selector: string, value: string) => {
+  const element = await visible(selector);
+  // WebKit #322938: iOS Send Keys can report success without inserting text.
+  // Insert through the editor so React receives the browser's input event.
+  const inserted = await send<boolean>("/execute/sync", {
+    script: `const [el, value] = arguments;
+      el.focus();
+      return document.execCommand("insertText", false, value) && el.value === value;`,
+    args: [{ [elementKey]: element.slice("/element/".length) }, value],
+  });
+  assert(inserted, `Safari did not fill ${selector}`);
 };
 const id = (name: string) => `[data-testid="${name}"]`;
 const text = (value: string) => `//*[text()=${JSON.stringify(value)}]`;
@@ -168,13 +177,13 @@ try {
   // The bundled Expo web app defaults to its own origin.
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);
-  await type(input("login-handle"), handle);
+  await fill(input("login-handle"), handle);
   await click(await visible(id("login-submit")));
   await until(
     "PDS sign-in page",
     async () => new URL(await url()).origin === pds,
   );
-  await type('input[type="password"]', password);
+  await fill('input[type="password"]', password);
   await click(await visible(button("sign in", "next")));
   const consent = await until("PDS consent or OAuth callback", async () => {
     if (new URL(await url()).origin === station) return null;
@@ -190,7 +199,7 @@ try {
   await visible(text("Now streaming - e2e test stream"));
   const message = `hello from iPhone Safari ${Date.now()}`;
   const chatMessage = `//*[@data-testid="chat-list"]${text(message)}`;
-  await type(chatInput, message);
+  await fill(chatInput, message);
   const sendButton = await until("chat composer to be ready", async () => {
     const element = await find(id("chat-send"));
     return (

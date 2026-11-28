@@ -85,7 +85,7 @@ tags:
           centerElement: true
       - tapOn: "^Delete draft$"
       - extendedWaitUntil:
-          visible: "^Edit e2e test video$"
+          visible: "^My Videos$"
           timeout: 30000
       - launchApp
       - extendedWaitUntil:

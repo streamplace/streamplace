@@ -122,6 +122,7 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 	// Rebuild the local media.origin index from the server repo. With
 	// recover=true, also restore missing origins for stored, indexed VODs.
 	router.POST("/reindex-origins", a.HandleReindexOrigins(ctx))
+	router.POST("/withdraw-origin", a.HandleWithdrawOrigin(ctx))
 
 	router.Handler("GET", "/metrics", promhttp.Handler())
 

@@ -182,6 +182,7 @@ type Model interface {
 	GetVideoView(ctx context.Context, uri string) (*placestream.MediaGetVideo_VideoView, error)
 	GetVideoList(ctx context.Context, repoDID string, limit int, cursor string, hostedByServerDID string) (placestream.MediaGetVideoList_Output, error)
 	WalkVideoContentBlobs(ctx context.Context, visit func(string) error) error
+	GetStationVideoList(ctx context.Context, repoDID string, limit int, cursor string, allowed StationVideoFilter) (placestream.MediaGetVideoList_Output, error)
 
 	CreateVodComment(ctx context.Context, comment *VodComment) error
 	DeleteVodComment(ctx context.Context, uri string, deletedAt *time.Time) error

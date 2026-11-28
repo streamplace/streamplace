@@ -188,7 +188,7 @@ func TestReindexOriginsRecoversStoredVODs(t *testing.T) {
 	putHostedVideo(t, mod, videos+"incomplete", tracks+"incomplete", incompleteCID)
 	putHostedVideo(t, mod, videos+"remote", tracks+"remote", bdasl.CID([]byte("another node's video")))
 	putHostedVideo(t, mod, videos+"z-old", tracks+"old", oldCID)
-	require.NoError(t, vod.PublishOrigin(ctx, cli, existingCID, 123, "video/mp4"))
+	require.NoError(t, vod.PublishNodeOrigin(ctx, cli, existingCID, 123))
 
 	remote, err := mod.GetVideoByURI(ctx, videos+"remote")
 	require.NoError(t, err)

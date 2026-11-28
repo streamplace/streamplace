@@ -1637,6 +1637,7 @@ export function UploadVideoScreen() {
         await agent.client.call(place.stream.vod.updateDraft, {
           uri: draftUri_,
           ...fields,
+          description: description.trim(),
           // Omitting thumb preserves the existing private-space reference.
           thumb,
         });
@@ -1650,6 +1651,10 @@ export function UploadVideoScreen() {
           {
             ...record,
             ...fields,
+            descriptionFacets:
+              fields.description === record.description
+                ? record.descriptionFacets
+                : undefined,
             thumb: thumb ?? (thumbnail === null ? undefined : record.thumb),
           },
           { rkey: tid },

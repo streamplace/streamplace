@@ -370,6 +370,9 @@ func (d *Drafts) Update(ctx context.Context, input *placestream.VodUpdateDraft_I
 		metadata.Title = *input.Title
 	}
 	if input.Description != nil {
+		if metadata.Description == nil || *metadata.Description != *input.Description {
+			metadata.DescriptionFacets = nil
+		}
 		metadata.Description = input.Description
 	}
 	if input.DescriptionFacets != nil {

@@ -107,7 +107,7 @@ OBJC
   rm -rf "$E2E_IOS_OFFSET_DIR"
   E2E_IOS_OFFSET_DIR=
   # Check after the cold boot: the harness can be up without publishing live media.
-  if [ "${E2E_UPSTREAM_STATION:-false}" != true ]; then
+  if [ "${E2E_UPSTREAM_STATION:-false}" != true ] && [ "${SP_E2E_INGEST:-whip}" != none ]; then
     e2e_ios_wait_for_fixture
   fi
 }

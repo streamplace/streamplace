@@ -67,7 +67,12 @@ func TestDraftVideoUpdateMetadataRecomputesCID(t *testing.T) {
 		drafts, err := state.OpenDrafts(ctx, did, nil)
 		require.NoError(t, err)
 		defer drafts.Close()
-		dv, err := drafts.Create(ctx, "upload-456", newDraftRec("Original", "processing"))
+		initial := newDraftRec("Original", "processing")
+		description := "original link"
+		initial.Description = &description
+		initial.DescriptionFacets = []placestream.RichtextVideoFacet{{}}
+		initial.DescriptionFacets[0].Index.ByteEnd = int64(len(description))
+		dv, err := drafts.Create(ctx, "upload-456", initial)
 		require.NoError(t, err)
 		origCID := dv.CID
 
@@ -85,6 +90,13 @@ func TestDraftVideoUpdateMetadataRecomputesCID(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "Edited Title", rec.Title)
 		require.Equal(t, "processing", rec.Status, "status must be preserved across metadata update")
+		require.Len(t, rec.DescriptionFacets, 1, "title edits must preserve annotations")
+		empty := ""
+		updated, err = drafts.Update(ctx, &placestream.VodUpdateDraft_Input{Uri: dv.URI, Description: &empty})
+		require.NoError(t, err)
+		rec, err = unmarshalDraft(updated.Data)
+		require.NoError(t, err)
+		require.Empty(t, rec.DescriptionFacets, "clearing the text invalidates its byte ranges")
 	})
 }
 

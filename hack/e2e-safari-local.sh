@@ -8,6 +8,8 @@ cd "$(dirname "$0")/.."
 export E2E_ARTIFACTS="${E2E_ARTIFACTS:-$PWD/js/e2e-web/test-results/safari}"
 export E2E_HARNESS_LOG="$E2E_ARTIFACTS/harness.log"
 export SAFARIDRIVER_PORT="${SAFARIDRIVER_PORT:-4444}"
+export SP_E2E_SINGLE_STATION=true
+export SP_E2E_INGEST=fmp4
 mkdir -p "$E2E_ARTIFACTS"
 
 # shellcheck source=hack/lib/e2e-harness.sh

@@ -601,7 +601,6 @@ jobs:
       - name: Run iOS Simulator Safari chat
         env:
           E2E_ARTIFACTS: ${{ runner.temp }}/safari-chat
-          SP_E2E_INGEST: fmp4
         run: |
           chmod +x ./build-darwin-arm64/streamplace
           brew install socat

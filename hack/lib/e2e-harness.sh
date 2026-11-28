@@ -15,7 +15,7 @@
 # stream key), PDS_HTTP_URL (the PDS's plain-HTTP listener, for checking
 # stored records from the host), PRELIVE_ACCOUNT_DID / _HANDLE / _PASSWORD (a
 # second account that streams without a livestream record; unset with
-# SP_E2E_INGEST=none or the upstream topology), and in
+# SP_E2E_INGEST=none, single-station mode or the upstream topology), and in
 # HTTPS mode also SERVER_HTTPS_URL, PDS_HTTPS_URL,
 # E2E_PROXY_URL, E2E_TLS_SPKI and E2E_TLS_CA. An EXIT trap stops it; a caller
 # with its own EXIT work calls e2e_harness_stop from its trap instead.
@@ -27,6 +27,7 @@
 # writing restart-local restarts only this run's local node.
 # SP_E2E_INGEST (whip, fmp4, none) and SP_E2E_VIDEO (h264, av1) pick how and
 # what the harness streams; see `streamplace e2e --help`.
+# SP_E2E_SINGLE_STATION omits the pull/push peers and the pre-live stream.
 #
 # HTTPS mode (for the OAuth flows) is on by default and needs permission to
 # bind 127.0.0.1:443 (root, as in the build container). The harness serves the

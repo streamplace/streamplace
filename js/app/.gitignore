@@ -69,3 +69,6 @@ public/favicon.png
 public/favicon.ico
 public/linkbanner.png
 public/brand/
+
+# local one-off VOD storyboard fixtures
+public/vod-storyboard/

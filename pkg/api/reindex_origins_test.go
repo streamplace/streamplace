@@ -64,7 +64,7 @@ func putHostedVideo(t *testing.T, m model.Model, videoURI, trackURI, blobCID str
 				},
 			},
 		},
-	}, mustURI(t, videoURI)))
+	}, mustURI(t, videoURI), ""))
 }
 
 // TestReindexOriginsRepairsListing reproduces the production failure and its
@@ -194,7 +194,7 @@ func TestReindexOriginsRecoversStoredVODs(t *testing.T) {
 	require.NoError(t, err)
 	for i := range 100 {
 		// Force the recoverable VOD onto a later page of the SQLite scan.
-		require.NoError(t, mod.UpsertVideo(ctx, *remote, mustURI(t, fmt.Sprintf("%sremote-%03d", videos, i))))
+		require.NoError(t, mod.UpsertVideo(ctx, *remote, mustURI(t, fmt.Sprintf("%sremote-%03d", videos, i)), ""))
 	}
 	orphan, err := mod.GetMediaTrackByURI(ctx, tracks+"old")
 	require.NoError(t, err)
@@ -211,7 +211,7 @@ func TestReindexOriginsRecoversStoredVODs(t *testing.T) {
 				End:           200,
 			},
 		},
-	}, mustURI(t, videos+"zz-clip")))
+	}, mustURI(t, videos+"zz-clip"), ""))
 
 	const bucket = "vods"
 	const size = 4_200_000_000

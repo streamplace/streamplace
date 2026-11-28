@@ -345,5 +345,6 @@ disposable simulator and only installs the harness CA there. Logs and failure
 screenshots go to `js/e2e-web/test-results/safari` by default; set
 `E2E_ARTIFACTS` to change that path. The test fills fields through Safari's
 editor because [WebKit #322938](https://bugs.webkit.org/show_bug.cgi?id=322938)
-can make Send Keys silently drop text on iOS. It still taps Send through
-WebDriver, but does not cover the software keyboard or autocorrect.
+can make Send Keys silently drop text on iOS. It activates the login controls
+through the DOM but still taps chat Send through WebDriver. It does not cover
+the software keyboard or autocorrect.

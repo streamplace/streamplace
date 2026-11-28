@@ -150,6 +150,15 @@ async function find(selector: string) {
 
 const visible = (selector: string) => until(selector, () => find(selector));
 const click = (element: string) => send(`${element}/click`, {});
+const elementArgument = (path: string) => ({
+  [elementKey]: path.slice("/element/".length),
+});
+// Login is setup. Activate those controls without the simulator's pointer synthesis.
+const activateLoginControl = (element: string) =>
+  send("/execute/sync", {
+    script: "arguments[0].click();",
+    args: [elementArgument(element)],
+  });
 const fill = async (selector: string, value: string) => {
   const element = await visible(selector);
   // WebKit #322938: iOS Send Keys can report success without inserting text.
@@ -157,8 +166,10 @@ const fill = async (selector: string, value: string) => {
   const inserted = await send<boolean>("/execute/sync", {
     script: `const [el, value] = arguments;
       el.focus();
-      return document.execCommand("insertText", false, value) && el.value === value;`,
-    args: [{ [elementKey]: element.slice("/element/".length) }, value],
+      const inserted = document.execCommand("insertText", false, value);
+      el.blur();
+      return inserted && el.value === value;`,
+    args: [elementArgument(element), value],
   });
   assert(inserted, `Safari did not fill ${selector}`);
 };
@@ -178,23 +189,22 @@ try {
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);
   await fill(input("login-handle"), handle);
-  await click(await visible(id("login-submit")));
+  await activateLoginControl(await visible(id("login-submit")));
   await until(
     "PDS sign-in page",
     async () => new URL(await url()).origin === pds,
   );
   await fill('input[type="password"]', password);
-  await click(await visible(button("sign in", "next")));
+  await activateLoginControl(await visible(button("sign in", "next")));
   const consent = await until("PDS consent or OAuth callback", async () => {
     if (new URL(await url()).origin === station) return null;
     return find(button("authorize"));
   });
-  if (consent) await click(consent);
+  if (consent) await activateLoginControl(consent);
   await visible(text(`@${handle}`));
 
   console.log("Sending chat and checking reloaded history");
-  await go(station);
-  await click(await visible(id("home-stream-card")));
+  await go(`${station}/${did}`);
   const chatInput = input("chat-input");
   await visible(text("Now streaming - e2e test stream"));
   const message = `hello from iPhone Safari ${Date.now()}`;

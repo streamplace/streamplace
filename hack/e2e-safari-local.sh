@@ -47,17 +47,15 @@ driver_pid=$!
 e2e_ios_boot
 export E2E_IOS_DEVICE
 
-# Keep the harness's process cleanup in its own shell. Boot first so the live
-# fixture does not compete with the simulator's initial migration.
+# Pair SafariDriver before the live fixture can compete with Safari startup.
+xcrun simctl launch "$E2E_IOS_DEVICE" com.apple.mobilesafari
+SAFARI_SESSION_ID="$(node js/e2e-web/safari/chat.mts --open)"
+export SAFARI_SESSION_ID
+
+# Keep the harness's process cleanup in its own shell.
 (
   e2e_harness_start
   : "${E2E_TLS_CA:?Safari chat requires the harness HTTPS hostnames}"
   xcrun simctl keychain "$E2E_IOS_DEVICE" add-root-cert "$E2E_TLS_CA"
-  xcrun simctl launch "$E2E_IOS_DEVICE" com.apple.mobilesafari
-  if ! kill -0 "$driver_pid" 2>/dev/null; then
-    echo 'SafariDriver exited before the test started' >&2
-    tail -20 "$E2E_ARTIFACTS/safaridriver.log" >&2
-    exit 1
-  fi
   node js/e2e-web/safari/chat.mts
 )

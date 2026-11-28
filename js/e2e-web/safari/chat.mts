@@ -1,21 +1,11 @@
 import assert from "node:assert/strict";
+import { writeSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-const {
-  ACCOUNT_DID: did,
-  ACCOUNT_HANDLE: handle,
-  ACCOUNT_PASSWORD: password,
-  SERVER_HTTPS_URL: station,
-  PDS_HTTPS_URL: pds,
-  PDS_HTTP_URL: directPds,
-  E2E_ARTIFACTS: artifacts,
-  E2E_IOS_DEVICE: device,
-  SAFARIDRIVER_PORT: port,
-} = process.env;
-assert(did && handle && password && station && pds && directPds);
-assert(artifacts && device && port);
+const { E2E_IOS_DEVICE: device, SAFARIDRIVER_PORT: port } = process.env;
+assert(device && port);
 
 const endpoint = `http://localhost:${port}`;
 const elementKey = "element-6066-11e4-a52e-4f735466cecf";
@@ -62,11 +52,10 @@ async function until<T>(
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-let startupError: unknown;
-try {
-  await until(
-    "SafariDriver HTTP listener",
-    async () => {
+async function openSession() {
+  let startupError: unknown;
+  try {
+    await until("SafariDriver HTTP listener", async () => {
       try {
         const response = await fetch(`${endpoint}/status`, {
           signal: AbortSignal.timeout(5000),
@@ -79,12 +68,31 @@ try {
         startupError = error;
       }
       return false;
+    });
+  } catch (error) {
+    throw new Error(String(error), { cause: startupError });
+  }
+  const { sessionId, capabilities } = await createSession().catch(
+    (error: unknown) => {
+      if (
+        !(error instanceof WebDriverError) ||
+        error.code !== "session not created" ||
+        !error.message.includes(
+          "timed out while connecting to a Safari instance",
+        )
+      ) {
+        throw error;
+      }
+      // The automation window may finish starting after SafariDriver's deadline.
+      console.warn(`${error.message}; retrying the Safari handshake once`);
+      return createSession();
     },
-    120_000,
   );
-} catch (error) {
-  throw new Error(String(error), { cause: startupError });
+  assert.equal(capabilities["safari:deviceUDID"], device);
+  console.error(`Safari ${capabilities.browserVersion} on iPhone ${device}`);
+  return sessionId;
 }
+
 async function createSession() {
   return command<{
     sessionId: string;
@@ -103,20 +111,23 @@ async function createSession() {
   });
 }
 
-const { sessionId, capabilities } = await createSession().catch(
-  (error: unknown) => {
-    if (
-      !(error instanceof WebDriverError) ||
-      error.code !== "session not created" ||
-      !error.message.includes("timed out while connecting to a Safari instance")
-    ) {
-      throw error;
-    }
-    // The simulator can finish opening the automation window after SafariDriver's deadline.
-    console.warn(`${error.message}; retrying the Safari handshake once`);
-    return createSession();
-  },
-);
+if (process.argv[2] === "--open") {
+  writeSync(process.stdout.fd, await openSession());
+  process.exit(0);
+}
+
+const {
+  ACCOUNT_DID: did,
+  ACCOUNT_HANDLE: handle,
+  ACCOUNT_PASSWORD: password,
+  SERVER_HTTPS_URL: station,
+  PDS_HTTPS_URL: pds,
+  PDS_HTTP_URL: directPds,
+  E2E_ARTIFACTS: artifacts,
+  SAFARI_SESSION_ID: sessionId,
+} = process.env;
+assert(did && handle && password && station && pds && directPds);
+assert(artifacts && sessionId);
 const session = `/session/${sessionId}`;
 const send = <T,>(path: string, body?: object) =>
   command<T>(`${session}${path}`, body);
@@ -182,8 +193,6 @@ const button = (...labels: string[]) => {
 };
 
 try {
-  assert.equal(capabilities["safari:deviceUDID"], device);
-  console.log(`Safari ${capabilities.browserVersion} on iPhone ${device}`);
   // The bundled Expo web app defaults to its own origin.
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);

@@ -220,6 +220,12 @@ test("private drafts: OAuth migrates legacy metadata and keeps edits private", a
   expect((await remaining.json()).drafts.length).toBe(0);
   await expect(page.getByText("No drafts yet", { exact: true })).toBeVisible();
   await expectDraftMetadata(request, did, rkey, null);
+  await page.goto(editorURL);
+  await expect(
+    page.getByText("Could not load this video. It may not exist.", {
+      exact: true,
+    }),
+  ).toBeVisible();
   if (supportsSpaceAdmin) {
     // The account's storage mode must not depend on a draft still existing.
     await expectReauthorization("listDrafts");

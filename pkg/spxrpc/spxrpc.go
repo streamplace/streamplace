@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/xrpc"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
 	"github.com/slok/go-http-metrics/middleware"
@@ -252,7 +253,11 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
+		var problem xrpc.XRPCError
+		if resp.StatusCode >= 400 && json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&problem) == nil && problem.ErrStr != "" {
+			return xrpcError(resp.StatusCode, problem.ErrStr, problem.Message)
+		}
+		return echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("upstream request failed with status %d", resp.StatusCode))
 	}
 
 	body, err := io.ReadAll(resp.Body)

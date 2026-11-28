@@ -23,9 +23,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, type PointerEvent } from "react-native";
 import {
   GestureDetector,
-  useCompetingGestures,
-  useExclusiveGestures,
   useHoverGesture,
+  useSimultaneousGestures,
   useTapGesture,
 } from "react-native-gesture-handler";
 import Animated, {
@@ -266,24 +265,18 @@ export function DesktopUi({
 
   const togglePlayPause = usePlayerStore((x) => x.togglePlayPause);
 
+  const DOUBLE_TAP_DELAY = 250;
+
   const handleSingleClick = useCallback(() => {
     if (pointerType.current !== "mouse") {
       if (controlsVisibleRef.current && ingest === null) hideControls();
       else resetFadeTimer();
       return;
     }
-    if (!controlsVisibleRef.current) {
-      resetFadeTimer();
-      return;
+    // Click-to-pause is for on-demand video; live streams just reveal controls.
+    if (mode === "vod") {
+      togglePlayPause();
     }
-    // Click-to-pause is for on-demand video. A live stream has nothing to
-    // pause into, and on phones the tap that reaches for a control button
-    // was landing here and pausing the stream instead.
-    if (mode !== "vod") {
-      resetFadeTimer();
-      return;
-    }
-    togglePlayPause();
     resetFadeTimer();
   }, [togglePlayPause, resetFadeTimer, hideControls, ingest, mode]);
 
@@ -300,13 +293,15 @@ export function DesktopUi({
 
   const doubleTap = useTapGesture({
     numberOfTaps: 2,
+    maxDelay: DOUBLE_TAP_DELAY,
     onDeactivate: (event) => {
       if (!event.canceled) runOnJS(handleDoubleClick)();
     },
   });
 
-  const tap = useExclusiveGestures(doubleTap, singleTap);
-  const hoverAndTap = useCompetingGestures(hover, tap);
+  // Run singleTap without waiting for doubleTap to time out so play/pause is
+  // immediate; a double-click fires singleTap twice (restoring playback state).
+  const hoverAndTap = useSimultaneousGestures(hover, singleTap, doubleTap);
 
   const portalContainerID = "desktop-ui-dropdown-portal-" + playerId;
 

@@ -11,7 +11,11 @@ export function ViewerLoadingOverlay() {
   const opacity = useSharedValue(0);
 
   useEffect(() => {
-    if (status === PlayerStatus.PLAYING || status === PlayerStatus.SUSPEND) {
+    if (
+      status === PlayerStatus.PLAYING ||
+      status === PlayerStatus.SUSPEND ||
+      status === PlayerStatus.PAUSE
+    ) {
       opacity.value = withTiming(0, { duration: 300 });
     } else {
       opacity.value = withTiming(1, { duration: 300 });

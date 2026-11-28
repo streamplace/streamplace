@@ -214,7 +214,9 @@ function useVideoBehavior(
       firstAttempt,
       videoRef: !!localVideoRef.current,
     });
-    setStatus(PlayerStatus.PLAYING);
+    if (!localVideoRef.current?.paused) {
+      setStatus(PlayerStatus.PLAYING);
+    }
     event("canplaythrough")();
     if (firstAttempt && localVideoRef.current) {
       setFirstAttempt(false);
@@ -286,8 +288,17 @@ function useVideoBehavior(
     play: event("play"),
     playing: handlePlaying,
     ratechange: event("ratechange"),
-    seeked: event("seeked"),
-    seeking: event("seeking"),
+    seeked: () => {
+      const el = localVideoRef.current;
+      if (el) {
+        setStatus(el.paused ? PlayerStatus.PAUSE : PlayerStatus.PLAYING);
+      }
+      event("seeked")();
+    },
+    seeking: () => {
+      setStatus(PlayerStatus.WAITING);
+      event("seeking")();
+    },
     stalled: event("stalled"),
     suspend: event("suspend"),
     timeupdate: () => {

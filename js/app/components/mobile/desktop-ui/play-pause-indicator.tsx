@@ -1,7 +1,7 @@
 import { PlayerStatus, usePlayerStore } from "@streamplace/components";
 import { scrims } from "@streamplace/components/src/lib/theme/tokens";
 import { Pause, Play } from "lucide-react-native";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -11,7 +11,16 @@ import Animated, {
 
 export function PlayPauseIndicator() {
   const status = usePlayerStore((x) => x.status);
-  const prevStatus = useRef(status);
+  const lastPlayback = useRef<"playing" | "paused" | null>(
+    status === PlayerStatus.PLAYING
+      ? "playing"
+      : status === PlayerStatus.PAUSE
+        ? "paused"
+        : null,
+  );
+  const [iconPlaying, setIconPlaying] = useState(
+    status === PlayerStatus.PLAYING,
+  );
   const opacity = useSharedValue(0);
   const scale = useSharedValue(0.5);
 
@@ -42,24 +51,25 @@ export function PlayPauseIndicator() {
   );
 
   useEffect(() => {
-    if (status !== prevStatus.current) {
-      const wasPlaying = prevStatus.current === PlayerStatus.PLAYING;
-      const isPlaying = status === PlayerStatus.PLAYING;
-      const isPaused = status === PlayerStatus.PAUSE;
-
-      if (isPlaying || isPaused) {
-        animate(isPlaying);
-      }
-      prevStatus.current = status;
+    const next =
+      status === PlayerStatus.PLAYING
+        ? "playing"
+        : status === PlayerStatus.PAUSE
+          ? "paused"
+          : null;
+    if (next === null) return;
+    if (lastPlayback.current !== null && lastPlayback.current !== next) {
+      const toPlaying = next === "playing";
+      setIconPlaying(toPlaying);
+      animate(toPlaying);
     }
+    lastPlayback.current = next;
   }, [status, animate]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
     transform: [{ scale: scale.value }],
   }));
-
-  const isPlaying = status === PlayerStatus.PLAYING;
 
   return (
     <Animated.View
@@ -81,7 +91,7 @@ export function PlayPauseIndicator() {
         animatedStyle,
       ]}
     >
-      {isPlaying ? (
+      {iconPlaying ? (
         <Play size={32} color="white" fill="white" />
       ) : (
         <Pause size={32} color="white" fill="white" />

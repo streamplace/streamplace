@@ -477,7 +477,7 @@ jobs:
           path: ./build-linux-amd64
 
       - name: Download web frontend bundle
-        if: matrix.mode == 'standalone'
+        if: matrix.mode == 'edge'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frontend-dist-${{ github.run_id }}
@@ -528,6 +528,18 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           hack/e2e-web-local.sh ${{ matrix.specs }}
+
+      # The apex topology: js/edge in front of the node, where every API call
+      # is proxied.
+      - name: Run web e2e tests through the edge worker
+        if: matrix.mode == 'edge'
+        env:
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-edge.log
+          E2E_EDGE_LOG: ${{ runner.temp }}/harness-edge-worker.log
+        run: |
+          pnpm install --filter @streamplace/edge --frozen-lockfile
+          # shellcheck disable=SC2086
+          hack/e2e-web-local.sh --edge ${{ matrix.specs }}
 
       - name: Run upstream web e2e tests
         if: matrix.mode == 'upstream'

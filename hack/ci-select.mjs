@@ -7,7 +7,7 @@
 //   <!-- sp-e2e: full -->
 //   <!-- sp-e2e: web=flows/chat-facets.spec.ts,flows/smoke.spec.ts maestro=logged-in/chat-facets.yaml -->
 // Supported flags inside <!-- sp-e2e: ... -->:
-//   full, focused, av1, no-av1, fmp4, no-fmp4, alt-pds, no-alt-pds, upstream, no-upstream,
+//   full, focused, av1, no-av1, fmp4, no-fmp4, alt-pds, no-alt-pds, upstream, no-upstream, edge, no-edge,
 //   web, no-web, android, no-android, desktop, no-desktop, ios, no-ios, safari, no-safari, cross, no-cross.
 
 import { execFileSync } from "node:child_process";
@@ -72,6 +72,19 @@ const VARIANT_ONLY_WEB_SPECS = new Set([
   "flows/av1.spec.ts",
   "flows/upstream-station.spec.ts",
 ]);
+
+// Specs run through js/edge's worker: shell and assets, load sequence, chunks,
+// proxied websockets, shell updates, page heads and playback.
+const EDGE_WEB_SPECS = [
+  "flows/smoke.spec.ts",
+  "flows/bootstrap.spec.ts",
+  "flows/tabs.spec.ts",
+  "flows/lazy-navigation.spec.ts",
+  "flows/websocket-authors.spec.ts",
+  "flows/stream-reconnect.spec.ts",
+  "flows/service-worker.spec.ts",
+  "flows/vod.spec.ts",
+];
 
 const MAESTRO_FLOW_WEIGHTS = {
   "logged-out/user-search.yaml": 70,
@@ -340,6 +353,10 @@ function isViteWebOnly(f) {
   return f.startsWith("js/web/");
 }
 
+function isEdge(f) {
+  return f.startsWith("js/edge/");
+}
+
 function isDesktopOrObs(f) {
   return (
     f.startsWith("js/desktop/") ||
@@ -423,6 +440,7 @@ export function computeCiPlan({
   let runFmp4 = true;
   let runAltPds = true;
   let runUpstream = true;
+  let webEdge = true;
 
   let selectedWebSpecs = null; // null => all default specs
   let selectedMaestroFlows = null; // null => all default flows
@@ -449,6 +467,7 @@ export function computeCiPlan({
       runFmp4 = false;
       runAltPds = false;
       runUpstream = false;
+      webEdge = false;
     } else if (
       codeFiles.every(
         (f) => f.startsWith("js/e2e-web/flows/") && f.endsWith(".spec.ts"),
@@ -465,6 +484,7 @@ export function computeCiPlan({
       runFmp4 = specs.includes("flows/audio-stems.spec.ts");
       runAltPds = specs.includes("flows/private-space.spec.ts");
       runUpstream = specs.includes("flows/upstream-station.spec.ts");
+      webEdge = false;
       runWebE2e =
         selectedWebSpecs.length > 0 ||
         runAv1 ||
@@ -530,6 +550,7 @@ export function computeCiPlan({
       const hasIosNative = codeFiles.some(isIosNativeConfig);
       const hasAndroid = codeFiles.some(isAndroidOnly);
       const hasViteWeb = codeFiles.some(isViteWebOnly);
+      const hasEdge = codeFiles.some(isEdge);
       const hasDesktop = codeFiles.some(isDesktopOrObs);
       const hasWebE2e = codeFiles.some(isWebE2eFile);
       const hasMaestro = codeFiles.some(isMaestroFile);
@@ -544,6 +565,7 @@ export function computeCiPlan({
           !isIosOnly(f) &&
           !isAndroidOnly(f) &&
           !isViteWebOnly(f) &&
+          !isEdge(f) &&
           !isDesktopOrObs(f) &&
           !isWebE2eFile(f) &&
           !isMaestroFile(f) &&
@@ -562,6 +584,7 @@ export function computeCiPlan({
         hasSharedJs ||
         hasAppShared ||
         hasViteWeb ||
+        hasEdge ||
         hasWebE2e ||
         hasObsPlugin ||
         hasUnknown;
@@ -579,6 +602,7 @@ export function computeCiPlan({
       ) {
         selectedWebSpecs = ["flows/desktop.spec.ts"];
       }
+      if (codeFiles.every(isEdge)) selectedWebSpecs = [];
 
       runAndroidE2e =
         hasBackend ||
@@ -639,6 +663,11 @@ export function computeCiPlan({
           f,
         ),
       );
+      webEdge = codeFiles.some((f) =>
+        /(?:js\/edge\/|js\/app\/public\/|pkg\/api\/|pkg\/linking\/|pkg\/spxrpc\/|e2e-web-local|go\.mod|pnpm-lock\.yaml)/i.test(
+          f,
+        ),
+      );
       runUpstream = codeFiles.some((f) =>
         /(?:pkg\/statedb\/|pkg\/atproto\/|pkg\/api\/|pkg\/iroh\/|pkg\/media\/|rust\/|cmd\/|upstream|oauth|login|syndic|go\.mod|pnpm-lock\.yaml)/i.test(
           f,
@@ -684,6 +713,7 @@ export function computeCiPlan({
       webFmp4 = changedWebSpecs.includes("flows/audio-stems.spec.ts");
       webAltPds = changedWebSpecs.includes("flows/private-space.spec.ts");
       webUpstream = changedWebSpecs.includes("flows/upstream-station.spec.ts");
+      webEdge = changedFiles.some(isEdge);
     }
     if (runAndroidE2e) {
       const baseMaestro = new Set([
@@ -718,6 +748,7 @@ export function computeCiPlan({
     webFmp4 = matched.includes("flows/audio-stems.spec.ts");
     webAltPds = matched.includes("flows/private-space.spec.ts");
     webUpstream = matched.includes("flows/upstream-station.spec.ts");
+    webEdge = false;
     runWebE2e =
       selectedWebSpecs.length > 0 ||
       webAv1 ||
@@ -771,6 +802,8 @@ export function computeCiPlan({
     webUpstream = false;
     androidUpstream = false;
   }
+  if (f.has("edge")) webEdge = true;
+  if (f.has("no-edge")) webEdge = false;
   if (f.has("web")) runWebE2e = true;
   if (f.has("no-web")) runWebE2e = false;
   if (f.has("android")) runAndroidE2e = true;
@@ -871,6 +904,20 @@ export function computeCiPlan({
         specs: "flows/upstream-station.spec.ts",
         single_station: "false",
         no_peers: "true",
+        run_fmp4: "false",
+        run_av1: "false",
+        run_alt_pds: "false",
+      });
+    }
+
+    if (webEdge) {
+      webMatrixItems.push({
+        name: "edge",
+        slug: "edge",
+        mode: "edge",
+        specs: EDGE_WEB_SPECS.join(" "),
+        single_station: "true",
+        no_peers: "false",
         run_fmp4: "false",
         run_av1: "false",
         run_alt_pds: "false",

@@ -52,7 +52,16 @@ tags:
       - assertVisible:
           id: "vod-editor-title"
           text: "^${output.privateDraftTitle}$"
-      - hideKeyboard
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - pressKey: Enter
+      - runFlow:
+          when:
+            platform: Android
+          commands:
+            - hideKeyboard
       # Android's tab bar can cover controls Maestro considers visible.
       - scrollUntilVisible:
           element:

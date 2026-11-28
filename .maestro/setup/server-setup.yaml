@@ -28,42 +28,72 @@ appId: ${APP_ID}
       - tapOn:
           text: "Wait"
           optional: true
-# Approve the scheme in setup so deep-link scenarios can also run alone.
-# Fresh Simulators show consent asynchronously; wait for it before navigating.
+      - tapOn:
+          text: "Settings"
+      - takeScreenshot: server-setup-settings
+      - scrollUntilVisible:
+          element:
+            text: "Advanced"
+      - tapOn:
+          text: "Advanced"
+# Make the scheme approval itself navigate to Advanced. A bare link can arrive
+# after Settings is already open and replace it with a creator screen.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - openLink: "${APP_ID}://"
+      - openLink: "${APP_ID}://settings/advanced"
       - extendedWaitUntil:
-          visible: "Open"
+          visible:
+            text: "^Open$|^Use Custom Node$"
           timeout: 60000
-      - tapOn: "Open"
-- tapOn:
-    text: "Settings"
-- takeScreenshot: server-setup-settings
-- scrollUntilVisible:
-    element:
-      text: "Advanced"
-- tapOn:
-    text: "Advanced"
+      - tapOn:
+          text: "^Open$"
+          optional: true
+          retryTapIfNoChange: false
+      - extendedWaitUntil:
+          visible:
+            id: "settings-use-custom-node"
+          timeout: 60000
 - takeScreenshot: server-setup-advanced
-# These three are custom RN components matched by testID: on iOS the
-# accessibilityRole="switch" toggle collapses its subtree and hides the
-# label from text matching, and the wrapped Input/Button aren't reliably
-# findable by placeholder/label text either.
+# The switch, field and Save action have stable native accessibility IDs.
 - tapOn:
     id: "settings-use-custom-node"
+- extendedWaitUntil:
+    visible:
+      id: "settings-custom-node-url"
+    timeout: 30000
 - takeScreenshot: server-setup-custom-node-toggled
 - tapOn:
     id: "settings-custom-node-url"
 - inputText: "${SERVER_URL}"
-# dismiss the keyboard, which otherwise covers the bottom Home tab on iOS
-# and blocks navigation back to the feed
-- hideKeyboard
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "settings-custom-node-url"
+            text: '\Q${SERVER_URL}\E'
+          timeout: 30000
 - takeScreenshot: server-setup-url-entered
 - tapOn:
     id: "settings-save-node"
+    enabled: true
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "settings-save-node"
+            enabled: false
+          timeout: 30000
 - takeScreenshot: server-setup-saved
 - tapOn:
     text: "Home"
@@ -75,6 +105,7 @@ appId: ${APP_ID}
     commands:
       - extendedWaitUntil:
           visible:
+            id: "home-stream-card"
             text: ".*e2e test stream.*"
           timeout: 30000
 - takeScreenshot: server-setup-home

@@ -42,17 +42,23 @@ tags:
           id: "vod-editor-title"
       - eraseText: 8
       - inputText: "${output.privateDraftTitle}"
+      - assertVisible:
+          id: "vod-editor-title"
+          text: "^${output.privateDraftTitle}$"
       - hideKeyboard
+      # Android's tab bar can cover controls Maestro considers visible.
       - scrollUntilVisible:
           element:
             text: "^Save Draft$"
           timeout: 30000
+          centerElement: true
       - tapOn: "^Save Draft$"
       - extendedWaitUntil:
           visible:
             text: "^Save Draft$"
             enabled: true
           timeout: 30000
+      # Button re-enablement is not a save assertion: reload the stored title.
       - launchApp
       - extendedWaitUntil:
           visible:
@@ -76,13 +82,19 @@ tags:
           element:
             text: "^Delete draft$"
           timeout: 30000
+          centerElement: true
       - tapOn: "^Delete draft$"
       - extendedWaitUntil:
-          visible: "e2e test video"
+          visible: "^Edit e2e test video$"
+          timeout: 30000
+      - launchApp
+      - extendedWaitUntil:
+          visible:
+            id: "home-stream-card"
           timeout: 30000
       - openLink: "${APP_ID}://upload/video/${output.privateDraftRkey}"
       - extendedWaitUntil:
-          visible: "Could not load this video. It may not exist."
+          visible: "^Could not load this video[.] It may not exist[.]$"
           timeout: 30000
       - runFlow:
           when:

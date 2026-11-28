@@ -232,6 +232,11 @@ contains the fixture before starting Maestro. The iOS private-draft CI job
 sets `SP_E2E_INGEST=fmp4` to publish it over the node's internal loopback HTTP
 listener instead of WebRTC; the app still connects over HTTPS.
 
+The shared `logged-in/private-draft.yaml` flow checks the seeded `Untitled`
+draft, edits it, and reopens the same record after relaunch to verify the stored
+title. It then deletes the draft and verifies the same link no longer loads
+after relaunch. On spaces PDSes it also reads the actual private space.
+
 ### PLC directory override
 
 Frontend DID and OAuth resolution use `EXPO_PUBLIC_PLC_URL`, defaulting to
@@ -459,10 +464,10 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   (`hack/e2e-local.sh ios` and `hack/ios-smoke.sh`) pre-grant it with
   `applesimutils` before Maestro starts. Avoid `clearState`, which reinstalls
   the app and re-triggers the prompt.
-- **iOS deep-link confirmation:** a fresh Simulator asks "Open in <app>?" on
-  the first custom-scheme launch. `server-setup.yaml` waits for and accepts that
-  prompt before continuing, so standalone deep-link scenarios also work.
-  A one-shot visibility check can race the delayed system dialog.
+- **iOS deep-link confirmation:** `server-setup.yaml` approves the scheme by
+  opening Advanced settings directly, then waits for that screen's controls.
+  A bare scheme link can arrive after setup has started and interrupt navigation.
+  Save accepts a tap with the keyboard up and dismisses it after applying the URL.
 - **Simulator audio:** a stuck host CoreAudio service can cause `AURemoteIO`
   RPC-timeout aborts even outside Streamplace. Check playback in another native
   Simulator app first. `sudo killall -TERM coreaudiod` restarts the host service
@@ -482,9 +487,9 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   title in its accessibility label. Otherwise iOS exposes only `Stream info`,
   and title assertions accidentally depend on the initial system chat message
   remaining on-screen.
-- **iOS authentication consent:** a fresh Simulator asks whether the app may
-  use the station's website to sign in. The shared OAuth flow taps `Continue`
-  on iOS before waiting for the PDS password form.
+- **iOS authentication consent:** the OAuth flow handles either the system
+  `Continue` prompt or an already-open PDS password form. After `Complete Login`,
+  it waits for the app's signed-in account link, not the absence of `Log in`.
 - **iOS Password AutoFill:** the runner disables it only inside the disposable
   Simulator, using Maestro's documented secure-input workaround. Password fields
   stay secure. The restriction-profile paths are Simulator internals and may need

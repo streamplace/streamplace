@@ -17,34 +17,43 @@ appId: ${APP_ID}
 - extendedWaitUntil:
     visible:
       id: "home-stream-card"
+      text: ".*e2e test stream.*"
     timeout: '${E2E_UPSTREAM_STATION == "true" ? 60000 : 30000}'
 - tapOn:
     id: "home-stream-card"
-# chat needs the stream's context, which arrives over its websocket along
-# with this system message
+    text: ".*e2e test stream.*"
+# Confirm the stream screen, not just the card in the feed.
 - extendedWaitUntil:
     visible:
       text: ".*e2e test stream.*"
     timeout: 30000
+- evalScript:
+    ${output.oauthChatMessage = "hello from oauth-login " + Date.now()}
 - runFlow:
     file: send-chat.yaml
     env:
-      CHAT_MESSAGE: "hello from oauth-login"
+      CHAT_MESSAGE: "${output.oauthChatMessage}"
 - extendedWaitUntil:
     visible:
       # the row's text is the whole line, "@<handle>: <message>"
-      text: ".*: hello from oauth-login"
+      text: ".*: ${output.oauthChatMessage}"
     timeout: 15000
 - takeScreenshot: oauth-login-chat-sent
 # The chat box echoes sends optimistically, so relaunch: only the node's chat
 # history can show the message now, and it only has what came back from the
 # PDS over the firehose.
 - launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+      text: ".*e2e test stream.*"
+    timeout: 30000
 - tapOn:
     id: "home-stream-card"
+    text: ".*e2e test stream.*"
 - extendedWaitUntil:
     visible:
       # the row's text is the whole line, "@<handle>: <message>"
-      text: ".*: hello from oauth-login"
+      text: ".*: ${output.oauthChatMessage}"
     timeout: 30000
 - takeScreenshot: oauth-login-chat-history

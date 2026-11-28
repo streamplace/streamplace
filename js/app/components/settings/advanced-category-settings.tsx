@@ -13,7 +13,7 @@ import {
 import { Check } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, ScrollView } from "react-native";
+import { Keyboard, Platform, ScrollView } from "react-native";
 import { useStore } from "store";
 import { DEFAULT_URL } from "store/slices/streamplaceSlice";
 import { SettingToggle } from "./components/setting-toggle";
@@ -72,6 +72,7 @@ export function AdvancedCategorySettings() {
       let trimmedUrl = newUrl.endsWith("/") ? newUrl.slice(0, -1) : newUrl;
       setURL(trimmedUrl);
       setNewUrl("");
+      if (Platform.OS === "ios") Keyboard.dismiss();
     }
   };
 
@@ -94,7 +95,10 @@ export function AdvancedCategorySettings() {
   };
 
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic">
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps={Platform.OS === "ios" ? "handled" : "never"}
+    >
       <View style={[zero.layout.flex.align.center, zero.px[2], zero.py[2]]}>
         <View style={{ maxWidth: 500, width: "100%" }}>
           <MenuContainer>
@@ -160,6 +164,7 @@ export function AdvancedCategorySettings() {
                   size="md"
                   width="min"
                   variant="secondary"
+                  disabled={!newUrl}
                   onPress={onSubmitUrl}
                   style={{ paddingVertical: 10 }}
                 >

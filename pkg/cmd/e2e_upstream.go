@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -46,7 +47,12 @@ func e2eNodeEnv() []string {
 
 func waitE2EHealth(ctx context.Context, healthURL string) error {
 	client := &http.Client{Timeout: 2 * time.Second}
-	deadline := time.Now().Add(nodeReadyTimeout)
+	timeout := nodeReadyTimeout
+	if runtime.GOOS == "darwin" {
+		// Cold hosted Macs can spend more than 90 seconds opening the databases.
+		timeout = 3 * time.Minute
+	}
+	deadline := time.Now().Add(timeout)
 	var lastErr error
 	for {
 		if err := ctx.Err(); err != nil {
@@ -63,7 +69,7 @@ func waitE2EHealth(ctx context.Context, healthURL string) error {
 			lastErr = fmt.Errorf("GET %s: %s", healthURL, resp.Status)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("service was not ready after %s: %w", nodeReadyTimeout, lastErr)
+			return fmt.Errorf("service was not ready after %s: %w", timeout, lastErr)
 		}
 		select {
 		case <-ctx.Done():

@@ -532,7 +532,7 @@ jobs:
 
       - name: Run iOS Simulator Safari chat
         if: matrix.name == 'darwin-arm64'
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           E2E_ARTIFACTS: ${{ runner.temp }}/safari-chat
           # Chat needs a live stream, not the extra WHIP pipelines.

@@ -21,8 +21,15 @@ tags:
       - launchApp
       - extendedWaitUntil:
           visible:
-            id: "home-stream-card"
+            text: "^Settings$"
           timeout: 30000
+      # Verify the expected OAuth identity survived restart before opening the draft.
+      - tapOn: "^Settings$"
+      - extendedWaitUntil:
+          visible:
+            text: '^\Q@${ACCOUNT_HANDLE}\E$'
+          timeout: 30000
+      - tapOn: "^Home$"
       - openLink: "${APP_ID}://upload/video/${output.privateDraftRkey}"
       - extendedWaitUntil:
           visible:
@@ -62,7 +69,7 @@ tags:
       - launchApp
       - extendedWaitUntil:
           visible:
-            id: "home-stream-card"
+            text: "^Settings$"
           timeout: 30000
       - openLink: "${APP_ID}://upload/video/${output.privateDraftRkey}"
       - extendedWaitUntil:
@@ -90,7 +97,7 @@ tags:
       - launchApp
       - extendedWaitUntil:
           visible:
-            id: "home-stream-card"
+            text: "^Settings$"
           timeout: 30000
       - openLink: "${APP_ID}://upload/video/${output.privateDraftRkey}"
       - extendedWaitUntil:

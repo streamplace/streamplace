@@ -48,19 +48,14 @@ export default async function globalSetup(_config: FullConfig) {
       await loginThroughPds(page);
     }
 
-    // The harness WHIP stream takes a few seconds after boot to ingest its
-    // first segments and register as live. The home feed fetches getLiveUsers
-    // on mount and doesn't aggressively re-poll, so wait for the stream to be
-    // live *before* loading the feed — otherwise the flows race the stream and
-    // see an empty "no one is streaming" feed.
-    await waitForLiveStream(SERVER_URL);
-
-    // prove the app is now talking to the test node: its isolated firehose only
-    // has our looping test stream, so a card must appear on the home feed
-    await page.goto(`${SERVER_URL}/`);
-    await expect(page.getByTestId("home-stream-card").first()).toBeVisible({
-      timeout: 30_000,
-    });
+    if (process.env.SP_E2E_INGEST !== "none") {
+      // Home fetches on mount, so wait until the fixture is live before opening it.
+      await waitForLiveStream(SERVER_URL);
+      await page.goto(`${SERVER_URL}/`);
+      await expect(page.getByTestId("home-stream-card").first()).toBeVisible({
+        timeout: 30_000,
+      });
+    }
     if (process.env.E2E_UPSTREAM_STATION) {
       // Bootstrap grants are not an invisible second authorized local user.
       // Leave scenarios a configured, logged-out browser and no active local

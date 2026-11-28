@@ -602,8 +602,7 @@ jobs:
         if: matrix.name == 'ios'
         env:
           DEV_ENV_PDS: spaces
-          # The draft flow needs a continuously published fixture, not WHIP/ICE.
-          SP_E2E_INGEST: fmp4
+          SP_E2E_INGEST: none
           E2E_FLOWS: logged-in/private-draft.yaml
           E2E_ARTIFACTS:
             ${{ github.workspace }}/.maestro/artifacts/ios/private-draft

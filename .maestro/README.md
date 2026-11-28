@@ -1,12 +1,12 @@
 # e2e tests (Maestro)
 
 Cross-platform Maestro flows for the mobile app, run against a self-contained
-`streamplace e2e` harness (a local PDS and PLC, a Streamplace node and a
-looping test stream). `hack/e2e-local.sh android` runs them on an emulator;
-`hack/e2e-local.sh ios` runs the same suite in a disposable iOS Simulator.
-Android also runs in the `android-e2e` CI job. The `ios` CI job builds
-`make ios-simulator` and runs the basic `js/app/maestro/home.yaml` smoke flow
-through `hack/ios-smoke.sh`; the full iOS suite runs locally.
+`streamplace e2e` harness (a local PDS and PLC, a Streamplace node and, for
+live scenarios, a looping test stream). `hack/e2e-local.sh android` runs them on
+an emulator; `hack/e2e-local.sh ios` runs them in a disposable iOS Simulator.
+Android runs in the `android-e2e` CI job. The `ios` CI job runs the basic
+`js/app/maestro/home.yaml` smoke flow through `hack/ios-smoke.sh` and a focused
+native private-draft flow against the spaces PDS.
 The web suite (`js/e2e-web`, `hack/e2e-web-local.sh`) mirrors these flows.
 
 `DEV_ENV_PDS` selects the harness PDS: unset uses the stable reference PDS,
@@ -34,7 +34,7 @@ The runner generates `.maestro/artifacts/workspace.yaml` using
 
 1. `setup/server-setup.yaml` points the app at the harness.
 2. Every `logged-out/*.yaml` scenario runs.
-3. `setup/oauth-login.yaml` signs in and verifies persisted chat.
+3. `setup/oauth-login.yaml` signs in and, when ingest is enabled, verifies persisted chat.
 4. Every `logged-in/*.yaml` scenario runs.
 
 Maestro only accepts individual names in `executionOrder.flowsOrder`, not
@@ -227,15 +227,16 @@ trusted root store, installs the standalone Release `.app`, and pre-grants
 notifications. It deletes that Simulator at exit, including its trust store and
 account data. It never changes the Mac's hosts file, DNS, or keychain.
 
-After boot, the runner checks that the standalone node's HTTPS live feed
-contains the fixture before starting Maestro. The iOS private-draft CI job
-sets `SP_E2E_INGEST=fmp4` to publish it over the node's internal loopback HTTP
-listener instead of WebRTC; the app still connects over HTTPS.
+For live standalone runs, the iOS runner checks that the node's HTTPS live feed
+contains the fixture before starting Maestro. The focused iOS private-draft run
+uses `SP_E2E_INGEST=none`: it needs no live card, playback, or chat, but still
+runs the full OAuth sign-in (handle, password, PDS consent, and return to the app).
 
-The shared `logged-in/private-draft.yaml` flow checks the seeded `Untitled`
-draft, edits it, and reopens the same record after relaunch to verify the stored
-title. It then deletes the draft and verifies the same link no longer loads
-after relaunch. On spaces PDSes it also reads the actual private space.
+The shared `logged-in/private-draft.yaml` flow checks the fixture account's
+handle in Settings after relaunch. It opens the seeded legacy `Untitled` draft,
+saves a new title, verifies it after relaunch, then deletes the draft and
+verifies that the same link no longer loads after relaunch. With the spaces PDS,
+it also checks the remote private space after migration, save, and deletion.
 
 ### PLC directory override
 
@@ -296,6 +297,17 @@ installed into. `IOS_APP` can select a specific e2e `.app`. Rebuild with
 `make ios-e2e` after app changes; the runner installs but does not rebuild it.
 The build regenerates `js/app/ios`, leaving Android untouched. Never ship e2e
 builds.
+
+To reproduce the focused iOS CI run after the build and HTTPS setup above:
+
+```bash
+mise exec -- bash hack/fetch-spaces-pds.sh
+DEV_ENV_PDS=spaces SP_E2E_INGEST=none E2E_FLOWS=logged-in/private-draft.yaml \
+  MAESTRO_DRIVER_STARTUP_TIMEOUT=300000 mise exec -- bash hack/e2e-local.sh ios
+```
+
+Expect `server-setup`, `oauth-login`, and `private-draft` to pass, including
+the three private-space reads. Leave ingest enabled for the full live/chat suite.
 
 ### Android
 

@@ -98,11 +98,10 @@ appId: ${APP_ID}
 - takeScreenshot: server-setup-saved
 - tapOn:
     text: "Home"
-# Standalone nodes already index the fixture stream. Upstream local nodes
-# intentionally have no indexed users until the following OAuth login flow.
+# Only live standalone runs have a fixture in the feed before login.
 - runFlow:
     when:
-      true: ${E2E_UPSTREAM_STATION != "true"}
+      true: ${E2E_UPSTREAM_STATION != "true" && SP_E2E_INGEST != "none"}
     commands:
       - extendedWaitUntil:
           visible:

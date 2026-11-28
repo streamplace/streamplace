@@ -1,4 +1,11 @@
-import { useNavigation, useRoute } from "@react-navigation/native";
+import {
+  CommonActions,
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+  type RouteProp,
+} from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import {
   Admonition,
   Button,
@@ -21,6 +28,7 @@ import {
   CONTENT_WARNINGS,
   LICENSE_OPTIONS,
 } from "@streamplace/components/src/lib/metadata-constants";
+import type { Theme } from "@streamplace/components/src/lib/theme/theme";
 import {
   fontFamilies,
   scrims,
@@ -31,6 +39,8 @@ import AQLink from "components/aqlink";
 import { EmptyState, EmptyStateTile } from "components/empty-state";
 import Loading from "components/loading/loading";
 import BetaAccessGate from "components/upload/beta-access-gate";
+import { getDocumentAsync } from "expo-document-picker";
+import { File as ExpoFile } from "expo-file-system";
 import { Image } from "expo-image";
 import {
   AlertCircle,
@@ -55,7 +65,10 @@ import {
   ScrollView,
   TextInput,
   useWindowDimensions,
+  type ViewStyle,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import type { HomeStackParamList } from "src/navigation-types";
 import { useStore } from "store";
 import { useIsReady, useUserProfile } from "store/hooks";
 import { place } from "streamplace";
@@ -84,16 +97,19 @@ type UploadPhase =
   | { kind: "done" }
   | { kind: "error"; message: string };
 
-// Editable metadata fields shared by the draft editor and the published-video
-// editor. Extracted so both flows render the same form.
+// null marks an explicit removal on web; undefined keeps the stored thumbnail.
+type ThumbnailSelection =
+  | { kind: "web"; file: File; uri: string }
+  | { kind: "native"; file: ExpoFile; mimeType: string };
+
 type MetadataState = {
   title: string;
   description: string;
   activity: place.stream.livestream.Main["activity"];
   tags: string[];
   tagInput: string;
-  thumbnail: Blob | undefined;
-  thumbnailUrl: string | undefined;
+  thumbnail: ThumbnailSelection | null | undefined;
+  storedThumbnail?: place.stream.vod.draftVideo.Main["thumb"];
   warnings: Set<string>;
   license: string;
 };
@@ -105,14 +121,19 @@ const DEFAULT_METADATA: MetadataState = {
   tags: [],
   tagInput: "",
   thumbnail: undefined,
-  thumbnailUrl: undefined,
   warnings: new Set<string>(),
   license: "place.stream.metadata.contentRights#all-rights-reserved",
 };
 
 const BETA_FEATURE = "vod";
+const IS_WEB = Platform.OS === "web";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+function useHomeNavigation() {
+  // These screens mount directly in HomeStack, not the typed root stack.
+  return useNavigation() as unknown as NativeStackNavigationProp<HomeStackParamList>;
+}
 
 function humanBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -159,20 +180,82 @@ function draftUri(did: string, tid: string): string {
   return `ats://${did}/place.stream.vod.drafts/self/${did}/place.stream.vod.draftVideo/${tid}`;
 }
 
-// Build the at:// published-video URI for the authenticated user + tid.
-function videoUri(did: string, tid: string): string {
-  return `at://${did}/place.stream.video/${tid}`;
+function metadataFromRecord(
+  record: place.stream.vod.draftVideo.Main | place.stream.video.Main,
+): MetadataState {
+  return {
+    title: record.title ?? "",
+    description: record.description ?? "",
+    activity: record.activity,
+    tags: record.tags ?? [],
+    tagInput: "",
+    thumbnail: undefined,
+    storedThumbnail: record.thumb,
+    warnings: new Set(record.contentWarnings?.warnings),
+    license: record.contentRights?.license ?? DEFAULT_METADATA.license,
+  };
 }
 
-function inputStyle(theme: any) {
+function inputStyle(theme: Theme) {
   return {
     borderWidth: 1,
     borderColor: theme.colors.border,
-    borderRadius: 8,
-    padding: 8,
+    borderRadius: theme.borderRadius.md,
+    padding: theme.spacing[2],
     color: theme.colors.foreground,
     backgroundColor: theme.colors.background,
+    minHeight: IS_WEB ? undefined : theme.touchTargets.minimum,
   };
+}
+
+function errorMessage(error: unknown, fallback: string) {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function isRecordMissing(error: unknown) {
+  const xrpc = error as { status?: number; error?: string } | null;
+  return (
+    xrpc?.status === 404 ||
+    xrpc?.error === "NotFound" ||
+    xrpc?.error === "RecordNotFound"
+  );
+}
+
+function UploadError({ message }: { message: string }) {
+  return (
+    <View accessibilityRole="alert" accessibilityLiveRegion="polite">
+      <Admonition variant="error" size="sm">
+        <Text size="sm">{message}</Text>
+      </Admonition>
+    </View>
+  );
+}
+
+function UploadContentScroll({
+  children,
+  fill = false,
+}: {
+  children: React.ReactNode;
+  fill?: boolean;
+}) {
+  const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior={IS_WEB ? undefined : "automatic"}
+      automaticallyAdjustKeyboardInsets={!IS_WEB}
+      keyboardShouldPersistTaps={IS_WEB ? undefined : "handled"}
+      contentContainerStyle={{
+        flexGrow: fill ? 1 : undefined,
+        paddingBottom:
+          Platform.OS === "android"
+            ? theme.spacing[16] + insets.bottom
+            : undefined,
+      }}
+    >
+      {children}
+    </ScrollView>
+  );
 }
 
 // ── login / beta gate (shared by all upload routes) ──────────────────────────
@@ -279,9 +362,8 @@ function UploadGate({ children }: { children: React.ReactNode }) {
 // the previous version inherited each screen's content width and appeared to
 // jump when switching tabs.
 function UploadTabNav({ activeScreen }: { activeScreen?: string } = {}) {
-  const navigation = useNavigation();
+  const navigation = useHomeNavigation();
   const { theme } = useTheme();
-  const c = theme.colors;
   const route = useRoute();
   // Sub-routes (e.g. the Edit Video editor) aren't tabs themselves, so they pass
   // the tab they belong under to keep one segment lit.
@@ -296,35 +378,44 @@ function UploadTabNav({ activeScreen }: { activeScreen?: string } = {}) {
   ] as const;
 
   return (
-    <View style={{ maxWidth: 960, width: "100%", marginBottom: 20 }}>
+    <View
+      style={{
+        maxWidth: 960,
+        width: "100%",
+        marginBottom: IS_WEB ? theme.spacing[5] : theme.spacing[4],
+      }}
+    >
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          gap: 12,
+          gap: theme.spacing[3],
         }}
       >
         <SegmentedTabs
-          options={tabs.map((tab) => ({
-            label: tab.label,
-            value: tab.screen,
-          }))}
+          options={tabs
+            .filter((tab) => IS_WEB || tab.screen !== "UploadLivestreams")
+            .map((tab) => ({ label: tab.label, value: tab.screen }))}
+          fullWidth={!IS_WEB}
+          style={IS_WEB ? undefined : { flex: 1 }}
           value={current}
-          onChange={(screen) => navigation.navigate(screen as any)}
+          onChange={(screen) => {
+            const tab = tabs.find((tab) => tab.screen === screen);
+            if (tab) navigation.navigate(tab.screen);
+          }}
         />
-        {/* Persistent primary action, visible on every content view. width="min"
-            sets alignSelf:flex-start (hug content), which in this row would pin the
-            button to the top — override back to center so it aligns with the tabs. */}
-        <Button
-          size="md"
-          width="min"
-          leftIcon={<UploadCloud size={18} />}
-          onPress={() => navigation.navigate("Upload" as any)}
-          style={{ alignSelf: "center" }}
-        >
-          Upload video
-        </Button>
+        {IS_WEB && (
+          <Button
+            size="md"
+            width="min"
+            leftIcon={<UploadCloud size={18} />}
+            onPress={() => navigation.navigate("Upload")}
+            style={{ alignSelf: "center" }}
+          >
+            Upload video
+          </Button>
+        )}
       </View>
     </View>
   );
@@ -337,14 +428,31 @@ function UploadTabNav({ activeScreen }: { activeScreen?: string } = {}) {
 function MetadataEditor({
   meta,
   setMeta,
+  privateDraft,
+  wide,
 }: {
   meta: MetadataState;
   setMeta: (
     updater: (prev: MetadataState) => MetadataState | Partial<MetadataState>,
   ) => void;
+  privateDraft: boolean;
+  wide: boolean;
 }) {
   const { theme } = useTheme();
   const thumbnailInputRef = useRef<HTMLInputElement | null>(null);
+  const [pickerError, setPickerError] = useState<string>();
+  const [picking, setPicking] = useState(false);
+  const thumbnail = meta.thumbnail;
+  const stored = meta.storedThumbnail;
+  const webPreview = thumbnail?.kind === "web" ? thumbnail.uri : undefined;
+  const storedCid =
+    stored && ("ref" in stored ? String(stored.ref) : stored.cid);
+  const thumbnailUrl =
+    webPreview ??
+    (thumbnail?.kind === "native" ? thumbnail.file.uri : undefined) ??
+    (thumbnail !== null && storedCid && (IS_WEB || !privateDraft)
+      ? `https://cdn.stream.place/thumb/${storedCid}`
+      : undefined);
 
   const toggleWarning = useCallback(
     (value: string) => {
@@ -357,37 +465,53 @@ function MetadataEditor({
     [setMeta],
   );
 
-  const handleThumbnailSelect = useCallback(() => {
-    thumbnailInputRef.current?.click();
-  }, []);
+  const handleThumbnailSelect = useCallback(async () => {
+    if (IS_WEB) {
+      thumbnailInputRef.current?.click();
+      return;
+    }
+    setPicking(true);
+    setPickerError(undefined);
+    try {
+      const result = await getDocumentAsync({
+        type: ["image/jpeg", "image/png"],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      const file = new ExpoFile(asset.uri);
+      const mimeType = asset.mimeType || file.type;
+      if (mimeType !== "image/jpeg" && mimeType !== "image/png") {
+        throw new Error("Choose a JPG or PNG image.");
+      }
+      if ((asset.size ?? file.size) > 975000) {
+        throw new Error("Choose an image no larger than 975 KB.");
+      }
+      setMeta(() => ({ thumbnail: { kind: "native", file, mimeType } }));
+    } catch (error) {
+      setPickerError(errorMessage(error, "Could not open the image."));
+    } finally {
+      setPicking(false);
+    }
+  }, [setMeta]);
 
   const handleThumbnailChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const f = e.target.files?.[0] ?? null;
-      if (f) {
-        const blob = new Blob([f], { type: f.type });
-        const url = URL.createObjectURL(blob);
-        setMeta((prev) => ({ ...prev, thumbnail: blob, thumbnailUrl: url }));
+      const file = e.target.files?.[0];
+      if (file) {
+        const uri = URL.createObjectURL(file);
+        setMeta(() => ({ thumbnail: { kind: "web", file, uri } }));
       }
       e.target.value = "";
     },
     [setMeta],
   );
 
-  const handleThumbnailRemove = useCallback(() => {
-    setMeta((prev) => ({
-      ...prev,
-      thumbnail: undefined,
-      thumbnailUrl: undefined,
-    }));
-  }, [setMeta]);
-
-  // clean up old blob URLs when thumbnail changes or unmounts
   useEffect(() => {
-    return () => {
-      if (meta.thumbnailUrl) URL.revokeObjectURL(meta.thumbnailUrl);
-    };
-  }, [meta.thumbnailUrl]);
+    if (IS_WEB && webPreview) {
+      return () => URL.revokeObjectURL(webPreview);
+    }
+  }, [webPreview]);
 
   const setField = useCallback(
     <K extends keyof MetadataState>(key: K, value: MetadataState[K]) => {
@@ -397,7 +521,13 @@ function MetadataEditor({
   );
 
   return (
-    <View style={{ flex: 3, width: "100%", gap: 12 }}>
+    <View
+      style={{
+        flex: wide ? 3 : undefined,
+        width: "100%",
+        gap: theme.spacing[3],
+      }}
+    >
       <MenuContainer>
         {/* title + description */}
         <View style={{ gap: 6 }}>
@@ -409,6 +539,7 @@ function MetadataEditor({
               </Text>
               <TextInput
                 testID="vod-editor-title"
+                accessibilityLabel="Title"
                 value={meta.title}
                 onChangeText={(v) => setField("title", v)}
                 maxLength={140}
@@ -423,6 +554,7 @@ function MetadataEditor({
                 Description
               </Text>
               <TextInput
+                accessibilityLabel="Description"
                 value={meta.description}
                 onChangeText={(v) => setField("description", v)}
                 maxLength={5000}
@@ -431,7 +563,7 @@ function MetadataEditor({
                 placeholder="Describe your video…"
                 placeholderTextColor={theme.colors.mutedForeground}
                 textAlignVertical="top"
-                style={[inputStyle(theme), { minHeight: 80 }]}
+                style={[inputStyle(theme), { minHeight: theme.spacing[20] }]}
               />
             </View>
           </MenuGroup>
@@ -466,6 +598,8 @@ function MetadataEditor({
                   {meta.tags.map((tag) => (
                     <Pressable
                       key={tag}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove tag ${tag}`}
                       onPress={() =>
                         setMeta((prev) => ({
                           ...prev,
@@ -476,8 +610,13 @@ function MetadataEditor({
                         flexDirection: "row",
                         alignItems: "center",
                         backgroundColor: theme.colors.primary + "22",
-                        borderRadius: 12,
-                        paddingHorizontal: 10,
+                        minHeight: IS_WEB
+                          ? undefined
+                          : theme.touchTargets.minimum,
+                        borderRadius: theme.borderRadius.lg,
+                        paddingHorizontal: IS_WEB
+                          ? theme.spacing[2] + theme.spacing[1] / 2
+                          : theme.spacing[3],
                         paddingVertical: 3,
                       }}
                     >
@@ -499,11 +638,14 @@ function MetadataEditor({
               )}
               {meta.tags.length < 10 && (
                 <TextInput
+                  accessibilityLabel="Add tag"
                   value={meta.tagInput}
                   onChangeText={(v) =>
                     setField("tagInput", v.replace(/[^a-zA-Z0-9:]/g, ""))
                   }
-                  placeholder="Add tag, press Enter"
+                  placeholder={
+                    IS_WEB ? "Add tag, press Enter" : "Add tag, tap Done"
+                  }
                   placeholderTextColor={theme.colors.mutedForeground}
                   returnKeyType="done"
                   onSubmitEditing={() => {
@@ -528,16 +670,34 @@ function MetadataEditor({
           <MenuLabel>Content Warnings</MenuLabel>
           <MenuGroup>
             <View style={[zero.px[3], zero.py[2], { gap: 8 }]}>
-              {CONTENT_WARNINGS.map((cw) => (
-                <Tooltip key={cw.value} content={cw.description} position="top">
+              {CONTENT_WARNINGS.map((cw) => {
+                const checkbox = (
                   <Checkbox
+                    key={cw.value}
                     checked={meta.warnings.has(cw.value)}
                     onCheckedChange={() => toggleWarning(cw.value)}
                     label={cw.label}
-                    size="sm"
+                    size={IS_WEB ? "sm" : "md"}
+                    description={IS_WEB ? undefined : cw.description}
+                    style={
+                      IS_WEB
+                        ? undefined
+                        : { minHeight: theme.touchTargets.minimum }
+                    }
                   />
-                </Tooltip>
-              ))}
+                );
+                return IS_WEB ? (
+                  <Tooltip
+                    key={cw.value}
+                    content={cw.description}
+                    position="top"
+                  >
+                    {checkbox}
+                  </Tooltip>
+                ) : (
+                  checkbox
+                );
+              })}
             </View>
           </MenuGroup>
         </View>
@@ -573,36 +733,41 @@ function MetadataEditor({
           <MenuLabel>Thumbnail</MenuLabel>
           <MenuGroup>
             <View style={[zero.px[3], zero.py[2], { gap: 8 }]}>
-              {meta.thumbnailUrl ? (
+              {thumbnailUrl ? (
                 <View style={{ position: "relative" }}>
                   <Image
-                    source={{ uri: meta.thumbnailUrl }}
+                    source={{ uri: thumbnailUrl }}
                     style={{
                       width: "100%",
                       height: 200,
-                      borderRadius: 8,
+                      borderRadius: theme.borderRadius.md,
                     }}
                     contentFit="cover"
                   />
-                  <Pressable
-                    onPress={handleThumbnailRemove}
-                    style={{
-                      position: "absolute",
-                      top: 8,
-                      right: 8,
-                      backgroundColor: scrims.dark,
-                      borderRadius: 12,
-                      width: 24,
-                      height: 24,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <X size={16} color="white" />
-                  </Pressable>
+                  {IS_WEB && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Remove thumbnail"
+                      onPress={() => setMeta(() => ({ thumbnail: null }))}
+                      style={{
+                        position: "absolute",
+                        top: 8,
+                        right: 8,
+                        backgroundColor: scrims.dark,
+                        borderRadius: 12,
+                        width: 24,
+                        height: 24,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <X size={16} color="white" />
+                    </Pressable>
+                  )}
                 </View>
-              ) : (
+              ) : IS_WEB ? (
                 <Pressable
+                  accessibilityRole="button"
                   onPress={handleThumbnailSelect}
                   style={[
                     zero.borders.width.medium,
@@ -626,8 +791,36 @@ function MetadataEditor({
                     Optional · JPG, PNG up to 975KB
                   </Text>
                 </Pressable>
+              ) : null}
+              {!IS_WEB && (
+                <>
+                  {stored && !thumbnailUrl && (
+                    <Text size="sm" color="muted">
+                      This draft already has a thumbnail. It is kept unless you
+                      replace it.
+                    </Text>
+                  )}
+                  <Button
+                    variant="secondary"
+                    onPress={handleThumbnailSelect}
+                    disabled={picking}
+                  >
+                    {stored || thumbnail
+                      ? "Choose replacement thumbnail"
+                      : "Choose thumbnail image"}
+                  </Button>
+                  {thumbnail?.kind === "native" && (
+                    <Button
+                      variant="ghost"
+                      onPress={() => setMeta(() => ({ thumbnail: undefined }))}
+                    >
+                      Discard selected image
+                    </Button>
+                  )}
+                  {pickerError && <UploadError message={pickerError} />}
+                </>
               )}
-              {meta.thumbnail && meta.thumbnail.size > 975000 && (
+              {thumbnail?.kind === "web" && thumbnail.file.size > 975000 && (
                 <Admonition variant="warning" size="sm">
                   <Text size="sm">
                     Heads up: this image is larger than 975KB. Upload might
@@ -635,13 +828,15 @@ function MetadataEditor({
                   </Text>
                 </Admonition>
               )}
-              <input
-                type="file"
-                accept="image/*"
-                ref={thumbnailInputRef}
-                onChange={handleThumbnailChange}
-                style={{ display: "none" }}
-              />
+              {IS_WEB && (
+                <input
+                  type="file"
+                  accept="image/*"
+                  ref={thumbnailInputRef}
+                  onChange={handleThumbnailChange}
+                  style={{ display: "none" }}
+                />
+              )}
             </View>
           </MenuGroup>
         </View>
@@ -1283,19 +1478,19 @@ export default function UploadScreen() {
 
 // ── 2. /upload/video/:tid — unified draft/published editor ──────────────────
 
-export function UploadVideoScreen({ route }: { route: any }) {
+export function UploadVideoScreen() {
   const gate = useUploadGate();
   const { theme } = useTheme();
-  const navigation = useNavigation();
   const { width } = useWindowDimensions();
-  const isWide = width > 800;
-  const { tid } = route.params as { tid: string };
+  const isWide = IS_WEB && width > 800;
+  const navigation = useHomeNavigation();
+  const { params } = useRoute() as RouteProp<HomeStackParamList, "UploadVideo">;
+  const { tid } = params;
 
   const [loading, setLoading] = useState(true);
   // "draft" | "video" | null until loaded
   const [mode, setMode] = useState<"draft" | "video" | null>(null);
   const [draftUri_, setDraftUri] = useState<string | undefined>(undefined);
-  const [videoUri_, setVideoUri] = useState<string | undefined>(undefined);
   const [draftStatus, setDraftStatus] = useState<
     place.stream.vod.draftVideo.Main["status"] | undefined
   >(undefined);
@@ -1304,15 +1499,11 @@ export function UploadVideoScreen({ route }: { route: any }) {
   const [deleting, setDeleting] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const busy = updating || deleting || publishing;
 
   const setMeta = useCallback(
-    (
-      updater: (prev: MetadataState) => MetadataState | Partial<MetadataState>,
-    ) => {
-      setMetaState((prev) => {
-        const next = updater(prev);
-        return { ...prev, ...(next as Partial<MetadataState>) };
-      });
+    (updater: (prev: MetadataState) => Partial<MetadataState>) => {
+      setMetaState((prev) => ({ ...prev, ...updater(prev) }));
     },
     [],
   );
@@ -1325,6 +1516,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
     if (!agent || !agent.did) return;
     let cancelled = false;
     setLoading(true);
+    setMode(null);
     setError(undefined);
     (async () => {
       const did = agent.did!;
@@ -1337,60 +1529,34 @@ export function UploadVideoScreen({ route }: { route: any }) {
         const rec = res.draft.record as place.stream.vod.draftVideo.Main;
         setMode("draft");
         setDraftUri(duri);
-        setVideoUri(undefined);
         setDraftStatus(rec.status);
-        setMetaState({
-          title: rec.title || "",
-          description: rec.description || "",
-          activity: rec.activity || undefined,
-          tags: rec.tags || [],
-          tagInput: "",
-          thumbnail: undefined,
-          thumbnailUrl: rec.thumb
-            ? `https://cdn.stream.place/thumb/${(rec.thumb as any).ref?.$link || (rec.thumb as any).cid || ""}`
-            : undefined,
-          warnings: new Set(rec.contentWarnings?.warnings || []),
-          license:
-            (rec.contentRights as any)?.license?.$type ||
-            (rec.contentRights as any)?.license ||
-            "place.stream.metadata.contentRights#all-rights-reserved",
-        });
+        setMetaState(metadataFromRecord(rec));
         setLoading(false);
-      } catch (err: any) {
+      } catch (err) {
         if (cancelled) return;
-        // NotFound → fall back to published video
-        const vuri = videoUri(did, tid);
+        if (!isRecordMissing(err)) {
+          setError(errorMessage(err, "Could not load the draft."));
+          setLoading(false);
+          return;
+        }
         try {
           const existing = await agent.client.get(place.stream.video, {
-            rkey: tid as any,
+            rkey: tid,
           });
           if (cancelled) return;
-          const rec = existing.value as any;
           setMode("video");
-          setVideoUri(vuri);
           setDraftUri(undefined);
           setDraftStatus(undefined);
-          setMetaState({
-            title: rec.title || "",
-            description: rec.description || "",
-            activity: rec.activity || undefined,
-            tags: rec.tags || [],
-            tagInput: "",
-            thumbnail: undefined,
-            thumbnailUrl: rec.thumb
-              ? `https://cdn.stream.place/thumb/${(rec.thumb as any).ref?.$link || (rec.thumb as any).cid || ""}`
-              : undefined,
-            warnings: new Set(rec.contentWarnings?.warnings || []),
-            license:
-              (rec.contentRights as any)?.license?.$type ||
-              (rec.contentRights as any)?.license ||
-              "place.stream.metadata.contentRights#all-rights-reserved",
-          });
+          setMetaState(metadataFromRecord(existing.value));
           setLoading(false);
         } catch (err2) {
           if (cancelled) return;
           console.error("Failed to load video or draft", err2);
-          setError("Could not load this video. It may not exist.");
+          setError(
+            isRecordMissing(err2)
+              ? "Could not load this video. It may not exist."
+              : errorMessage(err2, "Could not load the video."),
+          );
           setLoading(false);
         }
       }
@@ -1400,10 +1566,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
     };
   }, [agent, tid]);
 
-  // While the draft is still processing, poll so the editor reflects the
-  // processing → ready (or error) transition without a manual reload. Only
-  // refreshes the status (and source/durationMs once ready), never the
-  // editable metadata the user may be mid-edit on.
+  // Poll only processing status; never overwrite metadata being edited.
   useEffect(() => {
     if (
       mode !== "draft" ||
@@ -1438,97 +1601,73 @@ export function UploadVideoScreen({ route }: { route: any }) {
     setUpdating(true);
     setError(undefined);
     try {
+      const thumbnail = meta.thumbnail;
+      let thumb: MetadataState["storedThumbnail"];
+      if (thumbnail) {
+        const body =
+          thumbnail.kind === "web"
+            ? thumbnail.file
+            : await thumbnail.file.bytes();
+        const mimeType =
+          thumbnail.kind === "web" ? thumbnail.file.type : thumbnail.mimeType;
+        const encoding = mimeType.includes("/")
+          ? (mimeType as `${string}/${string}`)
+          : "image/jpeg";
+        const uploaded = await agent.client.uploadBlob(body, { encoding });
+        thumb = uploaded.body.blob;
+      }
+      const { title, description, activity, tags, warnings, license } = meta;
+      const fields = {
+        title: title.trim(),
+        description: description.trim() || undefined,
+        activity,
+        tags: tags.length ? tags : undefined,
+        contentWarnings: warnings.size
+          ? {
+              $type: "place.stream.metadata.contentWarnings" as const,
+              warnings: [...warnings],
+            }
+          : undefined,
+        contentRights:
+          license && license !== DEFAULT_METADATA.license
+            ? { $type: "place.stream.metadata.contentRights" as const, license }
+            : undefined,
+      };
       if (mode === "draft" && draftUri_) {
-        const params: Record<string, any> = {
+        await agent.client.call(place.stream.vod.updateDraft, {
           uri: draftUri_,
-          title: meta.title.trim() || "Untitled",
-        };
-        if (meta.description.trim())
-          params.description = meta.description.trim();
-        if (meta.activity) params.activity = meta.activity;
-        if (meta.tags.length > 0) params.tags = meta.tags;
-        if (meta.warnings.size > 0) {
-          params.contentWarnings = {
-            $type: "place.stream.metadata.contentWarnings",
-            warnings: [...meta.warnings],
-          };
-        }
-        if (
-          meta.license &&
-          meta.license !==
-            "place.stream.metadata.contentRights#all-rights-reserved"
-        ) {
-          params.contentRights = {
-            $type: "place.stream.metadata.contentRights",
-            license: meta.license,
-          };
-        }
-        if (meta.thumbnail) {
-          try {
-            const blobRes = await agent.client.uploadBlob(meta.thumbnail, {
-              encoding: (meta.thumbnail.type || "image/jpeg") as any,
-            });
-            params.thumb = blobRes.body.blob;
-          } catch {
-            // thumbnail failure is non-fatal
-          }
-        }
-        await agent.client.call(place.stream.vod.updateDraft, params as any);
+          ...fields,
+          // Omitting thumb preserves the existing private-space reference.
+          thumb,
+        });
       } else if (mode === "video") {
-        // Published video: putRecord. Preserve source/duration/createdAt.
-        const existing = await agent.client.get(place.stream.video, {
-          rkey: tid as any,
+        const { value } = await agent.client.get(place.stream.video, {
+          rkey: tid,
         });
-        const existingRec = existing.value as any;
-        const record: Record<string, any> = {
-          $type: "place.stream.video",
-          title: meta.title.trim(),
-          source: existingRec.source,
-          durationMs: existingRec.durationMs,
-          createdAt: existingRec.createdAt || new Date().toISOString(),
-        };
-        if (meta.description.trim())
-          record.description = meta.description.trim();
-        if (meta.activity) record.activity = meta.activity;
-        if (meta.tags.length > 0) record.tags = meta.tags;
-        if (meta.warnings.size > 0) {
-          record.contentWarnings = {
-            $type: "place.stream.metadata.contentWarnings",
-            warnings: [...meta.warnings],
-          };
-        }
-        if (
-          meta.license &&
-          meta.license !==
-            "place.stream.metadata.contentRights#all-rights-reserved"
-        ) {
-          record.contentRights = {
-            $type: "place.stream.metadata.contentRights",
-            license: meta.license,
-          };
-        }
-        if (meta.thumbnail) {
-          try {
-            const blobRes = await agent.client.uploadBlob(meta.thumbnail, {
-              encoding: (meta.thumbnail.type || "image/jpeg") as any,
-            });
-            record.thumb = blobRes.body.blob;
-          } catch {
-            // thumbnail is non-fatal
-          }
-        }
-        const { $type: _videoType, ...videoRecordInput } = record;
-        await agent.client.put(place.stream.video, videoRecordInput as any, {
-          rkey: tid as any,
-        });
+        const { $type: _videoType, ...record } = value;
+        await agent.client.put(
+          place.stream.video,
+          {
+            ...record,
+            ...fields,
+            thumb: thumb ?? (thumbnail === null ? undefined : record.thumb),
+          },
+          { rkey: tid },
+        );
+      }
+      if (thumbnail?.kind === "native" && thumb) {
+        setMeta((prev) => ({
+          storedThumbnail: thumb,
+          thumbnail: prev.thumbnail === thumbnail ? undefined : prev.thumbnail,
+        }));
       }
     } catch (err) {
       console.error("Failed to save", err);
-      setError(err instanceof Error ? err.message : "Failed to save changes.");
+      setError(errorMessage(err, "Failed to save changes."));
     } finally {
       setUpdating(false);
     }
-  }, [agent, mode, draftUri_, tid, meta]);
+  }, [agent, mode, draftUri_, tid, meta, setMeta]);
 
   const handlePublish = useCallback(async () => {
     if (!agent || !draftUri_) return;
@@ -1540,13 +1679,15 @@ export function UploadVideoScreen({ route }: { route: any }) {
       });
       // Navigate to the player route for the published video.
       const publishedTid = tidFromUri(res.videoUri);
-      navigation.navigate("Video" as any, {
-        user: agent.did ?? "",
-        tid: publishedTid,
-      });
+      navigation.dispatch(
+        CommonActions.navigate("Video", {
+          user: agent.did ?? "",
+          tid: publishedTid,
+        }),
+      );
     } catch (err) {
       console.error("Failed to publish draft", err);
-      setError(err instanceof Error ? err.message : "Failed to publish.");
+      setError(errorMessage(err, "Failed to publish."));
     } finally {
       setPublishing(false);
     }
@@ -1562,12 +1703,12 @@ export function UploadVideoScreen({ route }: { route: any }) {
           uri: draftUri_,
         });
       } else if (mode === "video") {
-        await agent.client.delete(place.stream.video, { rkey: tid as any });
+        await agent.client.delete(place.stream.video, { rkey: tid });
       }
-      navigation.navigate("UploadVideos" as any);
+      navigation.navigate("UploadVideos");
     } catch (err) {
       console.error("Failed to delete", err);
-      setError(err instanceof Error ? err.message : "Failed to delete.");
+      setError(errorMessage(err, "Failed to delete."));
     } finally {
       setDeleting(false);
     }
@@ -1579,7 +1720,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
   if (loading) return <Loading />;
   if (error && !mode) {
     return (
-      <ScrollView>
+      <UploadContentScroll>
         <View
           style={[
             zero.layout.flex.align.center,
@@ -1588,22 +1729,17 @@ export function UploadVideoScreen({ route }: { route: any }) {
             zero.pb[6],
           ]}
         >
-          <UploadTabNav
-            activeScreen={mode === "video" ? "UploadVideos" : "UploadDrafts"}
-          />
+          <UploadTabNav activeScreen="UploadDrafts" />
           <View style={{ maxWidth: 960, width: "100%" }}>
-            <View style={[zero.p[6], { alignItems: "center", gap: 12 }]}>
-              <AlertCircle size={32} color={theme.colors.destructive} />
-              <Text color="destructive">{error}</Text>
-            </View>
+            <UploadError message={error} />
           </View>
         </View>
-      </ScrollView>
+      </UploadContentScroll>
     );
   }
 
   return (
-    <ScrollView>
+    <UploadContentScroll>
       <View style={[zero.layout.flex.align.center, zero.px[2], zero.py[2]]}>
         <UploadTabNav
           activeScreen={mode === "video" ? "UploadVideos" : "UploadDrafts"}
@@ -1628,11 +1764,9 @@ export function UploadVideoScreen({ route }: { route: any }) {
           </Text>
         </View>
 
-        {error && (
+        {IS_WEB && error && (
           <View style={{ maxWidth: 960, width: "100%", marginBottom: 12 }}>
-            <Admonition variant="error" size="sm">
-              <Text size="sm">{error}</Text>
-            </Admonition>
+            <UploadError message={error} />
           </View>
         )}
 
@@ -1645,18 +1779,20 @@ export function UploadVideoScreen({ route }: { route: any }) {
             gap: 12,
           }}
         >
-          <MetadataEditor meta={meta} setMeta={setMeta} />
+          <MetadataEditor
+            meta={meta}
+            setMeta={setMeta}
+            privateDraft={mode === "draft"}
+            wide={isWide}
+          />
 
-          {/* Right column: actions. Sticks to the top of the viewport once it
-              scrolls up, so Save/Publish stay reachable through the long form.
-              Web-only (native has no sticky) and only in the two-column layout —
-              stacked, it lives inline under the form. */}
+          {/* The web sidebar stays visible while the form scrolls. */}
           <View
             style={[
               { flex: isWide ? 2 : undefined, width: "100%", gap: 12 },
-              isWide && Platform.OS === "web"
-                ? ({ position: "sticky", top: 16 } as any)
-                : null,
+              isWide
+                ? { position: "sticky" as ViewStyle["position"], top: 16 }
+                : {},
             ]}
           >
             <MenuContainer>
@@ -1664,6 +1800,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
                 <MenuLabel>Actions</MenuLabel>
                 <MenuGroup>
                   <View style={[zero.px[3], zero.py[2], { gap: 8 }]}>
+                    {!IS_WEB && error && <UploadError message={error} />}
                     {/* Publish is the primary action (pink); Save Draft is a
                         quieter secondary so the hierarchy reads at a glance. */}
                     <Button
@@ -1673,7 +1810,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
                           : "primary"
                       }
                       onPress={handleSave}
-                      disabled={!meta.title.trim() || updating}
+                      disabled={!meta.title.trim() || busy}
                     >
                       {updating
                         ? "Saving…"
@@ -1685,7 +1822,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
                       <Button
                         variant="primary"
                         onPress={handlePublish}
-                        disabled={publishing || updating}
+                        disabled={busy}
                       >
                         {publishing ? "Publishing…" : "Publish"}
                       </Button>
@@ -1726,7 +1863,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
                     <Button
                       variant="danger"
                       onPress={handleDelete}
-                      disabled={deleting}
+                      disabled={busy}
                     >
                       {deleting
                         ? "Deleting…"
@@ -1741,7 +1878,7 @@ export function UploadVideoScreen({ route }: { route: any }) {
           </View>
         </View>
       </View>
-    </ScrollView>
+    </UploadContentScroll>
   );
 }
 
@@ -1750,14 +1887,15 @@ export function UploadVideoScreen({ route }: { route: any }) {
 export function UploadDraftsScreen() {
   const gate = useUploadGate();
   const { theme } = useTheme();
-  const navigation = useNavigation();
+  const navigation = useHomeNavigation();
 
   const [drafts, setDrafts] = useState<place.stream.vod.draftDefs.DraftView[]>(
     [],
   );
-  const [draftsLoading, setDraftsLoading] = useState(false);
+  const [draftsLoading, setDraftsLoading] = useState(true);
+  const [listError, setListError] = useState<string>();
   const [draftAction, setDraftAction] = useState<
-    Record<string, "publishing" | "deleting" | "error">
+    Record<string, "publishing" | "deleting" | { error: string }>
   >({});
   // Optimistically-recorded published video URIs: publishDraft returns the new
   // place.stream.video URI, which we surface as a "View VOD" link before the
@@ -1768,24 +1906,29 @@ export function UploadDraftsScreen() {
 
   const agent = gate.state === "ok" ? gate.agent : null;
 
-  const fetchDrafts = useCallback(async () => {
-    if (!agent) return;
-    setDraftsLoading(true);
-    try {
-      const res = await agent.client.call(place.stream.vod.listDrafts, {
-        limit: 100,
-      });
-      setDrafts(res.drafts || []);
-    } catch (err) {
-      console.error("Failed to fetch drafts", err);
-    } finally {
-      setDraftsLoading(false);
-    }
-  }, [agent]);
-
-  useEffect(() => {
-    if (gate.state === "ok") fetchDrafts();
-  }, [gate.state, fetchDrafts]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!agent?.did) return;
+      let active = true;
+      setDraftsLoading(true);
+      setListError(undefined);
+      void (async () => {
+        try {
+          const res = await agent.client.call(place.stream.vod.listDrafts, {
+            limit: 100,
+          });
+          if (active) setDrafts(res.drafts || []);
+        } catch (err) {
+          if (active) setListError(errorMessage(err, "Could not load drafts."));
+        } finally {
+          if (active) setDraftsLoading(false);
+        }
+      })();
+      return () => {
+        active = false;
+      };
+    }, [agent]),
+  );
 
   const handlePublishDraft = useCallback(
     async (uri: string) => {
@@ -1799,7 +1942,10 @@ export function UploadDraftsScreen() {
         setDrafts((prev) => prev.filter((d) => d.uri !== uri));
       } catch (err) {
         console.error("Failed to publish draft", err);
-        setDraftAction((m) => ({ ...m, [uri]: "error" }));
+        setDraftAction((m) => ({
+          ...m,
+          [uri]: { error: errorMessage(err, "Failed to publish draft.") },
+        }));
       }
     },
     [agent],
@@ -1814,7 +1960,10 @@ export function UploadDraftsScreen() {
         setDrafts((prev) => prev.filter((d) => d.uri !== uri));
       } catch (err) {
         console.error("Failed to delete draft", err);
-        setDraftAction((m) => ({ ...m, [uri]: "error" }));
+        setDraftAction((m) => ({
+          ...m,
+          [uri]: { error: errorMessage(err, "Failed to delete draft.") },
+        }));
       }
     },
     [agent],
@@ -1825,7 +1974,7 @@ export function UploadDraftsScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
+    <UploadContentScroll fill>
       <View
         style={[
           zero.layout.flex.align.center,
@@ -1850,11 +1999,16 @@ export function UploadDraftsScreen() {
               <LoaderCircle size={32} color={theme.colors.mutedForeground} />
             </View>
           )}
-          {!draftsLoading && drafts.length === 0 && (
+          {listError && <UploadError message={listError} />}
+          {!draftsLoading && !listError && drafts.length === 0 && (
             <EmptyState
               illustration={<EmptyStateTile icon={FileVideo} />}
               title="No drafts yet"
-              subtitle="Uploads and finalized livestreams appear here as drafts while they process — come back to add details and publish."
+              subtitle={
+                IS_WEB
+                  ? "Uploads and finalized livestreams appear here as drafts while they process — come back to add details and publish."
+                  : "Drafts you create on the web appear here. You can edit and publish them from this device."
+              }
             />
           )}
           {drafts.map((draft) => {
@@ -1869,16 +2023,23 @@ export function UploadDraftsScreen() {
                   zero.p[3],
                   zero.r.md,
                   {
-                    flexDirection: "row",
-                    gap: 12,
+                    flexDirection: IS_WEB ? "row" : "column",
+                    flexWrap: "wrap",
+                    gap: theme.spacing[3],
                     borderWidth: 1,
                     borderColor: theme.colors.border,
                     backgroundColor: theme.colors.background,
-                    alignItems: "center",
+                    alignItems: IS_WEB ? "center" : "stretch",
                   },
                 ]}
               >
-                <View style={{ flex: 1, gap: 2 }}>
+                <View
+                  style={{
+                    flex: IS_WEB ? 1 : undefined,
+                    minWidth: 0,
+                    gap: IS_WEB ? 2 : theme.spacing[1],
+                  }}
+                >
                   <Text
                     numberOfLines={1}
                     style={{ fontWeight: "600", fontSize: 14 }}
@@ -1936,61 +2097,70 @@ export function UploadDraftsScreen() {
                       {action === "publishing" ? "Publishing…" : "Deleting…"}
                     </Text>
                   </View>
-                ) : status === "ready" ? (
-                  <View style={{ flexDirection: "row", gap: 8 }}>
+                ) : (
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      gap: theme.spacing[2],
+                    }}
+                  >
+                    {(status === "ready" || !IS_WEB) && (
+                      <Button
+                        size="sm"
+                        width="min"
+                        variant="secondary"
+                        onPress={() =>
+                          navigation.navigate("UploadVideo", {
+                            tid: tidFromUri(draft.uri),
+                          })
+                        }
+                      >
+                        Edit
+                      </Button>
+                    )}
+                    {status === "ready" && (
+                      <Button
+                        size="sm"
+                        width="min"
+                        onPress={() => handlePublishDraft(draft.uri)}
+                      >
+                        Publish
+                      </Button>
+                    )}
                     <Button
                       size="sm"
-                      style={[{ width: "auto" }]}
-                      variant="secondary"
-                      onPress={() =>
-                        navigation.navigate("UploadVideo" as any, {
-                          tid: tidFromUri(draft.uri),
-                        })
-                      }
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      style={[{ width: "auto" }]}
-                      onPress={() => handlePublishDraft(draft.uri)}
-                    >
-                      Publish
-                    </Button>
-                    <Button
-                      size="sm"
-                      style={[{ width: "auto" }]}
+                      width="min"
                       variant="danger"
+                      accessibilityLabel={
+                        status === "error" ? "Discard draft" : "Delete draft"
+                      }
                       onPress={() => handleDeleteDraft(draft.uri)}
                     >
-                      <X size={14} color={theme.colors.destructiveForeground} />
+                      {status === "error" ? (
+                        "Discard"
+                      ) : IS_WEB ? (
+                        <X
+                          size={14}
+                          color={theme.colors.destructiveForeground}
+                        />
+                      ) : (
+                        "Delete draft"
+                      )}
                     </Button>
                   </View>
-                ) : status === "error" ? (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    style={[{ width: "auto" }]}
-                    onPress={() => handleDeleteDraft(draft.uri)}
-                  >
-                    Discard
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    style={[{ width: "auto" }]}
-                    onPress={() => handleDeleteDraft(draft.uri)}
-                  >
-                    <X size={14} color={theme.colors.destructiveForeground} />
-                  </Button>
+                )}
+                {typeof action === "object" && (
+                  <View style={{ width: "100%" }}>
+                    <UploadError message={action.error} />
+                  </View>
                 )}
               </View>
             );
           })}
         </View>
       </View>
-    </ScrollView>
+    </UploadContentScroll>
   );
 }
 
@@ -2276,34 +2446,47 @@ export function UploadLivestreamsScreen() {
 export function UploadVideosScreen() {
   const gate = useUploadGate();
   const { theme } = useTheme();
-  const navigation = useNavigation();
+  const navigation = useHomeNavigation();
 
-  const [userVideos, setUserVideos] = useState<any[]>([]);
+  const [userVideos, setUserVideos] = useState<
+    place.stream.media.getVideo.VideoView[]
+  >([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
 
   const agent = gate.state === "ok" ? gate.agent : null;
 
-  const fetchVideos = useCallback(async () => {
-    if (!agent || !agent.did) return;
-    try {
-      const res = await agent.client.call(place.stream.media.getVideoList, {
-        repo: agent.did,
-      });
-      setUserVideos(res.videos || []);
-    } catch (err) {
-      console.error("Failed to fetch videos", err);
-    }
-  }, [agent]);
-
-  useEffect(() => {
-    if (gate.state === "ok") fetchVideos();
-  }, [gate.state, fetchVideos]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!agent?.did) return;
+      let active = true;
+      setLoading(true);
+      setError(undefined);
+      void (async () => {
+        try {
+          const res = await agent.client.call(place.stream.media.getVideoList, {
+            repo: agent.did!,
+          });
+          if (active) setUserVideos(res.videos || []);
+        } catch (err) {
+          if (active)
+            setError(errorMessage(err, "Could not load your videos."));
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => {
+        active = false;
+      };
+    }, [agent]),
+  );
 
   if (gate.state !== "ok") {
     return <UploadGate>{null}</UploadGate>;
   }
 
   return (
-    <ScrollView contentContainerStyle={{ flexGrow: 1 }}>
+    <UploadContentScroll fill>
       <View
         style={[
           zero.layout.flex.align.center,
@@ -2316,24 +2499,35 @@ export function UploadVideosScreen() {
         <UploadTabNav />
 
         <View style={{ maxWidth: 960, width: "100%", flex: 1, gap: 12 }}>
-          {userVideos.length === 0 && (
+          {loading && userVideos.length === 0 && <Loading />}
+          {error && <UploadError message={error} />}
+          {!loading && !error && userVideos.length === 0 && (
             <EmptyState
               illustration={<EmptyStateTile icon={Video} />}
               title="No videos yet"
-              subtitle="Hit “Upload video” to add your first one."
+              subtitle={
+                IS_WEB
+                  ? "Hit “Upload video” to add your first one."
+                  : "Videos you publish will appear here."
+              }
             />
           )}
-          {userVideos.map((video: any) => {
-            const rec = video.record?.value || video.record || {};
+          {userVideos.map((video) => {
+            const record = video.record.value ?? video.record;
+            const rec = record as Partial<place.stream.video.Main>;
             const thumb = rec.thumb;
-            const thumbUrl = thumb
-              ? `https://cdn.stream.place/thumb/${thumb.ref?.$link || thumb.cid || ""}`
+            const cid =
+              thumb && ("ref" in thumb ? String(thumb.ref) : thumb.cid);
+            const thumbUrl = cid
+              ? `https://cdn.stream.place/thumb/${cid}`
               : undefined;
             return (
               <Pressable
                 key={video.uri}
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${rec.title || "Untitled"}`}
                 onPress={() =>
-                  navigation.navigate("UploadVideo" as any, {
+                  navigation.navigate("UploadVideo", {
                     tid: tidFromUri(video.uri),
                   })
                 }
@@ -2394,6 +2588,6 @@ export function UploadVideosScreen() {
           })}
         </View>
       </View>
-    </ScrollView>
+    </UploadContentScroll>
   );
 }

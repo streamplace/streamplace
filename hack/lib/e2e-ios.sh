@@ -19,6 +19,31 @@ e2e_ios_stop() {
   [ -z "${E2E_IOS_OFFSET_DIR:-}" ] || rm -rf "$E2E_IOS_OFFSET_DIR"
 }
 
+e2e_ios_wait_for_fixture() {
+  local feed="$SERVER_HTTPS_URL/xrpc/place.stream.live.getLiveUsers?limit=50"
+  local deadline=$((SECONDS + 60)) body last="HTTPS request failed"
+  while :; do
+    if body="$(curl -fsS --max-time 5 --noproxy '*' --cacert "$E2E_TLS_CA" "$feed")"; then
+      if node -e '
+        const { streams } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+        process.exit(streams?.some(({ author, record }) =>
+          author.did === process.argv[1] && record.title === "e2e test stream") ? 0 : 1);
+      ' "$ACCOUNT_DID" <<< "$body"; then
+        echo "iOS live fixture ready through $feed"
+        return 0
+      fi
+      last="HTTPS feed did not contain the fixture"
+    else
+      last="HTTPS request failed"
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "iOS live fixture not ready at $feed (${SP_E2E_INGEST:-whip}): $last" >&2
+      return 1
+    fi
+    sleep 2
+  done
+}
+
 e2e_ios_boot() {
   # Prefer a booted iPhone, otherwise the newest runtime supported by the
   # selected Xcode SDK. IOS_SIMULATOR_UDID explicitly selects any available
@@ -81,4 +106,8 @@ OBJC
   device_offset="$(xcrun simctl spawn "$DEVICE" "$offset_tool")"
   rm -rf "$E2E_IOS_OFFSET_DIR"
   E2E_IOS_OFFSET_DIR=
+  # Check after the cold boot: the harness can be up without publishing live media.
+  if [ "${E2E_UPSTREAM_STATION:-false}" != true ]; then
+    e2e_ios_wait_for_fixture
+  fi
 }

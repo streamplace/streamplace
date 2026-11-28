@@ -2,6 +2,7 @@ import { LiquidGlassView } from "@callstack/liquid-glass";
 import { useNavigation } from "@react-navigation/native";
 import {
   Button,
+  Icon,
   MenuContainer,
   MenuGroup,
   MenuSeparator,
@@ -15,8 +16,16 @@ import {
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import { useNameColorPicker } from "components/name-color-picker/name-color-picker";
 import { Image } from "expo-image";
-import { Award, Edit3, LogOut, Palette, X } from "lucide-react-native";
-import { ScrollView } from "react-native";
+import {
+  Award,
+  ChevronRight,
+  Edit3,
+  FileVideo,
+  LogOut,
+  Palette,
+  X,
+} from "lucide-react-native";
+import { Platform, ScrollView } from "react-native";
 import { useStore } from "store";
 import { useChatProfile, useUserProfile } from "store/hooks";
 import { convertNavigationParams } from "../../src/navigation-helper";
@@ -133,6 +142,31 @@ export function AccountCategorySettings() {
                 link={`https://bsky.app/profile/${formatHandle(userProfile)}`}
               />
             </MenuGroup>
+
+            {Platform.OS !== "web" && (
+              <MenuGroup>
+                <SettingsRowItem
+                  onPress={() =>
+                    navigation.navigate("MainTabs", {
+                      screen: "HomeTab",
+                      params: { screen: "UploadDrafts", initial: false },
+                    })
+                  }
+                >
+                  <View
+                    style={[
+                      zero.layout.flex.row,
+                      zero.layout.flex.align.center,
+                      zero.gap.all[3],
+                    ]}
+                  >
+                    <Icon icon={FileVideo} color={theme.colors.text3} />
+                    <Text>{t("video-drafts")}</Text>
+                  </View>
+                  <Icon icon={ChevronRight} color={theme.colors.text4} />
+                </SettingsRowItem>
+              </MenuGroup>
+            )}
 
             <MenuGroup>
               <SettingsNavigationItem

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pressable, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, View, type ViewStyle } from "react-native";
 import { useTheme } from "../../lib/theme/theme";
 import { Text } from "./text";
 
@@ -45,6 +45,10 @@ function Segment({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      accessibilityRole={Platform.OS === "web" ? undefined : "tab"}
+      accessibilityState={
+        Platform.OS === "web" ? undefined : { selected: active, disabled }
+      }
       style={fullWidth ? { flex: 1 } : undefined}
     >
       <View
@@ -54,6 +58,8 @@ function Segment({
           paddingHorizontal: SIZES[size].paddingHorizontal,
           paddingVertical: SIZES[size].paddingVertical,
           borderRadius: theme.borderRadius.md,
+          minHeight:
+            Platform.OS === "web" ? undefined : theme.touchTargets.minimum,
           alignItems: "center",
           justifyContent: "center",
           opacity: disabled ? 0.4 : 1,

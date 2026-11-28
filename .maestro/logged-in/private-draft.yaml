@@ -9,11 +9,13 @@ tags:
     commands:
       - evalScript:
           ${output.privateDraftRkey = E2E_LEGACY_DRAFT_URI.split("/").pop()}
+      # Maestro's inline interpolation should not contain a regex end anchor.
       - assertTrue:
           ${E2E_LEGACY_DRAFT_URI === "ats://" + ACCOUNT_DID +
           "/place.stream.vod.drafts/self/" + ACCOUNT_DID +
           "/place.stream.vod.draftVideo/" + output.privateDraftRkey &&
-          /^[234567a-z]{13}$/.test(output.privateDraftRkey)}
+          output.privateDraftRkey.length === 13 &&
+          !/[^234567a-z]/.test(output.privateDraftRkey)}
       - evalScript:
           ${output.privateDraftTitle = "Private draft mobile " + Date.now()}
       - launchApp

@@ -152,7 +152,7 @@ jobs:
       E2E_SPEED: ${{ github.event_name == 'pull_request' && '0.9' || '0' }}
     strategy:
       matrix:
-        mode: [standalone, upstream]
+        mode: [standalone, upstream, spaces]
     steps:
       - name: Check out code
         uses: actions/checkout@v7.0.1
@@ -196,6 +196,7 @@ jobs:
           cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$RUNNER_TEMP/atmoq-bin" atmoq
           echo "$RUNNER_TEMP/atmoq-bin/bin" >> "$GITHUB_PATH"
       - name: Run web e2e tests
+        if: matrix.mode != 'spaces'
         run: |
           if [ "${{ matrix.mode }}" = upstream ]; then
             hack/e2e-web-local.sh --upstream-station -- upstream-station.spec.ts
@@ -235,11 +236,11 @@ jobs:
           E2E_HARNESS_LOG: ${{ runner.temp }}/harness-av1-whip.log
 
       - name: Fetch pinned reference spaces PDS
-        if: matrix.mode == 'standalone'
+        if: matrix.mode == 'spaces'
         run: hack/fetch-spaces-pds.sh
 
       - name: Run private-space tests on reference spaces alpha
-        if: matrix.mode == 'standalone'
+        if: matrix.mode == 'spaces'
         run:
           hack/e2e-web-local.sh flows/private-space.spec.ts
           flows/private-draft.spec.ts
@@ -248,11 +249,11 @@ jobs:
           E2E_HARNESS_LOG: ${{ runner.temp }}/harness-spaces.log
 
       - name: Fetch pinned vlpds
-        if: matrix.mode == 'standalone'
+        if: matrix.mode == 'spaces'
         run: hack/fetch-vlpds.sh
 
       - name: Run private-space tests on vlpds
-        if: matrix.mode == 'standalone'
+        if: matrix.mode == 'spaces'
         run:
           hack/e2e-web-local.sh flows/private-space.spec.ts
           flows/private-draft.spec.ts
@@ -601,6 +602,8 @@ jobs:
         if: matrix.name == 'ios'
         env:
           DEV_ENV_PDS: spaces
+          # The draft flow needs a continuously published fixture, not WHIP/ICE.
+          SP_E2E_INGEST: fmp4
           E2E_FLOWS: logged-in/private-draft.yaml
           E2E_ARTIFACTS:
             ${{ github.workspace }}/.maestro/artifacts/ios/private-draft

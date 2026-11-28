@@ -227,6 +227,11 @@ trusted root store, installs the standalone Release `.app`, and pre-grants
 notifications. It deletes that Simulator at exit, including its trust store and
 account data. It never changes the Mac's hosts file, DNS, or keychain.
 
+After boot, the runner checks that the standalone node's HTTPS live feed
+contains the fixture before starting Maestro. The iOS private-draft CI job
+sets `SP_E2E_INGEST=fmp4` to publish it over the node's internal loopback HTTP
+listener instead of WebRTC; the app still connects over HTTPS.
+
 ### PLC directory override
 
 Frontend DID and OAuth resolution use `EXPO_PUBLIC_PLC_URL`, defaulting to

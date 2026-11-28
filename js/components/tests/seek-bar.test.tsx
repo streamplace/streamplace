@@ -1,12 +1,17 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SeekBar } from "../src/components/mobile-player/ui/seek-bar";
+import {
+  SeekBar,
+  storyboardFrameAt,
+  type VodStoryboard,
+} from "../src/components/mobile-player/ui/seek-bar";
 import { PlayerContext } from "../src/player-store/context";
 import { makePlayerStore } from "../src/player-store/player-store";
 
 const native = vi.hoisted(() => ({
   views: [] as any[],
+  images: [] as any[],
   gestures: {} as Record<string, Record<string, (event?: any) => void>>,
   platform: "ios",
 }));
@@ -19,9 +24,17 @@ vi.mock("react-native", () => ({
       return native.platform;
     },
   },
+  Image: (props: any) => {
+    native.images.push(props);
+    return createElement("img", { src: props.source?.uri });
+  },
   View: (props: any) => {
     native.views.push(props);
-    return createElement("div", null, props.children);
+    return createElement(
+      "div",
+      { "data-testid": props.testID },
+      props.children,
+    );
   },
 }));
 vi.mock("react-native-gesture-handler", () => {
@@ -33,11 +46,14 @@ vi.mock("react-native-gesture-handler", () => {
     return {};
   };
   return {
+    useHoverGesture: (callbacks: Record<string, (event?: unknown) => void>) =>
+      gesture("hover", callbacks),
     usePanGesture: (callbacks: Record<string, (event?: unknown) => void>) =>
       gesture("pan", callbacks),
     useTapGesture: (callbacks: Record<string, (event?: unknown) => void>) =>
       gesture("tap", callbacks),
     useCompetingGestures: () => ({}),
+    useSimultaneousGestures: () => ({}),
     GestureDetector: ({ children }: any) => children,
   };
 });
@@ -49,6 +65,7 @@ vi.mock("../src/livestream-store", () => ({}));
 vi.mock("../src/streamplace-store", () => ({}));
 vi.mock("../src/storage", () => ({ default: { getItem: async () => null } }));
 vi.mock("../src/components/ui", async () => ({
+  Text: ({ children }: any) => createElement("span", null, children),
   useTheme: () => ({ theme: { colors: { primary: "test-accent" } } }),
 }));
 
@@ -59,6 +76,7 @@ let video: HTMLVideoElement;
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   native.views = [];
+  native.images = [];
   native.gestures = {};
   native.platform = "ios";
   container = document.createElement("div");
@@ -77,7 +95,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render() {
+async function render(storyboard?: VodStoryboard | null) {
   await act(async () =>
     root.render(
       <PlayerContext.Provider
@@ -87,7 +105,7 @@ async function render() {
           removePlayer() {},
         }}
       >
-        <SeekBar />
+        <SeekBar storyboard={storyboard} />
       </PlayerContext.Provider>,
     ),
   );
@@ -196,3 +214,76 @@ it.each([0, -1])(
     expect(container.children).toHaveLength(0);
   },
 );
+
+it("maps storyboard timestamps across sheet boundaries and clamps extremes", () => {
+  const sb: VodStoryboard = {
+    interval: 4,
+    width: 160,
+    height: 90,
+    cols: 10,
+    rows: 10,
+    count: 205,
+    sheets: ["/sheet-0.jpg", "/sheet-1.jpg", "/sheet-2.jpg"],
+  };
+  expect(storyboardFrameAt(sb, -5)).toEqual({
+    sheetUrl: "/sheet-0.jpg",
+    col: 0,
+    row: 0,
+  });
+  expect(storyboardFrameAt(sb, 48)).toEqual({
+    sheetUrl: "/sheet-0.jpg",
+    col: 2,
+    row: 1,
+  });
+  expect(storyboardFrameAt(sb, 404)).toEqual({
+    sheetUrl: "/sheet-1.jpg",
+    col: 1,
+    row: 0,
+  });
+  expect(storyboardFrameAt(sb, 9999)).toEqual({
+    sheetUrl: "/sheet-2.jpg",
+    col: 4,
+    row: 0,
+  });
+});
+
+it("shows a clamped storyboard preview card on hover and hides it on leave", async () => {
+  const sb: VodStoryboard = {
+    interval: 4,
+    width: 160,
+    height: 90,
+    cols: 10,
+    rows: 10,
+    count: 16,
+    sheets: ["/sheet-0.jpg"],
+  };
+  await render(sb);
+  await act(async () =>
+    native.views
+      .find((view) => view.accessibilityRole === "adjustable")
+      .onLayout({ nativeEvent: { layout: { width: 600 } } }),
+  );
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview"]'),
+  ).toBeNull();
+
+  // Hover near the right edge: timestamp is 0:59, card stays inside the track.
+  await act(async () => native.gestures.hover.onUpdate({ x: 590 }));
+  const preview = container.querySelector('[data-testid="seek-bar-preview"]');
+  expect(preview?.textContent).toBe("0:59");
+  const previewView = [...native.views]
+    .reverse()
+    .find((v) => v.testID === "seek-bar-preview");
+  expect(previewView.style.left).toBe(440);
+  const lastImage = native.images[native.images.length - 1];
+  expect(lastImage.source.uri).toBe("/sheet-0.jpg");
+  expect(lastImage.style.transform).toEqual([
+    { translateX: -4 * 160 },
+    { translateY: -1 * 90 },
+  ]);
+
+  await act(async () => native.gestures.hover.onFinalize());
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview"]'),
+  ).toBeNull();
+});

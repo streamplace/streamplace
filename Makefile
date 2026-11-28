@@ -206,9 +206,10 @@ ios-simulator: install
 		SKIP_BUNDLING= \
 		build'
 
-# The full local suite uses the fixture PLC rather than the public directory.
+# The simulator E2E build starts on the fixture station and PLC, not production.
 .PHONY: ios-e2e
 ios-e2e: export EXPO_PUBLIC_PLC_URL ?= https://$(or $(E2E_HTTPS_PLC_HOSTNAME),plc.localhost-pds.streamplace.network)
+ios-e2e: export EXPO_PUBLIC_STREAMPLACE_URL ?= https://$(or $(E2E_HTTPS_STATION_HOSTNAME),localhost-station.streamplace.team)
 ios-e2e:
 	$(MAKE) ios-simulator
 	bash -eu -c ' \

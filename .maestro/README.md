@@ -464,10 +464,10 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   (`hack/e2e-local.sh ios` and `hack/ios-smoke.sh`) pre-grant it with
   `applesimutils` before Maestro starts. Avoid `clearState`, which reinstalls
   the app and re-triggers the prompt.
-- **iOS deep-link confirmation:** `server-setup.yaml` approves the scheme by
-  opening Advanced settings directly, then waits for that screen's controls.
-  A bare scheme link can arrive after setup has started and interrupt navigation.
-  Save accepts a tap with the keyboard up and dismisses it after applying the URL.
+- **iOS station setup:** `make ios-e2e` bundles the fixture station and PLC.
+  If you override their HTTPS hostnames, use the same values at build and run
+  time. `server-setup.yaml` approves the scheme, cold-launches, and opens
+  Settings → Advanced from the tab bar before saving the node URL.
 - **Simulator audio:** a stuck host CoreAudio service can cause `AURemoteIO`
   RPC-timeout aborts even outside Streamplace. Check playback in another native
   Simulator app first. `sudo killall -TERM coreaudiod` restarts the host service

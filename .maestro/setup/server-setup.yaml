@@ -28,16 +28,8 @@ appId: ${APP_ID}
       - tapOn:
           text: "Wait"
           optional: true
-      - tapOn:
-          text: "Settings"
-      - takeScreenshot: server-setup-settings
-      - scrollUntilVisible:
-          element:
-            text: "Advanced"
-      - tapOn:
-          text: "Advanced"
-# Make the scheme approval itself navigate to Advanced. A bare link can arrive
-# after Settings is already open and replace it with a creator screen.
+# Approve the scheme for later links, then cold-launch before using the tabs.
+# iOS can deliver the URL minutes after Maestro taps Open on a loaded simulator.
 - runFlow:
     when:
       platform: iOS
@@ -51,10 +43,19 @@ appId: ${APP_ID}
           text: "^Open$"
           optional: true
           retryTapIfNoChange: false
-      - extendedWaitUntil:
-          visible:
-            id: "settings-use-custom-node"
-          timeout: 60000
+      - launchApp
+- tapOn:
+    text: "Settings"
+- takeScreenshot: server-setup-settings
+- scrollUntilVisible:
+    element:
+      text: "Advanced"
+- tapOn:
+    text: "Advanced"
+- extendedWaitUntil:
+    visible:
+      id: "settings-use-custom-node"
+    timeout: 30000
 - takeScreenshot: server-setup-advanced
 # The switch, field and Save action have stable native accessibility IDs.
 - tapOn:

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { setTimeout } from "node:timers/promises";
 
 // The harness publishes a VOD titled "e2e test video" for the test account
 // (pkg/cmd/e2e.go: the harness fixture, playable) and exports its AT URI as
@@ -134,6 +135,57 @@ test("vod: hovering the seek bar previews the storyboard frame", async ({
         ),
     )
     .toBeGreaterThan(0);
+});
+
+// Desktop mouse gestures only; native touch taps toggle the controls instead.
+test("vod: desktop click and fullscreen gestures", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${APP_URL}${videoPath()}`);
+  const surface = page.getByTestId("desktop-player-surface");
+  const controls = page.getByTestId("desktop-player-controls");
+  const video = page.locator("video").first();
+  const fullscreen = page.locator(":fullscreen");
+  const paused = () => video.evaluate((el: HTMLVideoElement) => el.paused);
+  await expect(surface).toBeVisible();
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime))
+    .toBeGreaterThan(0);
+  await expect.poll(paused).toBe(false);
+
+  const box = await surface.boundingBox();
+  if (!box) throw new Error("Desktop player surface has no bounds");
+  // Stay clear of the center unmute prompt and the control bars.
+  const x = box.x + box.width / 4;
+  const y = box.y + box.height / 2;
+  const clickWithoutMoving = async () => {
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await page.mouse.move(x, y);
+  await clickWithoutMoving();
+  // 350ms is outside the new 250ms double-click window but inside the old 500ms.
+  const resumeDelay = setTimeout(350);
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(true);
+  await expect(fullscreen).toHaveCount(0);
+  await resumeDelay;
+  await clickWithoutMoving();
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(false);
+  await expect(fullscreen).toHaveCount(0);
+
+  // Leave the pointer in place so the click, not a hover, reveals the controls.
+  await expect(controls).toHaveAttribute("aria-hidden", "true");
+  await expect(fullscreen).toHaveCount(0);
+  await expect.poll(paused).toBe(false);
+  await clickWithoutMoving();
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(true);
+  const play = controls.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeVisible();
+
+  await play.click();
+  await expect.poll(paused).toBe(false);
+  await page.mouse.dblclick(x, y);
+  await expect(fullscreen.getByTestId("desktop-player-surface")).toBeVisible();
+  await expect.poll(paused).toBe(false);
 });
 
 test("vod: the page's own video shows a frame without the app bundle", async ({

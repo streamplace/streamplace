@@ -149,12 +149,11 @@ async function find(selector: string) {
 }
 
 const visible = (selector: string) => until(selector, () => find(selector));
-const click = (element: string) => send(`${element}/click`, {});
 const elementArgument = (path: string) => ({
   [elementKey]: path.slice("/element/".length),
 });
-// Login is setup. Activate those controls without the simulator's pointer synthesis.
-const activateLoginControl = (element: string) =>
+// Exercise the rendered controls without SafariDriver's unreliable touch synthesis.
+const activate = (element: string) =>
   send("/execute/sync", {
     script: "arguments[0].click();",
     args: [elementArgument(element)],
@@ -189,18 +188,18 @@ try {
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);
   await fill(input("login-handle"), handle);
-  await activateLoginControl(await visible(id("login-submit")));
+  await activate(await visible(id("login-submit")));
   await until(
     "PDS sign-in page",
     async () => new URL(await url()).origin === pds,
   );
   await fill('input[type="password"]', password);
-  await activateLoginControl(await visible(button("sign in", "next")));
+  await activate(await visible(button("sign in", "next")));
   const consent = await until("PDS consent or OAuth callback", async () => {
     if (new URL(await url()).origin === station) return null;
     return find(button("authorize"));
   });
-  if (consent) await activateLoginControl(consent);
+  if (consent) await activate(consent);
   await visible(text(`@${handle}`));
 
   console.log("Sending chat and checking reloaded history");
@@ -220,7 +219,16 @@ try {
       element
     );
   });
-  await click(sendButton);
+  assert(
+    await send<boolean>("/execute/sync", {
+      script: `const button = arguments[0];
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));`,
+      args: [elementArgument(sendButton)],
+    }),
+    "Chat Send is obscured or outside the viewport",
+  );
+  await activate(sendButton);
   await visible(chatMessage);
   assert.equal(await send(`${await visible(chatInput)}/property/value`), "");
 

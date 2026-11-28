@@ -323,8 +323,8 @@ report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
 ## iPhone Simulator Safari
 
 The macOS CI build runs one smoke test with Apple’s SafariDriver, not
-Playwright’s desktop WebKit. It signs in to the harness’s PDS, taps Send on
-the stream page, checks that the draft clears, and reloads to verify the
+Playwright’s desktop WebKit. It signs in to the harness’s PDS, sends a message
+from the stream page, checks that the draft clears, and reloads to verify the
 message reached chat history. The shared native counterpart is
 `.maestro/logged-in/chat-submit.yaml`.
 
@@ -345,6 +345,6 @@ disposable simulator and only installs the harness CA there. Logs and failure
 screenshots go to `js/e2e-web/test-results/safari` by default; set
 `E2E_ARTIFACTS` to change that path. The test fills fields through Safari's
 editor because [WebKit #322938](https://bugs.webkit.org/show_bug.cgi?id=322938)
-can make Send Keys silently drop text on iOS. It activates the login controls
-through the DOM but still taps chat Send through WebDriver. It does not cover
-the software keyboard or autocorrect.
+can make Send Keys silently drop text on iOS. It checks that Send is reachable
+at its on-screen center, then activates the rendered controls through the DOM;
+it does not cover native taps, the software keyboard, or autocorrect.

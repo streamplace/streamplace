@@ -38,3 +38,40 @@ appId: ${APP_ID}
     text: "0:0[1-9]|0:[1-5][0-9]|[1-9][0-9]*:[0-5][0-9]"
     leftOf: "/"
 - takeScreenshot: vod-paused
+# Drag the paused seek bar from its middle, where a tap would seek, toward
+# Maestro's swipe end at 90% of the screen width.
+- swipe:
+    from:
+      text: "Playback position"
+    direction: RIGHT
+    duration: 800
+# Maestro can't observe mid-swipe; the scrub preview must be gone on release.
+- assertNotVisible:
+    id: "seek-bar-preview"
+- waitForAnimationToEnd:
+    timeout: ${E2E_ANIMATION_WAIT_MS}
+- copyTextFrom:
+    text: "[0-9]+(:[0-5][0-9])+"
+    leftOf: "/"
+- evalScript: ${output.scrubbedTo = maestro.copiedText}
+- copyTextFrom:
+    text: "[0-9]+(:[0-5][0-9])+"
+    rightOf: "/"
+# Landed past three quarters (a tap would land mid-video), short of the end.
+- evalScript:
+    ${output.scrubbedFraction = [output.scrubbedTo, maestro.copiedText].map((t)
+    => t.split(":").reduce((s, p) => s * 60 + Number(p), 0)).reduce((at, total)
+    => at / total)}
+- assertTrue: ${output.scrubbedFraction > 0.75 && output.scrubbedFraction < 1}
+# Still paused: the position holds through a window it would tick in.
+- extendedWaitUntil:
+    notVisible:
+      text: "${output.scrubbedTo}"
+      leftOf: "/"
+    timeout: 3000
+    optional: true
+- assertVisible:
+    text: "${output.scrubbedTo}"
+    leftOf: "/"
+- assertVisible: "Play"
+- takeScreenshot: vod-scrubbed

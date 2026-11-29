@@ -267,8 +267,7 @@ MAESTRO_ARGS=(-e APP_ID="$APP_ID" -e SERVER_URL="$APP_SERVER_URL"
   -e E2E_ANIMATION_WAIT_MS="$E2E_ANIMATION_WAIT_MS")
 
 # --- run the flows ---------------------------------------------------------
-# takeScreenshot paths are relative to maestro's cwd, so run from the
-# artifacts dir. No `exec`: the EXIT trap has to stop the harness.
+# Keep each Maestro run's artifacts separate so color checks can't use a stale PNG.
 ARTIFACTS="${E2E_ARTIFACTS:-$REPO/.maestro/artifacts}"
 mkdir -p "$ARTIFACTS"
 ARTIFACTS="$(cd "$ARTIFACTS" && pwd)"
@@ -282,12 +281,12 @@ fi
 # E2E_FLOWS is a space-separated list of fixture paths.
 # shellcheck disable=SC2086
 bash "$REPO/hack/maestro-config.sh" ${E2E_FLOWS:-} > "$ARTIFACTS/workspace.yaml"
-cd "$ARTIFACTS"
-# A reused artifact directory must not supply a screenshot from another run.
-rm -f vod-seek-track.png
+RUN_ARTIFACTS="$(mktemp -d "$ARTIFACTS/maestro.XXXXXX")"
+cd "$RUN_ARTIFACTS"
 MAESTRO_CLI_NO_ANALYTICS=1 "$MAESTRO" --platform "$PLATFORM" --device "$DEVICE" test \
-  --test-output-dir "$ARTIFACTS" --config "$ARTIFACTS/workspace.yaml" \
+  --test-output-dir "$RUN_ARTIFACTS" --config "$ARTIFACTS/workspace.yaml" \
   "${MAESTRO_ARGS[@]}" "$@" "$REPO/.maestro"
-if [ -f vod-seek-track.png ]; then
-  go run "$REPO/hack/e2e-vod-color/main.go" vod-seek-track.png
-fi
+for vod_bundle in "$RUN_ARTIFACTS"/*/vod; do
+  [ -d "$vod_bundle" ] || continue
+  go run "$REPO/hack/e2e-vod-color/main.go" "$vod_bundle/takeScreenshot/vod-seek-track.png"
+done

@@ -48,30 +48,25 @@ appId: ${APP_ID}
 # Maestro can't observe mid-swipe; the scrub preview must be gone on release.
 - assertNotVisible:
     id: "seek-bar-preview"
-- waitForAnimationToEnd:
-    timeout: ${E2E_ANIMATION_WAIT_MS}
+# The 7:18 fixture should land around 6:41, not the midpoint.
+- extendedWaitUntil:
+    visible:
+      text: "6:[0-5][0-9]|7:0[0-9]"
+      leftOf: "/"
+    timeout: 10000
 - copyTextFrom:
-    text: "[0-9]+(:[0-5][0-9])+"
+    text: "6:[0-5][0-9]|7:0[0-9]"
     leftOf: "/"
 - evalScript: ${output.scrubbedTo = maestro.copiedText}
-- copyTextFrom:
-    text: "[0-9]+(:[0-5][0-9])+"
-    rightOf: "/"
-# Landed past three quarters (a tap would land mid-video), short of the end.
-- evalScript:
-    ${output.scrubbedFraction = [output.scrubbedTo, maestro.copiedText].map((t)
-    => t.split(":").reduce((s, p) => s * 60 + Number(p), 0)).reduce((at, total)
-    => at / total)}
-- assertTrue: ${output.scrubbedFraction > 0.75 && output.scrubbedFraction < 1}
 # Still paused: the position holds through a window it would tick in.
 - extendedWaitUntil:
     notVisible:
-      text: "${output.scrubbedTo}"
+      text: "^${output.scrubbedTo}$"
       leftOf: "/"
     timeout: 3000
     optional: true
 - assertVisible:
-    text: "${output.scrubbedTo}"
+    text: "^${output.scrubbedTo}$"
     leftOf: "/"
 - assertVisible: "Play"
 - takeScreenshot: vod-scrubbed

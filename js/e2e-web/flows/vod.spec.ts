@@ -97,6 +97,49 @@ test("vod: playback recovers after the HLS chunk fails", async ({ page }) => {
     .toEqual({ paused: false, progressed: true });
 });
 
+test("vod: hovering the seek bar previews the storyboard frame", async ({
+  page,
+  request,
+}) => {
+  test.setTimeout(180_000);
+  // The harness imports its VOD outside the upload queue, so the first
+  // request is what schedules the storyboard.
+  const storyboard = `/xrpc/place.stream.playback.getVideoStoryboard?uri=${encodeURIComponent(VIDEO_URI)}`;
+  await expect
+    .poll(async () => (await request.get(storyboard)).status(), {
+      timeout: 120_000,
+    })
+    .toBe(200);
+  const { sheets } = await (await request.get(storyboard)).json();
+  const sheet = await request.get(sheets[0]);
+  expect(sheet.headers()["content-type"]).toBe("image/jpeg");
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${APP_URL}${videoPath()}`);
+  const surface = page.getByTestId("desktop-player-surface");
+  await expect(surface).toBeVisible();
+  await surface.hover();
+  const bar = page.getByRole("slider", { name: "Playback position" });
+  await expect(bar).toBeVisible();
+  const box = await bar.boundingBox();
+  if (!box) throw new Error("seek bar has no bounds");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const thumb = page.getByTestId("seek-bar-preview-thumb");
+  await expect(thumb).toBeVisible();
+  // The frame's sheet has loaded into the card.
+  await expect
+    .poll(() =>
+      thumb
+        .locator("img")
+        .evaluate((img: HTMLImageElement) =>
+          img.complete && img.src.includes("getVideoStoryboardSheet")
+            ? img.naturalWidth
+            : 0,
+        ),
+    )
+    .toBeGreaterThan(0);
+});
+
 test("vod: the page's own video shows a frame without the app bundle", async ({
   page,
 }) => {

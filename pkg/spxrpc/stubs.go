@@ -495,6 +495,8 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.GET("/xrpc/place.stream.playback.getVideoBlob", s.HandlePlaceStreamPlaybackGetVideoBlob)
 	e.GET("/xrpc/place.stream.playback.getVideoManifest", s.HandlePlaceStreamPlaybackGetVideoManifest)
 	e.GET("/xrpc/place.stream.playback.getVideoPlaylist", s.HandlePlaceStreamPlaybackGetVideoPlaylist)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboard", s.HandlePlaceStreamPlaybackGetVideoStoryboard)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboardSheet", s.HandlePlaceStreamPlaybackGetVideoStoryboardSheet)
 	e.POST("/xrpc/place.stream.playback.whep", s.HandlePlaceStreamPlaybackWhep)
 	e.POST("/xrpc/place.stream.server.createWebhook", s.HandlePlaceStreamServerCreateWebhook)
 	e.POST("/xrpc/place.stream.server.deleteStorage", s.HandlePlaceStreamServerDeleteStorage)
@@ -1506,6 +1508,38 @@ func (s *Server) HandlePlaceStreamPlaybackGetVideoPlaylist(c echo.Context) error
 		return handleErr
 	}
 	return c.Stream(200, "application/octet-stream", out)
+}
+
+func (s *Server) HandlePlaceStreamPlaybackGetVideoStoryboard(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoStoryboard")
+	defer span.End()
+	uri := c.QueryParam("uri")
+	var out *placestream.PlaybackGetVideoStoryboard_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoStoryboard(ctx context.Context,uri string) (*placestream.PlaybackGetVideoStoryboard_Output, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoStoryboard(ctx, uri)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamPlaybackGetVideoStoryboardSheet(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoStoryboardSheet")
+	defer span.End()
+	cid := c.QueryParam("cid")
+	sheet, err := strconv.Atoi(c.QueryParam("sheet"))
+	if err != nil {
+		return err
+	}
+	var out io.Reader
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoStoryboardSheet(ctx context.Context,cid string,sheet int) (io.Reader, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoStoryboardSheet(ctx, cid, sheet)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.Stream(200, "image/jpeg", out)
 }
 
 func (s *Server) HandlePlaceStreamPlaybackWhep(c echo.Context) error {

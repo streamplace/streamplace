@@ -189,11 +189,12 @@ func (state *StatefulDB) ProcessQueue(ctx context.Context, vodConcurrency int) e
 
 	// Dedicated VOD pool. Live-to-VOD finalize also runs here: it's heavy
 	// I/O (a full read of the recorded stream to hash + index it) that would
-	// otherwise hog the single general worker and stall light tasks.
+	// otherwise hog the single general worker and stall light tasks. So do
+	// storyboards, which decode a keyframe per frame.
 	for i := 0; i < vodConcurrency; i++ {
 		workerID := fmt.Sprintf("vod_worker_%d", i)
 		group.Go(func() error {
-			return state.runQueueWorker(ctx, workerID, []string{TaskVODProcess, TaskFinalizeLivestreamVOD})
+			return state.runQueueWorker(ctx, workerID, []string{TaskVODProcess, TaskFinalizeLivestreamVOD, TaskVODStoryboard})
 		})
 	}
 
@@ -254,6 +255,8 @@ func (state *StatefulDB) processTask(ctx context.Context, task *AppTask) error {
 		return state.processCDNLogIngestTask(ctx, task)
 	case TaskAutoPublishVOD:
 		return state.processAutoPublishVODTask(ctx, task)
+	case TaskVODStoryboard:
+		return state.processVODStoryboardTask(ctx, task)
 	default:
 		return fmt.Errorf("unknown task type: %s", task.Type)
 	}
@@ -320,6 +323,7 @@ func (state *StatefulDB) processVODProcessTask(ctx context.Context, task *AppTas
 	if err := state.markDraftReadyFromUpload(ctx, t.UploadID); err != nil {
 		log.Warn(ctx, "failed to mark draft ready", "uploadId", t.UploadID, "error", err)
 	}
+	state.enqueueStoryboardFor(ctx, cid)
 	log.Log(ctx, "vod processed", "uploadId", t.UploadID, "cid", cid)
 	return state.CompleteTask(ctx, task.ID)
 }
@@ -373,6 +377,7 @@ func (state *StatefulDB) processFinalizeLivestreamVODTask(ctx context.Context, t
 	if err := state.markDraftReadyFromUpload(ctx, t.UploadID); err != nil {
 		log.Warn(ctx, "failed to mark draft ready", "uploadId", t.UploadID, "error", err)
 	}
+	state.enqueueStoryboardFor(ctx, cid)
 	log.Log(ctx, "livestream VOD finalized", "uploadId", t.UploadID, "cid", cid)
 	if t.Publish != nil {
 		// The VOD is finalized either way, so a failed publish is not

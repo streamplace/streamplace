@@ -41,6 +41,7 @@ export function formatTime(seconds: number): string {
 
 const TRACK_HEIGHT = spacing[1];
 const THUMB_SIZE = spacing[3];
+const EDGE_PAD = spacing[4];
 const PREVIEW_MAX_WIDTH = 160;
 const PREVIEW_MAX_HEIGHT = 120;
 
@@ -162,16 +163,19 @@ export function SeekBar({
   const { theme } = useTheme();
   const storyboard = useVodStoryboard(mode, src, storyboardProp);
 
-  const [trackWidth, setTrackWidth] = useState(0);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubTime, setScrubTime] = useState(0);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [previewWidth, setPreviewWidth] = useState(0);
 
-  const clampX = (x: number) => Math.max(0, Math.min(trackWidth, x));
+  // Full player width is the hover/drag target; inset gutters snap to 0 and end.
+  const trackWidth = Math.max(0, containerWidth - EDGE_PAD * 2);
+  const clampTrackX = (x: number) =>
+    Math.max(0, Math.min(trackWidth, x - EDGE_PAD));
   const timeAt = (x: number) => {
     if (trackWidth <= 0) return 0;
-    return (clampX(x) / trackWidth) * duration;
+    return (clampTrackX(x) / trackWidth) * duration;
   };
 
   const pan = usePanGesture({
@@ -239,13 +243,15 @@ export function SeekBar({
   const effectivePreviewWidth = cardSize
     ? cardSize.width
     : previewWidth || spacing[16];
-  const previewLeft = Math.max(
-    0,
-    Math.min(
-      Math.max(0, trackWidth - effectivePreviewWidth),
-      previewCenterX - effectivePreviewWidth / 2,
-    ),
-  );
+  const previewLeft =
+    EDGE_PAD +
+    Math.max(
+      0,
+      Math.min(
+        Math.max(0, trackWidth - effectivePreviewWidth),
+        previewCenterX - effectivePreviewWidth / 2,
+      ),
+    );
   const frame =
     showPreview && storyboard
       ? storyboardFrameAt(storyboard, previewTime)
@@ -254,201 +260,197 @@ export function SeekBar({
   return (
     <View
       style={{
-        paddingHorizontal: spacing[4],
+        position: "relative",
         marginBottom: -spacing[2],
       }}
     >
-      <View style={{ position: "relative" }}>
-        {showPreview && (
+      {showPreview && (
+        <View
+          testID="seek-bar-preview"
+          pointerEvents="none"
+          onLayout={(e: LayoutChangeEvent) =>
+            setPreviewWidth(e.nativeEvent.layout.width)
+          }
+          style={{
+            position: "absolute",
+            bottom: touchTargets.minimum - spacing[2],
+            left: previewLeft,
+            alignItems: "center",
+            gap: spacing[1],
+            zIndex: 10,
+          }}
+        >
+          {frame && cardSize && storyboard && (
+            <View
+              testID="seek-bar-preview-thumb"
+              style={[
+                {
+                  width: cardSize.width,
+                  height: cardSize.height,
+                  borderRadius: borderRadius.md,
+                  borderWidth: 1,
+                  borderColor: borderAlphas.dark.strong,
+                  backgroundColor: surfaces.dark[1],
+                  overflow: "hidden",
+                },
+                shadows.lg,
+              ]}
+            >
+              <Image
+                source={{ uri: frame.sheetUrl }}
+                resizeMode="stretch"
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: storyboard.cols * cardSize.width,
+                  height: storyboard.rows * cardSize.height,
+                  transform: [
+                    { translateX: -frame.col * cardSize.width },
+                    { translateY: -frame.row * cardSize.height },
+                  ],
+                }}
+              />
+            </View>
+          )}
           <View
-            testID="seek-bar-preview"
-            pointerEvents="none"
-            onLayout={(e: LayoutChangeEvent) =>
-              setPreviewWidth(e.nativeEvent.layout.width)
-            }
             style={{
-              position: "absolute",
-              bottom: touchTargets.minimum - spacing[2],
-              left: previewLeft,
-              alignItems: "center",
-              gap: spacing[1],
-              zIndex: 10,
+              backgroundColor: scrims.dark,
+              borderRadius: borderRadius.sm,
+              borderWidth: 1,
+              borderColor: borderAlphas.dark.default,
+              paddingHorizontal: spacing[2],
+              paddingVertical: spacing[1],
             }}
           >
-            {frame && cardSize && storyboard && (
+            <Text
+              size="xs"
+              weight="medium"
+              style={[tabularNums, { color: colors.white }]}
+            >
+              {formatTime(previewTime)}
+            </Text>
+          </View>
+        </View>
+      )}
+      <GestureDetector gesture={gesture}>
+        <View
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Playback position"
+          accessibilityValue={{ min: 0, max: duration, now: current }}
+          {...(Platform.OS === "web" && {
+            tabIndex: 0,
+            "aria-valuemin": 0,
+            "aria-valuemax": duration,
+            "aria-valuenow": current,
+            onKeyDown: (event: KeyDownEvent) => {
+              let time: number;
+              switch (event.nativeEvent.key) {
+                case "ArrowLeft":
+                case "ArrowDown":
+                  time = playTime - 10;
+                  break;
+                case "ArrowRight":
+                case "ArrowUp":
+                  time = playTime + 10;
+                  break;
+                case "Home":
+                  time = 0;
+                  break;
+                case "End":
+                  time = duration;
+                  break;
+                default:
+                  return;
+              }
+              event.preventDefault();
+              seekTo(Math.max(0, Math.min(duration, time)));
+              onScrubbingChange?.(false);
+            },
+          })}
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={({ nativeEvent: { actionName } }) => {
+            if (actionName !== "increment" && actionName !== "decrement")
+              return;
+            seekTo(
+              Math.max(
+                0,
+                Math.min(
+                  duration,
+                  playTime + (actionName === "increment" ? 10 : -10),
+                ),
+              ),
+            );
+            onScrubbingChange?.(false);
+          }}
+          onLayout={(e: LayoutChangeEvent) =>
+            setContainerWidth(e.nativeEvent.layout.width)
+          }
+          style={{
+            height: touchTargets.minimum,
+            paddingHorizontal: EDGE_PAD,
+            justifyContent: "center",
+            ...(Platform.OS === "web" ? ({ cursor: "pointer" } as any) : {}),
+          }}
+        >
+          <View
+            style={{
+              height: TRACK_HEIGHT,
+              borderRadius: borderRadius.full,
+              backgroundColor: textAlphas.dark[4],
+            }}
+          >
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: `${bufferedPct}%`,
+                borderRadius: borderRadius.full,
+                backgroundColor: textAlphas.dark[3],
+              }}
+            />
+            {hoverX !== null && !scrubbing && (
               <View
-                testID="seek-bar-preview-thumb"
-                style={[
-                  {
-                    width: cardSize.width,
-                    height: cardSize.height,
-                    borderRadius: borderRadius.md,
-                    borderWidth: 1,
-                    borderColor: borderAlphas.dark.strong,
-                    backgroundColor: surfaces.dark[1],
-                    overflow: "hidden",
-                  },
-                  shadows.lg,
-                ]}
-              >
-                <Image
-                  source={{ uri: frame.sheetUrl }}
-                  resizeMode="stretch"
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: storyboard.cols * cardSize.width,
-                    height: storyboard.rows * cardSize.height,
-                    transform: [
-                      { translateX: -frame.col * cardSize.width },
-                      { translateY: -frame.row * cardSize.height },
-                    ],
-                  }}
-                />
-              </View>
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: 0,
+                  width: `${previewPct}%`,
+                  borderRadius: borderRadius.full,
+                  backgroundColor: textAlphas.dark[2],
+                }}
+              />
             )}
             <View
               style={{
-                backgroundColor: scrims.dark,
-                borderRadius: borderRadius.sm,
-                borderWidth: 1,
-                borderColor: borderAlphas.dark.default,
-                paddingHorizontal: spacing[2],
-                paddingVertical: spacing[1],
+                position: "absolute",
+                top: 0,
+                bottom: 0,
+                left: 0,
+                width: `${progressPct}%`,
+                borderRadius: borderRadius.full,
+                backgroundColor: theme.colors.primary,
               }}
-            >
-              <Text
-                size="xs"
-                weight="medium"
-                style={[tabularNums, { color: colors.white }]}
-              >
-                {formatTime(previewTime)}
-              </Text>
-            </View>
-          </View>
-        )}
-        <GestureDetector gesture={gesture}>
-          <View
-            accessible
-            accessibilityRole="adjustable"
-            accessibilityLabel="Playback position"
-            accessibilityValue={{ min: 0, max: duration, now: current }}
-            {...(Platform.OS === "web" && {
-              tabIndex: 0,
-              "aria-valuemin": 0,
-              "aria-valuemax": duration,
-              "aria-valuenow": current,
-              onKeyDown: (event: KeyDownEvent) => {
-                let time: number;
-                switch (event.nativeEvent.key) {
-                  case "ArrowLeft":
-                  case "ArrowDown":
-                    time = playTime - 10;
-                    break;
-                  case "ArrowRight":
-                  case "ArrowUp":
-                    time = playTime + 10;
-                    break;
-                  case "Home":
-                    time = 0;
-                    break;
-                  case "End":
-                    time = duration;
-                    break;
-                  default:
-                    return;
-                }
-                event.preventDefault();
-                seekTo(Math.max(0, Math.min(duration, time)));
-                onScrubbingChange?.(false);
-              },
-            })}
-            accessibilityActions={[
-              { name: "increment" },
-              { name: "decrement" },
-            ]}
-            onAccessibilityAction={({ nativeEvent: { actionName } }) => {
-              if (actionName !== "increment" && actionName !== "decrement")
-                return;
-              seekTo(
-                Math.max(
-                  0,
-                  Math.min(
-                    duration,
-                    playTime + (actionName === "increment" ? 10 : -10),
-                  ),
-                ),
-              );
-              onScrubbingChange?.(false);
-            }}
-            onLayout={(e: LayoutChangeEvent) =>
-              setTrackWidth(e.nativeEvent.layout.width)
-            }
-            style={{
-              height: touchTargets.minimum,
-              justifyContent: "center",
-              ...(Platform.OS === "web" ? ({ cursor: "pointer" } as any) : {}),
-            }}
-          >
+            />
             <View
               style={{
-                height: TRACK_HEIGHT,
+                position: "absolute",
+                top: -(THUMB_SIZE - TRACK_HEIGHT) / 2,
+                left: `${progressPct}%`,
+                marginLeft: -THUMB_SIZE / 2,
+                width: THUMB_SIZE,
+                height: THUMB_SIZE,
                 borderRadius: borderRadius.full,
-                backgroundColor: textAlphas.dark[4],
+                backgroundColor: colors.white,
               }}
-            >
-              <View
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  bottom: 0,
-                  left: 0,
-                  width: `${bufferedPct}%`,
-                  borderRadius: borderRadius.full,
-                  backgroundColor: textAlphas.dark[3],
-                }}
-              />
-              {hoverX !== null && !scrubbing && (
-                <View
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    bottom: 0,
-                    left: 0,
-                    width: `${previewPct}%`,
-                    borderRadius: borderRadius.full,
-                    backgroundColor: textAlphas.dark[2],
-                  }}
-                />
-              )}
-              <View
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  bottom: 0,
-                  left: 0,
-                  width: `${progressPct}%`,
-                  borderRadius: borderRadius.full,
-                  backgroundColor: theme.colors.primary,
-                }}
-              />
-              <View
-                style={{
-                  position: "absolute",
-                  top: -(THUMB_SIZE - TRACK_HEIGHT) / 2,
-                  left: `${progressPct}%`,
-                  marginLeft: -THUMB_SIZE / 2,
-                  width: THUMB_SIZE,
-                  height: THUMB_SIZE,
-                  borderRadius: borderRadius.full,
-                  backgroundColor: colors.white,
-                }}
-              />
-            </View>
+            />
           </View>
-        </GestureDetector>
-      </View>
+        </View>
+      </GestureDetector>
     </View>
   );
 }

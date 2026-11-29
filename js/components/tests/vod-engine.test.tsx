@@ -148,7 +148,7 @@ function setup() {
     manifest,
     appended: { v0: 1 },
   });
-  return { engine, video, sb };
+  return { engine, video, sb, ms };
 }
 
 async function until(done: () => boolean) {
@@ -189,6 +189,21 @@ it("refetches from the segment a seek lands in", async () => {
   expect(s.sb.video.appends[0]).toMatchObject({ label: "v0:30" });
   expect(s.sb.video.appends[0].at).toBeCloseTo(60);
   expect(s.sb.video.buffered.start(0)).toBeGreaterThanOrEqual(30);
+});
+
+it("buffers the final segment before calling endOfStream when seeking to duration", async () => {
+  const s = setup();
+  engine = s.engine;
+  const endOfStream = vi.spyOn(s.ms, "endOfStream");
+  await until(() => s.sb.video.appends.length === 15);
+  s.sb.video.appends = [];
+  s.sb.audio.appends = [];
+  // Seek directly to the exact end (80s) while only [0..32] is buffered.
+  s.video.currentTime = 80;
+  s.video.dispatchEvent(new Event("seeking"));
+  await until(() => endOfStream.mock.calls.length === 1);
+  expect(s.sb.video.appends).toEqual([{ label: "v0:39", at: 78 }]);
+  expect(s.sb.audio.appends).toEqual([{ label: "a:39", at: 78 }]);
 });
 
 it("switches a pinned level after the playing segment, init first", async () => {

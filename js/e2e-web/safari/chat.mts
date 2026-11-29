@@ -122,11 +122,10 @@ const {
   ACCOUNT_PASSWORD: password,
   SERVER_HTTPS_URL: station,
   PDS_HTTPS_URL: pds,
-  PDS_HTTP_URL: directPds,
   E2E_ARTIFACTS: artifacts,
   SAFARI_SESSION_ID: sessionId,
 } = process.env;
-assert(did && handle && password && station && pds && directPds);
+assert(did && handle && password && station && pds);
 assert(artifacts && sessionId);
 const session = `/session/${sessionId}`;
 const send = <T,>(path: string, body?: object) =>
@@ -218,7 +217,7 @@ try {
   const message = `hello from iPhone Safari ${Date.now()}`;
   const chatMessage = `//*[@data-testid="chat-list"]${text(message)}`;
   await fill(chatInput, message);
-  const sendButton = await until("chat composer to be ready", async () => {
+  const enabledSend = async () => {
     const element = await find(id("chat-send"));
     return (
       element &&
@@ -227,7 +226,8 @@ try {
         "true" &&
       element
     );
-  });
+  };
+  const sendButton = await until("chat composer to be ready", enabledSend);
   assert(
     await send<boolean>("/execute/sync", {
       script: `const button = arguments[0];
@@ -241,19 +241,9 @@ try {
   await visible(chatMessage);
   assert.equal(await send(`${await visible(chatInput)}/property/value`), "");
 
-  // The first appearance may be optimistic; don't reload during the write.
-  const records = new URL("/xrpc/com.atproto.repo.listRecords", directPds);
-  records.searchParams.set("repo", did);
-  records.searchParams.set("collection", "place.stream.chat.message");
-  await until("chat record to reach the PDS", async () => {
-    const response = await fetch(records, {
-      signal: AbortSignal.timeout(5000),
-    });
-    assert.equal(response.status, 200, "PDS listRecords failed");
-    const { records: rows }: { records: { value: { text: string } }[] } =
-      await response.json();
-    return rows.some(({ value }) => value.text === message);
-  });
+  // The draft clears optimistically; Send stays disabled until the write settles.
+  await until("chat write to finish", enabledSend);
+  assert(await find(chatMessage), "Chat message disappeared after submission");
 
   const timeOrigin = () =>
     send<number>("/execute/sync", {

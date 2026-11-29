@@ -106,8 +106,21 @@ OBJC
   device_offset="$(xcrun simctl spawn "$DEVICE" "$offset_tool")"
   rm -rf "$E2E_IOS_OFFSET_DIR"
   E2E_IOS_OFFSET_DIR=
-  # Check after the cold boot: the harness can be up without publishing live media.
-  if [ "${E2E_UPSTREAM_STATION:-false}" != true ] && [ "${SP_E2E_INGEST:-whip}" != none ]; then
-    e2e_ios_wait_for_fixture
+  if [ "${E2E_UPSTREAM_STATION:-false}" != true ]; then
+    if [ "${SP_E2E_INGEST:-whip}" = none ]; then
+      # No live feed probe in this mode; check portless HTTPS before OAuth.
+      local origin
+      for origin in "$SERVER_HTTPS_URL" "$PDS_HTTPS_URL"; do
+        echo "Checking iOS fixture HTTPS from host: $origin"
+        if ! curl --noproxy '*' --cacert "$E2E_TLS_CA" -fsS --max-time 10 \
+          -o /dev/null "$origin/.well-known/oauth-authorization-server"; then
+          echo "iOS fixture HTTPS failed at $origin; check loopback DNS and the port 443 relay target (${E2E_HTTPS_PORT:-443})" >&2
+          return 1
+        fi
+      done
+    else
+      # Check after the cold boot: the harness can be up without publishing live media.
+      e2e_ios_wait_for_fixture
+    fi
   fi
 }

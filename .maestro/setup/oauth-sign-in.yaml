@@ -29,11 +29,20 @@ appId: ${APP_ID}
           text: "^Continue$"
           optional: true
           retryTapIfNoChange: false
-# the handle comes along as login_hint, so the PDS only asks for the password
-- extendedWaitUntil:
-    visible:
-      text: "Password"
-    timeout: 60000
+      # On hosted iOS, the PDS document can finish loading just past 60s.
+      - extendedWaitUntil:
+          visible:
+            text: "Password"
+          timeout: 90000
+# The handle comes along as login_hint, so the PDS only asks for the password.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            text: "Password"
+          timeout: 60000
 - takeScreenshot: oauth-login-pds-sign-in
 # Safari's DOM autofocus does not summon the keyboard. Target the input's
 # placeholder below its label, not the identically named page subtitle.

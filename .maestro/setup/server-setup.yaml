@@ -44,60 +44,67 @@ appId: ${APP_ID}
           optional: true
           retryTapIfNoChange: false
       - launchApp
-- tapOn:
-    text: "Settings"
-- takeScreenshot: server-setup-settings
-- scrollUntilVisible:
-    element:
-      text: "Advanced"
-- tapOn:
-    text: "Advanced"
-- extendedWaitUntil:
-    visible:
-      id: "settings-use-custom-node"
-    timeout: 30000
-- takeScreenshot: server-setup-advanced
-# The switch, field and Save action have stable native accessibility IDs.
-- tapOn:
-    id: "settings-use-custom-node"
-- extendedWaitUntil:
-    visible:
-      id: "settings-custom-node-url"
-    timeout: 30000
-- takeScreenshot: server-setup-custom-node-toggled
-- tapOn:
-    id: "settings-custom-node-url"
-- inputText: "${SERVER_URL}"
+# The focused iOS suite already starts on the station bundled by make ios-e2e.
 - runFlow:
     when:
-      platform: Android
+      true:
+        ${typeof E2E_IOS_BUNDLED_STATION === "undefined" ||
+        E2E_IOS_BUNDLED_STATION !== "true" || E2E_UPSTREAM_STATION === "true"}
     commands:
-      - hideKeyboard
-- runFlow:
-    when:
-      platform: iOS
-    commands:
+      - tapOn:
+          text: "Settings"
+      - takeScreenshot: server-setup-settings
+      - scrollUntilVisible:
+          element:
+            text: "Advanced"
+      - tapOn:
+          text: "Advanced"
+      - extendedWaitUntil:
+          visible:
+            id: "settings-use-custom-node"
+          timeout: 30000
+      - takeScreenshot: server-setup-advanced
+      # The switch, field and Save action have stable native accessibility IDs.
+      - tapOn:
+          id: "settings-use-custom-node"
       - extendedWaitUntil:
           visible:
             id: "settings-custom-node-url"
-            text: '\Q${SERVER_URL}\E'
           timeout: 30000
-- takeScreenshot: server-setup-url-entered
-- tapOn:
-    id: "settings-save-node"
-    enabled: true
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - extendedWaitUntil:
-          visible:
-            id: "settings-save-node"
-            enabled: false
-          timeout: 30000
-- takeScreenshot: server-setup-saved
-- tapOn:
-    text: "Home"
+      - takeScreenshot: server-setup-custom-node-toggled
+      - tapOn:
+          id: "settings-custom-node-url"
+      - inputText: "${SERVER_URL}"
+      - runFlow:
+          when:
+            platform: Android
+          commands:
+            - hideKeyboard
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: "settings-custom-node-url"
+                  text: '\Q${SERVER_URL}\E'
+                timeout: 30000
+      - takeScreenshot: server-setup-url-entered
+      - tapOn:
+          id: "settings-save-node"
+          enabled: true
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: "settings-save-node"
+                  enabled: false
+                timeout: 30000
+      - takeScreenshot: server-setup-saved
+      - tapOn:
+          text: "Home"
 # Only live standalone runs have a fixture in the feed before login.
 - runFlow:
     when:

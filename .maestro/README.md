@@ -229,8 +229,10 @@ account data. It never changes the Mac's hosts file, DNS, or keychain.
 
 For live standalone runs, the iOS runner checks that the node's HTTPS live feed
 contains the fixture before starting Maestro. The focused iOS private-draft run
-uses `SP_E2E_INGEST=none`: it needs no live card, playback, or chat, but still
-runs the full OAuth sign-in (handle, password, PDS consent, and return to the app).
+uses `SP_E2E_INGEST=none`: it checks the station and PDS OAuth metadata over
+portless HTTPS from the host instead of waiting for a live stream. The probe
+checks DNS, loopback forwarding and TLS, not Safari. The flow still runs the
+full OAuth sign-in (handle, password, PDS consent, and return to the app).
 
 The shared `logged-in/private-draft.yaml` flow checks the fixture account's
 handle in Settings after relaunch. It opens the seeded legacy `Untitled` draft,
@@ -303,11 +305,17 @@ To reproduce the focused iOS CI run after the build and HTTPS setup above:
 ```bash
 mise exec -- bash hack/fetch-spaces-pds.sh
 DEV_ENV_PDS=spaces SP_E2E_INGEST=none E2E_FLOWS=logged-in/private-draft.yaml \
-  MAESTRO_DRIVER_STARTUP_TIMEOUT=300000 mise exec -- bash hack/e2e-local.sh ios
+  MAESTRO_DRIVER_STARTUP_TIMEOUT=300000 mise exec -- bash hack/e2e-local.sh ios \
+  -- -e E2E_IOS_BUNDLED_STATION=true
 ```
 
 Expect `server-setup`, `oauth-login`, and `private-draft` to pass, including
 the three private-space reads. Leave ingest enabled for the full live/chat suite.
+
+`E2E_IOS_BUNDLED_STATION=true` skips the custom-node form, not iOS scheme
+approval or OAuth. Use it only with a fresh `make ios-e2e` build whose bundled
+station and PLC URLs match the harness. Omit it for normal local suites that
+set the node in Settings; upstream runs always set the node there.
 
 ### Android
 
@@ -348,8 +356,9 @@ OAuth URLs stay portless, so clients must reach the harness on loopback port 443
 and changes neither DNS nor firewall rules. It reserves local port 443, so do
 not install it alongside another service using that listener.
 
-The shared e2e harness detects the loaded service and defaults to port 38443;
-`E2E_HTTPS_PORT` still overrides that default. Inspect or remove it with:
+The shared e2e harness detects the loaded service and defaults to port 38443.
+If you override `E2E_HTTPS_PORT`, it must still match the relay target. Inspect
+or remove the relay with:
 
 ```bash
 launchctl print system/network.streamplace.e2e-https
@@ -478,8 +487,8 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   the app and re-triggers the prompt.
 - **iOS station setup:** `make ios-e2e` bundles the fixture station and PLC.
   If you override their HTTPS hostnames, use the same values at build and run
-  time. `server-setup.yaml` approves the scheme, cold-launches, and opens
-  Settings → Advanced from the tab bar before saving the node URL.
+  time. `server-setup.yaml` approves the scheme and cold-launches. Without the
+  bundled-station opt-in it then opens Settings → Advanced to save the node URL.
 - **Simulator audio:** a stuck host CoreAudio service can cause `AURemoteIO`
   RPC-timeout aborts even outside Streamplace. Check playback in another native
   Simulator app first. `sudo killall -TERM coreaudiod` restarts the host service

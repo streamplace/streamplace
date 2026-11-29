@@ -611,7 +611,7 @@ jobs:
           hack/fetch-spaces-pds.sh
           sudo bash hack/e2e-https-macos.sh install
           trap 'sudo bash hack/e2e-https-macos.sh uninstall' EXIT
-          bash hack/e2e-local.sh ios
+          bash hack/e2e-local.sh ios -- -e E2E_IOS_BUNDLED_STATION=true
 
       - name: upload ios smoke artifacts
         if: always() && matrix.name == 'ios'

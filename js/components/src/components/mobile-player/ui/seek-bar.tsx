@@ -183,7 +183,7 @@ export function SeekBar({
 
   const pan = usePanGesture({
     runOnJS: true,
-    ...(Platform.OS === "web" ? { minDistance: 0 } : {}),
+    minDistance: Platform.OS === "web" ? 0 : undefined,
     onBegin: (e) => {
       setScrubbing(true);
       onScrubbingChange?.(true);

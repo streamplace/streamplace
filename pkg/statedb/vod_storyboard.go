@@ -50,6 +50,10 @@ func (state *StatefulDB) processVODStoryboardTask(ctx context.Context, task *App
 		return state.CompleteTask(ctx, task.ID)
 	}
 	if err := state.storyboardGenerator(ctx, t.BlobCID); err != nil {
+		// Back to pending for another try, until max_tries marks it failed.
+		if ferr := state.FailTask(ctx, task.ID, err.Error()); ferr != nil {
+			log.Warn(ctx, "failed to release storyboard task", "error", ferr)
+		}
 		return fmt.Errorf("generate storyboard for %s: %w", t.BlobCID, err)
 	}
 	return state.CompleteTask(ctx, task.ID)

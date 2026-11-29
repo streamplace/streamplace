@@ -311,4 +311,5 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
     .reverse()
     .find((v) => v.testID === "seek-bar-track");
   expect(trackView.style[0].height).toBe(4);
+  expect(trackView.pointerEvents).toBe("none");
 });

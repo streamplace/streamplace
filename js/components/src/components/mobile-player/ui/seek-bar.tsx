@@ -28,6 +28,7 @@ import {
   touchTargets,
 } from "../../../lib/theme/tokens";
 import { usePlayerStore } from "../../../player-store";
+import { useStreamplaceStore } from "../../../streamplace-store";
 import { Text, useTheme } from "../../ui";
 
 export function formatTime(seconds: number): string {
@@ -48,8 +49,10 @@ const EDGE_SNAP = spacing[2];
 const PREVIEW_MAX_WIDTH = 160;
 const PREVIEW_MAX_HEIGHT = 120;
 
+// place.stream.playback.getVideoStoryboard's output.
 export type VodStoryboard = {
   interval: number;
+  offsetMs?: number;
   width: number;
   height: number;
   cols: number;
@@ -58,16 +61,12 @@ export type VodStoryboard = {
   sheets: string[];
 };
 
-function videoRkey(src: string): string | null {
-  const match = /^at:\/\/[^/]+\/place\.stream\.video\/([^/?#]+)$/.exec(src);
-  return match ? match[1] : null;
-}
-
 export function storyboardFrameAt(sb: VodStoryboard, time: number) {
   const perSheet = sb.cols * sb.rows;
+  const at = Math.max(0, time) + (sb.offsetMs ?? 0) / 1000;
   const index = Math.max(
     0,
-    Math.min(sb.count - 1, Math.floor(Math.max(0, time) / sb.interval)),
+    Math.min(sb.count - 1, Math.floor(at / sb.interval)),
   );
   const sheetIndex = Math.min(
     sb.sheets.length - 1,
@@ -97,22 +96,19 @@ function useVodStoryboard(
   src: string,
   override?: VodStoryboard | null,
 ): VodStoryboard | null {
+  const node = useStreamplaceStore((x) => x.url);
   const [loaded, setLoaded] = useState<VodStoryboard | null>(null);
 
   useEffect(() => {
-    if (override !== undefined || mode !== "vod") {
-      setLoaded(null);
-      return;
-    }
-    const rkey = videoRkey(src);
-    if (!rkey || Platform.OS !== "web" || typeof fetch !== "function") {
+    if (override !== undefined || mode !== "vod" || !src.startsWith("at://")) {
       setLoaded(null);
       return;
     }
     const ac = new AbortController();
-    fetch(`/vod-storyboard/${encodeURIComponent(rkey)}/storyboard.json`, {
-      signal: ac.signal,
-    })
+    fetch(
+      `${node}/xrpc/place.stream.playback.getVideoStoryboard?uri=${encodeURIComponent(src)}`,
+      { signal: ac.signal },
+    )
       .then((res) => (res.ok ? (res.json() as Promise<VodStoryboard>) : null))
       .then((data) => {
         if (ac.signal.aborted) return;
@@ -128,23 +124,20 @@ function useVodStoryboard(
           setLoaded(null);
           return;
         }
-        setLoaded(data);
+        const sheets = data.sheets.map((url) =>
+          url.startsWith("/") ? node + url : url,
+        );
+        setLoaded({ ...data, sheets });
         // Preload sprite sheets so scrubbing across sheet boundaries has no flash.
-        if (
-          typeof window !== "undefined" &&
-          typeof window.Image === "function"
-        ) {
-          for (const url of data.sheets) {
-            const img = new window.Image();
-            img.src = url;
-          }
+        for (const url of sheets) {
+          Image.prefetch(url).catch(() => {});
         }
       })
       .catch(() => {
         if (!ac.signal.aborted) setLoaded(null);
       });
     return () => ac.abort();
-  }, [mode, src, override]);
+  }, [mode, src, node, override]);
 
   return override !== undefined ? override : loaded;
 }

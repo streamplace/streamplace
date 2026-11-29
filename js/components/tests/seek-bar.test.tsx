@@ -62,7 +62,9 @@ vi.mock(
   () => import("../src/player-store/player-store"),
 );
 vi.mock("../src/livestream-store", () => ({}));
-vi.mock("../src/streamplace-store", () => ({}));
+vi.mock("../src/streamplace-store", () => ({
+  useStreamplaceStore: () => "http://node.test",
+}));
 vi.mock("../src/storage", () => ({ default: { getItem: async () => null } }));
 vi.mock("../src/components/ui", async () => ({
   Text: ({ children }: any) => createElement("span", null, children),
@@ -250,6 +252,12 @@ it("maps storyboard timestamps across sheet boundaries and clamps extremes", () 
     sheetUrl: "/sheet-2.jpg",
     col: 4,
     row: 0,
+  });
+  // A clip's time 0 starts offsetMs into the storyboard.
+  expect(storyboardFrameAt({ ...sb, offsetMs: 8000 }, 40)).toEqual({
+    sheetUrl: "/sheet-0.jpg",
+    col: 2,
+    row: 1,
   });
 });
 

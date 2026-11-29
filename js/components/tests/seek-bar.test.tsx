@@ -176,9 +176,15 @@ it.each([
   },
 );
 
-it.each([-20, 50, 120])(
-  "clamps a tap at %s within the measured track",
-  async (x) => {
+it.each([
+  [-20, 0],
+  [8, 0],
+  [50, 30],
+  [92, 60],
+  [120, 60],
+])(
+  "clamps a tap at %s within the inset track (including side gutters)",
+  async (x, expected) => {
     await render();
     await act(async () =>
       native.views
@@ -188,8 +194,8 @@ it.each([-20, 50, 120])(
     await act(async () =>
       native.gestures.tap.onDeactivate({ x, canceled: false }),
     );
-    expect(store.getState().playTime).toBe(Math.max(0, Math.min(60, x * 0.6)));
-    expect(video.currentTime).toBe(store.getState().playTime);
+    expect(store.getState().playTime).toBe(expected);
+    expect(video.currentTime).toBe(expected);
   },
 );
 
@@ -267,18 +273,29 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
     container.querySelector('[data-testid="seek-bar-preview"]'),
   ).toBeNull();
 
-  // Hover near the right edge: timestamp is 0:59, card stays inside the track.
-  await act(async () => native.gestures.hover.onUpdate({ x: 590 }));
-  const preview = container.querySelector('[data-testid="seek-bar-preview"]');
-  expect(preview?.textContent).toBe("0:59");
-  const previewView = [...native.views]
+  // Hover in the left gutter (0..16px): stays active and snaps to 0:00.
+  await act(async () => native.gestures.hover.onUpdate({ x: 4 }));
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview"]')?.textContent,
+  ).toBe("0:00");
+  let previewView = [...native.views]
     .reverse()
     .find((v) => v.testID === "seek-bar-preview");
-  expect(previewView.style.left).toBe(440);
+  expect(previewView.style.left).toBe(16);
+
+  // Hover in the right gutter: snaps to end (1:00) and stays inset from edge.
+  await act(async () => native.gestures.hover.onUpdate({ x: 590 }));
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview"]')?.textContent,
+  ).toBe("1:00");
+  previewView = [...native.views]
+    .reverse()
+    .find((v) => v.testID === "seek-bar-preview");
+  expect(previewView.style.left).toBe(424);
   const lastImage = native.images[native.images.length - 1];
   expect(lastImage.source.uri).toBe("/sheet-0.jpg");
   expect(lastImage.style.transform).toEqual([
-    { translateX: -4 * 160 },
+    { translateX: -5 * 160 },
     { translateY: -1 * 90 },
   ]);
 

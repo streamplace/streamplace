@@ -273,7 +273,7 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
     container.querySelector('[data-testid="seek-bar-preview"]'),
   ).toBeNull();
 
-  // Hover in the left gutter (0..16px): stays active and snaps to 0:00.
+  // Hover in the left snap zone (0..8px): stays active, snaps to 0:00, and expands track.
   await act(async () => native.gestures.hover.onUpdate({ x: 4 }));
   expect(
     container.querySelector('[data-testid="seek-bar-preview"]')?.textContent,
@@ -281,17 +281,21 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
   let previewView = [...native.views]
     .reverse()
     .find((v) => v.testID === "seek-bar-preview");
-  expect(previewView.style.left).toBe(16);
+  expect(previewView.style.left).toBe(8);
+  let trackView = [...native.views]
+    .reverse()
+    .find((v) => v.testID === "seek-bar-track");
+  expect(trackView.style[0].height).toBe(8);
 
-  // Hover in the right gutter: snaps to end (1:00) and stays inset from edge.
-  await act(async () => native.gestures.hover.onUpdate({ x: 590 }));
+  // Hover in the right snap zone: snaps to end (1:00) and stays inset from edge.
+  await act(async () => native.gestures.hover.onUpdate({ x: 596 }));
   expect(
     container.querySelector('[data-testid="seek-bar-preview"]')?.textContent,
   ).toBe("1:00");
   previewView = [...native.views]
     .reverse()
     .find((v) => v.testID === "seek-bar-preview");
-  expect(previewView.style.left).toBe(424);
+  expect(previewView.style.left).toBe(432);
   const lastImage = native.images[native.images.length - 1];
   expect(lastImage.source.uri).toBe("/sheet-0.jpg");
   expect(lastImage.style.transform).toEqual([
@@ -303,4 +307,8 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
   expect(
     container.querySelector('[data-testid="seek-bar-preview"]'),
   ).toBeNull();
+  trackView = [...native.views]
+    .reverse()
+    .find((v) => v.testID === "seek-bar-track");
+  expect(trackView.style[0].height).toBe(4);
 });

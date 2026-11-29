@@ -18,6 +18,7 @@ import {
   borderAlphas,
   borderRadius,
   colors,
+  motion,
   scrims,
   shadows,
   spacing,
@@ -40,8 +41,10 @@ export function formatTime(seconds: number): string {
 }
 
 const TRACK_HEIGHT = spacing[1];
+const TRACK_HEIGHT_ACTIVE = spacing[2];
 const THUMB_SIZE = spacing[3];
-const EDGE_PAD = spacing[4];
+const THUMB_SIZE_ACTIVE = spacing[4];
+const EDGE_SNAP = spacing[2];
 const PREVIEW_MAX_WIDTH = 160;
 const PREVIEW_MAX_HEIGHT = 120;
 
@@ -169,13 +172,13 @@ export function SeekBar({
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [previewWidth, setPreviewWidth] = useState(0);
 
-  // Full player width is the hover/drag target; inset gutters snap to 0 and end.
-  const trackWidth = Math.max(0, containerWidth - EDGE_PAD * 2);
-  const clampTrackX = (x: number) =>
-    Math.max(0, Math.min(trackWidth, x - EDGE_PAD));
+  // Full-bleed bar with a small magnetic snap margin at both ends so hitting
+  // 0:00 or the end doesn't require pixel-exact aim at x=0 or x=width.
+  const activeSpan = Math.max(0, containerWidth - EDGE_SNAP * 2);
   const timeAt = (x: number) => {
-    if (trackWidth <= 0) return 0;
-    return (clampTrackX(x) / trackWidth) * duration;
+    if (activeSpan <= 0) return 0;
+    const clamped = Math.max(0, Math.min(activeSpan, x - EDGE_SNAP));
+    return (clamped / activeSpan) * duration;
   };
 
   const pan = usePanGesture({
@@ -231,27 +234,46 @@ export function SeekBar({
   const progressPct = Math.max(0, Math.min(1, current / duration)) * 100;
   const bufferedPct = Math.max(0, Math.min(1, bufferedEnd / duration)) * 100;
 
-  const showPreview = trackWidth > 0 && (scrubbing || hoverX !== null);
+  const isActive = scrubbing || hoverX !== null;
+  const trackHeight = isActive ? TRACK_HEIGHT_ACTIVE : TRACK_HEIGHT;
+  const thumbSize = isActive ? THUMB_SIZE_ACTIVE : THUMB_SIZE;
+  const showPreview = activeSpan > 0 && isActive;
   const previewTime = scrubbing
     ? scrubTime
     : hoverX !== null
       ? timeAt(hoverX)
       : 0;
   const previewPct = Math.max(0, Math.min(1, previewTime / duration)) * 100;
-  const previewCenterX = (previewPct / 100) * trackWidth;
+  const previewCenterX = (previewPct / 100) * containerWidth;
   const cardSize = storyboard ? previewCardSize(storyboard) : null;
   const effectivePreviewWidth = cardSize
     ? cardSize.width
     : previewWidth || spacing[16];
-  const previewLeft =
-    EDGE_PAD +
-    Math.max(
-      0,
-      Math.min(
-        Math.max(0, trackWidth - effectivePreviewWidth),
-        previewCenterX - effectivePreviewWidth / 2,
-      ),
-    );
+  const previewLeft = Math.max(
+    EDGE_SNAP,
+    Math.min(
+      Math.max(EDGE_SNAP, containerWidth - EDGE_SNAP - effectivePreviewWidth),
+      previewCenterX - effectivePreviewWidth / 2,
+    ),
+  );
+  const thumbLeft =
+    containerWidth > 0
+      ? Math.max(
+          0,
+          Math.min(
+            containerWidth - thumbSize,
+            (progressPct / 100) * containerWidth - thumbSize / 2,
+          ),
+        )
+      : 0;
+  const webTransition =
+    Platform.OS === "web"
+      ? ({
+          transitionProperty: "height, width, top",
+          transitionDuration: `${motion.fast}ms`,
+          transitionTimingFunction: motion.easingCss,
+        } as any)
+      : undefined;
   const frame =
     showPreview && storyboard
       ? storyboardFrameAt(storyboard, previewTime)
@@ -389,17 +411,19 @@ export function SeekBar({
           }
           style={{
             height: touchTargets.minimum,
-            paddingHorizontal: EDGE_PAD,
             justifyContent: "center",
             ...(Platform.OS === "web" ? ({ cursor: "pointer" } as any) : {}),
           }}
         >
           <View
-            style={{
-              height: TRACK_HEIGHT,
-              borderRadius: borderRadius.full,
-              backgroundColor: textAlphas.dark[4],
-            }}
+            testID="seek-bar-track"
+            style={[
+              {
+                height: trackHeight,
+                backgroundColor: textAlphas.dark[4],
+              },
+              webTransition,
+            ]}
           >
             <View
               style={{
@@ -408,7 +432,6 @@ export function SeekBar({
                 bottom: 0,
                 left: 0,
                 width: `${bufferedPct}%`,
-                borderRadius: borderRadius.full,
                 backgroundColor: textAlphas.dark[3],
               }}
             />
@@ -420,7 +443,6 @@ export function SeekBar({
                   bottom: 0,
                   left: 0,
                   width: `${previewPct}%`,
-                  borderRadius: borderRadius.full,
                   backgroundColor: textAlphas.dark[2],
                 }}
               />
@@ -432,21 +454,22 @@ export function SeekBar({
                 bottom: 0,
                 left: 0,
                 width: `${progressPct}%`,
-                borderRadius: borderRadius.full,
                 backgroundColor: theme.colors.primary,
               }}
             />
             <View
-              style={{
-                position: "absolute",
-                top: -(THUMB_SIZE - TRACK_HEIGHT) / 2,
-                left: `${progressPct}%`,
-                marginLeft: -THUMB_SIZE / 2,
-                width: THUMB_SIZE,
-                height: THUMB_SIZE,
-                borderRadius: borderRadius.full,
-                backgroundColor: colors.white,
-              }}
+              style={[
+                {
+                  position: "absolute",
+                  top: -(thumbSize - trackHeight) / 2,
+                  left: thumbLeft,
+                  width: thumbSize,
+                  height: thumbSize,
+                  borderRadius: borderRadius.full,
+                  backgroundColor: colors.white,
+                },
+                webTransition,
+              ]}
             />
           </View>
         </View>

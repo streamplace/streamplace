@@ -24,10 +24,13 @@ vi.mock("react-native", () => ({
       return native.platform;
     },
   },
-  Image: (props: any) => {
-    native.images.push(props);
-    return createElement("img", { src: props.source?.uri });
-  },
+  Image: Object.assign(
+    (props: any) => {
+      native.images.push(props);
+      return createElement("img", { src: props.source?.uri });
+    },
+    { prefetch: async () => true },
+  ),
   View: (props: any) => {
     native.views.push(props);
     return createElement(
@@ -95,6 +98,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 async function render(storyboard?: VodStoryboard | null) {
@@ -320,4 +324,47 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
     .find((v) => v.testID === "seek-bar-track");
   expect(trackView.style[0].height).toBe(4);
   expect(trackView.pointerEvents).toBe("none");
+});
+
+it("asks again for a storyboard that's still being generated", async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: false, status: 404 })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        interval: 2,
+        offsetMs: 0,
+        width: 160,
+        height: 90,
+        cols: 10,
+        rows: 10,
+        count: 30,
+        sheets: ["/xrpc/place.stream.playback.getVideoStoryboardSheet?sheet=0"],
+      }),
+    });
+  vi.stubGlobal("fetch", fetchMock);
+  store.setState({ src: "at://did:plc:abc/place.stream.video/rkey" });
+  await render();
+  await act(async () =>
+    native.views
+      .find((view) => view.accessibilityRole === "adjustable")
+      .onLayout({ nativeEvent: { layout: { width: 600 } } }),
+  );
+  await act(async () => native.gestures.hover.onUpdate({ x: 300 }));
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview-thumb"]'),
+  ).toBeNull();
+
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview-thumb"]'),
+  ).not.toBeNull();
+  // Sheet URLs are the node's, not the app origin's.
+  expect(native.images[native.images.length - 1].source.uri).toBe(
+    "http://node.test/xrpc/place.stream.playback.getVideoStoryboardSheet?sheet=0",
+  );
 });

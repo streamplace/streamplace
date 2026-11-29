@@ -91,6 +91,10 @@ function previewCardSize(sb: VodStoryboard) {
   };
 }
 
+// A video without a storyboard yet gets one generated; ask again meanwhile.
+const STORYBOARD_RETRY_MS = 5000;
+const STORYBOARD_TRIES = 12;
+
 function useVodStoryboard(
   mode: string,
   src: string,
@@ -105,38 +109,51 @@ function useVodStoryboard(
       return;
     }
     const ac = new AbortController();
-    fetch(
-      `${node}/xrpc/place.stream.playback.getVideoStoryboard?uri=${encodeURIComponent(src)}`,
-      { signal: ac.signal },
-    )
-      .then((res) => (res.ok ? (res.json() as Promise<VodStoryboard>) : null))
-      .then((data) => {
-        if (ac.signal.aborted) return;
-        if (
-          !data ||
-          !Array.isArray(data.sheets) ||
-          data.sheets.length === 0 ||
-          data.interval <= 0 ||
-          data.cols <= 0 ||
-          data.rows <= 0 ||
-          data.count <= 0
-        ) {
-          setLoaded(null);
-          return;
-        }
-        const sheets = data.sheets.map((url) =>
-          url.startsWith("/") ? node + url : url,
-        );
-        setLoaded({ ...data, sheets });
-        // Preload sprite sheets so scrubbing across sheet boundaries has no flash.
-        for (const url of sheets) {
-          Image.prefetch(url).catch(() => {});
-        }
-      })
-      .catch(() => {
-        if (!ac.signal.aborted) setLoaded(null);
-      });
-    return () => ac.abort();
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let tries = 0;
+    const load = () =>
+      fetch(
+        `${node}/xrpc/place.stream.playback.getVideoStoryboard?uri=${encodeURIComponent(src)}`,
+        { signal: ac.signal },
+      )
+        .then((res) => {
+          if (res.status === 404 && ++tries < STORYBOARD_TRIES) {
+            retry = setTimeout(load, STORYBOARD_RETRY_MS);
+            return null;
+          }
+          return res.ok ? (res.json() as Promise<VodStoryboard>) : null;
+        })
+        .then((data) => {
+          if (ac.signal.aborted) return;
+          if (
+            !data ||
+            !Array.isArray(data.sheets) ||
+            data.sheets.length === 0 ||
+            data.interval <= 0 ||
+            data.cols <= 0 ||
+            data.rows <= 0 ||
+            data.count <= 0
+          ) {
+            setLoaded(null);
+            return;
+          }
+          const sheets = data.sheets.map((url) =>
+            url.startsWith("/") ? node + url : url,
+          );
+          setLoaded({ ...data, sheets });
+          // Preload sprite sheets so scrubbing across sheet boundaries has no flash.
+          for (const url of sheets) {
+            Image.prefetch(url).catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (!ac.signal.aborted) setLoaded(null);
+        });
+    load();
+    return () => {
+      ac.abort();
+      clearTimeout(retry);
+    };
   }, [mode, src, node, override]);
 
   return override !== undefined ? override : loaded;

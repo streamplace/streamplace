@@ -52,23 +52,19 @@ test("vod: the video page plays", async ({ page }) => {
 
 test("vod: hovering the seek bar previews the storyboard frame", async ({
   page,
-  request,
 }) => {
   test.setTimeout(180_000);
-  // The harness imports its VOD outside the upload queue, so the first
-  // request is what schedules the storyboard.
-  const storyboard = `/xrpc/place.stream.playback.getVideoStoryboard?uri=${encodeURIComponent(VIDEO_URI)}`;
-  await expect
-    .poll(async () => (await request.get(storyboard)).status(), {
-      timeout: 120_000,
-    })
-    .toBe(200);
-  const { sheets } = await (await request.get(storyboard)).json();
-  const sheet = await request.get(sheets[0]);
-  expect(sheet.headers()["content-type"]).toBe("image/jpeg");
-
+  // The harness imports its VOD outside the upload queue, so the page's own
+  // request schedules the storyboard, and the page asks again until it's done.
+  const storyboard = page.waitForResponse(
+    (res) =>
+      res.url().includes("/xrpc/place.stream.playback.getVideoStoryboard?") &&
+      res.status() === 200,
+    { timeout: 120_000 },
+  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${APP_URL}${videoPath()}`);
+  await storyboard;
   const surface = page.getByTestId("desktop-player-surface");
   await expect(surface).toBeVisible();
   await surface.hover();

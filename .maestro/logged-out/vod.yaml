@@ -75,3 +75,7 @@ appId: ${APP_ID}
     leftOf: "/"
 - assertVisible: "Play"
 - takeScreenshot: vod-scrubbed
+- takeScreenshot:
+    path: vod-seek-track
+    cropOn:
+      text: "Playback position"

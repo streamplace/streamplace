@@ -71,6 +71,7 @@ and `logged-out/tabs.yaml` checks they stay hidden.
 run through the VOD pipeline into the node's store) by deep link, checks its
 title, and verifies playback advances. It then pauses and drags the seek bar
 to a later position, which must hold until playback resumes.
+The local harness also checks the rendered seek track uses the default pink.
 It stops the app before opening the link so the URL is the cold-start intent;
 launching first can deliver the link before the JavaScript URL listener exists.
 The web counterpart is `js/e2e-web/flows/vod.spec.ts`. It also covers seeking

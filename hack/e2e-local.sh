@@ -283,6 +283,11 @@ fi
 # shellcheck disable=SC2086
 bash "$REPO/hack/maestro-config.sh" ${E2E_FLOWS:-} > "$ARTIFACTS/workspace.yaml"
 cd "$ARTIFACTS"
+# A reused artifact directory must not supply a screenshot from another run.
+rm -f vod-seek-track.png
 MAESTRO_CLI_NO_ANALYTICS=1 "$MAESTRO" --platform "$PLATFORM" --device "$DEVICE" test \
   --test-output-dir "$ARTIFACTS" --config "$ARTIFACTS/workspace.yaml" \
   "${MAESTRO_ARGS[@]}" "$@" "$REPO/.maestro"
+if [ -f vod-seek-track.png ]; then
+  go run "$REPO/hack/e2e-vod-color/main.go" vod-seek-track.png
+fi

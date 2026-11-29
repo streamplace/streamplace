@@ -183,6 +183,7 @@ export function SeekBar({
 
   const pan = usePanGesture({
     runOnJS: true,
+    ...(Platform.OS === "web" ? { minDistance: 0 } : {}),
     onBegin: (e) => {
       setScrubbing(true);
       onScrubbingChange?.(true);
@@ -192,7 +193,7 @@ export function SeekBar({
       setScrubTime(timeAt(e.x));
     },
     onDeactivate: (e) => {
-      seekTo(timeAt(e.x));
+      if (!e.canceled) seekTo(timeAt(e.x));
     },
     onFinalize: () => {
       setScrubbing(false);
@@ -203,7 +204,7 @@ export function SeekBar({
   const tap = useTapGesture({
     runOnJS: true,
     onDeactivate: (e) => {
-      seekTo(timeAt(e.x));
+      if (!e.canceled) seekTo(timeAt(e.x));
       onScrubbingChange?.(false);
     },
   });
@@ -417,6 +418,7 @@ export function SeekBar({
         >
           <View
             testID="seek-bar-track"
+            pointerEvents="none"
             style={[
               {
                 height: trackHeight,

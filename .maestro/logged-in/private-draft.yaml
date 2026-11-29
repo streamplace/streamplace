@@ -57,17 +57,21 @@ tags:
             platform: iOS
           commands:
             - pressKey: Enter
+            - scrollUntilVisible:
+                element:
+                  text: "^Save Draft$"
+                timeout: 30000
       - runFlow:
           when:
             platform: Android
           commands:
             - hideKeyboard
-      # Android's tab bar can cover controls Maestro considers visible.
-      - scrollUntilVisible:
-          element:
-            text: "^Save Draft$"
-          timeout: 30000
-          centerElement: true
+            # Android's tab bar can cover controls Maestro considers visible.
+            - scrollUntilVisible:
+                element:
+                  text: "^Save Draft$"
+                timeout: 30000
+                centerElement: true
       - tapOn: "^Save Draft$"
       - extendedWaitUntil:
           visible:
@@ -94,11 +98,23 @@ tags:
                 file: private-space.js
                 env:
                   PRIVATE_DRAFT_STEP: edited
-      - scrollUntilVisible:
-          element:
-            text: "^Delete draft$"
-          timeout: 30000
-          centerElement: true
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - scrollUntilVisible:
+                element:
+                  text: "^Delete draft$"
+                timeout: 30000
+      - runFlow:
+          when:
+            platform: Android
+          commands:
+            - scrollUntilVisible:
+                element:
+                  text: "^Delete draft$"
+                timeout: 30000
+                centerElement: true
       - tapOn: "^Delete draft$"
       - extendedWaitUntil:
           visible: "^My Videos$"

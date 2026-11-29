@@ -287,9 +287,14 @@ func serveTLSPipe(ctx context.Context, ln net.Listener, cert tls.Certificate, ro
 		}
 		go func() {
 			tc := conn.(*tls.Conn)
-			hsCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if err := tc.HandshakeContext(hsCtx); err != nil {
+			// WebKit may pause after receiving the fixture certificate while the simulator evaluates trust.
+			hsCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			err := tc.HandshakeContext(hsCtx)
+			cancel()
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					log.Log(ctx, "e2e tls: handshake timed out", "addr", ln.Addr())
+				}
 				conn.Close() //nolint:errcheck
 				return
 			}

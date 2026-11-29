@@ -346,7 +346,8 @@ jobs:
   android-e2e:
     name: android-e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Setup, main and Spaces took 56 minutes on a slow runner, before AV1.
+    timeout-minutes: 90
     needs: [linux, linux-amd64]
     env:
       E2E_SPEED: ${{ github.event_name == 'pull_request' && '0.9' || '0' }}
@@ -395,35 +396,12 @@ jobs:
           cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$RUNNER_TEMP/atmoq-bin" atmoq
           echo "$RUNNER_TEMP/atmoq-bin/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/cache@v6.1.0
-        id: avd-cache
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-pixel-6-api-37.0-google-apis-v1
-
-      # A Google APIs image, not Play Store: hack/e2e-local.sh needs root to
-      # point the emulator at the harness and install its CA.
-      - name: create avd snapshot
-        if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2.38.0
-        with:
-          api-level: "37.0"
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          emulator-options:
-            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-            -camera-back none
-          disable-animations: true
-          script: echo "avd snapshot created"
-
       - name: Fetch pinned reference spaces PDS
         run: hack/fetch-spaces-pds.sh
 
-      - name: run maestro flows
+      # A Google APIs image, not Play Store: the harness needs root to
+      # configure networking and install its CA.
+      - name: Run Android Maestro passes
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: "37.0"
@@ -437,47 +415,16 @@ jobs:
           ram-size: 6144M
           heap-size: 576M
           emulator-options:
-            -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
+            -no-snapshot -no-window -gpu swiftshader_indirect -noaudio
             -no-boot-anim -camera-back none
           disable-animations: true
-          # one line each: the action runs each script line in its own shell.
+          # The action runs each line in its own shell on the same emulator.
+          # Each pass starts a fresh harness and reinstalls the app.
           script: |
             bash hack/e2e-local.sh android --main
-            DEV_ENV_PDS=spaces E2E_ARTIFACTS=$PWD/.maestro/artifacts/spaces E2E_FLOWS='logged-in/private-space.yaml logged-in/private-draft.yaml' bash hack/e2e-local.sh android --main
-      # The AV1 stream, with its H.264 fallback track, must play on the
-      # device whether or not it decodes AV1.
-      - name: Run AV1 Maestro flow
-        uses: reactivecircus/android-emulator-runner@v2.38.0
-        with:
-          api-level: "37.0"
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          cores: 4
-          ram-size: 6144M
-          heap-size: 576M
-          emulator-options:
-            -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
-            -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash hack/e2e-local.sh android --av1
-      - name: Run upstream station Maestro flow
-        uses: reactivecircus/android-emulator-runner@v2.38.0
-        with:
-          api-level: "37.0"
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          cores: 4
-          ram-size: 6144M
-          heap-size: 576M
-          emulator-options:
-            -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
-            -no-boot-anim -camera-back none
-          disable-animations: true
-          script: bash hack/e2e-local.sh android --upstream-station
+            DEV_ENV_PDS=spaces E2E_ARTIFACTS="$PWD/.maestro/artifacts/spaces" E2E_FLOWS='logged-in/private-space.yaml logged-in/private-draft.yaml' bash hack/e2e-local.sh android --main
+            bash hack/e2e-local.sh android --av1
+            bash hack/e2e-local.sh android --upstream-station
 
       - name: upload maestro artifacts
         if: always()
@@ -611,7 +558,10 @@ jobs:
           hack/fetch-spaces-pds.sh
           sudo bash hack/e2e-https-macos.sh install
           trap 'sudo bash hack/e2e-https-macos.sh uninstall' EXIT
-          bash hack/e2e-local.sh ios -- -e E2E_IOS_BUNDLED_STATION=true
+          if ! E2E_HARNESS_LOG="$RUNNER_TEMP/ios-harness.log" bash hack/e2e-local.sh ios -- -e E2E_IOS_BUNDLED_STATION=true; then
+            grep -F 'e2e tls: handshake timed out' "$RUNNER_TEMP/ios-harness.log" || true
+            exit 1
+          fi
 
       - name: upload ios smoke artifacts
         if: always() && matrix.name == 'ios'

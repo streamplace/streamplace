@@ -93,7 +93,7 @@ appId: ${APP_ID}
 - extendedWaitUntil:
     visible:
       text: "Complete Login"
-    timeout: 30000
+    timeout: 90000
 - takeScreenshot: oauth-login-app-return
 - tapOn:
     text: "Complete Login"

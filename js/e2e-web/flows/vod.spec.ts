@@ -289,15 +289,11 @@ for (const mobile of [false, true]) {
         try {
           const x =
             SEEK_EDGE_SNAP + (box.width - 2 * SEEK_EDGE_SNAP) * fraction;
-          const y = box.height / 2;
-          if (mobile) {
-            await page.mouse.move(box.x + x - 24, box.y + y);
-            await page.mouse.down();
-            await page.mouse.move(box.x + x, box.y + y, { steps: 5 });
-            await page.mouse.up();
-          } else {
-            await seekBar.click({ position: { x, y } });
-          }
+          const position = { x, y: box.height / 2 };
+          // Hovering ahead of the playhead used to steal pointer capture.
+          await seekBar.hover({ position });
+          await expect(page.getByTestId("seek-bar-preview")).toBeVisible();
+          await seekBar.click({ position });
           await expect
             .poll(() =>
               loading.evaluateAll((elements) =>

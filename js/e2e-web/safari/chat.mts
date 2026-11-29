@@ -197,10 +197,15 @@ try {
   await go(`${station}/login`);
   await fill(input("login-handle"), handle);
   await activate(await visible(id("login-submit")));
-  await until(
-    "PDS sign-in page",
-    async () => new URL(await url()).origin === pds,
-  );
+  await until("PDS sign-in page", async () => {
+    const current = new URL(await url());
+    if (current.origin === station && current.searchParams.has("error")) {
+      throw new Error(
+        `OAuth authorization failed: ${current.searchParams.get("error_description") ?? current.searchParams.get("error")}`,
+      );
+    }
+    return current.origin === pds;
+  });
   await fill('input[type="password"]', password);
   await activate(await visible(button("sign in", "next")));
   const consent = await until("PDS consent or OAuth callback", async () => {
@@ -213,7 +218,6 @@ try {
   console.log("Sending chat and checking reloaded history");
   await go(`${station}/${did}`);
   const chatInput = input("chat-input");
-  await visible(text("Now streaming - e2e test stream"));
   const message = `hello from iPhone Safari ${Date.now()}`;
   const chatMessage = `//*[@data-testid="chat-list"]${text(message)}`;
   await fill(chatInput, message);

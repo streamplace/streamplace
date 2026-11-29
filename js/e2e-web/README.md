@@ -324,10 +324,10 @@ report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
 
 The macOS CI build runs one smoke test with Apple’s SafariDriver, not
 Playwright’s desktop WebKit. It signs in to the harness’s PDS, sends a message
-from the stream page, checks that the draft clears, and reloads to verify the
-message reached chat history. Safari pairs with its driver before the fixture
-starts. The fixture runs one station and one live stream so unrelated
-replication and pre-live ingest do not compete with the simulator.
+from a channel's page, checks that the draft clears, and reloads to verify the
+message reached chat history. Safari pairs with its driver before starting
+the one-station fixture. This smoke does not start video ingest or test
+playback, so the OAuth and chat services do not compete with the media pipeline.
 The shared native counterpart is `.maestro/logged-in/chat-submit.yaml`.
 
 On macOS with Xcode and an installed iOS Simulator runtime:

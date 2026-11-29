@@ -19,6 +19,16 @@ func TestCID_DeterministicAndVerifiable(t *testing.T) {
 	require.Error(t, Verify(cid, append([]byte{}, data...)[:len(data)-1]))
 }
 
+// Parse guards request input (a storyboard sheet's cid), so malformed values error rather than panic.
+func TestParse_RejectsMalformed(t *testing.T) {
+	_, err := Parse(CID([]byte("x")))
+	require.NoError(t, err)
+	for _, cid := range []string{"", "x", "b", "b!!!!"} {
+		_, err := Parse(cid)
+		require.Error(t, err, "%q", cid)
+	}
+}
+
 func TestWriter_MatchesOneShot(t *testing.T) {
 	data := bytes.Repeat([]byte("streamplace VOD content addressing!"), 1024)
 

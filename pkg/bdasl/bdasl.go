@@ -81,7 +81,7 @@ func Verify(cid string, data []byte) error {
 func Parse(cid string) ([32]byte, error) {
 	var digest [32]byte
 	if !strings.HasPrefix(cid, "b") {
-		return digest, fmt.Errorf("unsupported CID prefix: %q", cid[:1])
+		return digest, fmt.Errorf("unsupported CID prefix: %q", cid[:min(1, len(cid))])
 	}
 	bin, err := b32.DecodeString(cid[1:])
 	if err != nil {

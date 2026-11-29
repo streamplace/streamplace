@@ -9,7 +9,7 @@ import {
 } from "../../../lib/theme/tokens";
 import { PlayerStatus, usePlayerStore } from "../../../player-store";
 import { IconButton, Text, View } from "../../ui";
-import { formatTime } from "./seek-bar";
+import { formatTime } from "./format-time";
 
 export function VodControls({ children }: { children?: ReactNode }) {
   const mode = usePlayerStore((x) => x.mode);

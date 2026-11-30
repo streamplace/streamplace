@@ -72,7 +72,7 @@ func hashAndBuildFragmentMetafile(ctx context.Context, store blob.Store, keys []
 
 	var obsErr error
 	for ev := range eventCh {
-		if e := mb.Observe(ev); e != nil && obsErr == nil {
+		if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil && obsErr == nil {
 			obsErr = e
 		}
 	}

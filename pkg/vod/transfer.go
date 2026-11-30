@@ -159,17 +159,12 @@ type verifyResult struct {
 // hashEventChunks feeds one unwrap event's per-track bytes to h in sorted
 // track-ID order — the byte layout of the canonical fragment stream. Init
 // events carry no fragment bytes. Returns the number of bytes hashed.
-func hashEventChunks(h *bdasl.Writer, ev *muxl.MuxlEvent) int64 {
+func hashEventChunks(h *bdasl.Writer, ev *muxl.MuxlEvent, ids []string) int64 {
 	if ev.Type != "segment" && ev.Type != "signed-segment" {
 		return 0
 	}
-	keys := make([]string, 0, len(ev.Tracks))
-	for k := range ev.Tracks {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
 	var n int64
-	for _, k := range keys {
+	for _, k := range ids {
 		_, _ = h.Write(ev.Tracks[k])
 		n += int64(len(ev.Tracks[k]))
 	}
@@ -237,7 +232,7 @@ func downloadContentBlob(ctx context.Context, httpClient *http.Client, store blo
 		go func() {
 			h := bdasl.NewWriter()
 			for ev := range events {
-				hashEventChunks(h, ev)
+				hashEventChunks(h, ev, sortedTrackIDs(ev))
 			}
 			fragCID <- h.CID()
 		}()
@@ -331,8 +326,9 @@ func regenerateSidecars(ctx context.Context, store blob.Store, contentCID string
 		if ev.Type == "init" && initLen == 0 {
 			initLen = int64(len(ev.Data))
 		}
-		fragSize += hashEventChunks(fragments, ev)
-		if e := mb.Observe(ev); e != nil && obsErr == nil {
+		ids := sortedTrackIDs(ev)
+		fragSize += hashEventChunks(fragments, ev, ids)
+		if e := mb.Observe(ev, ids); e != nil && obsErr == nil {
 			obsErr = e
 		}
 	}

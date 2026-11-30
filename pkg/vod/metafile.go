@@ -169,10 +169,25 @@ func newFragmentMetafileBuilder(ctx context.Context, store blob.Store) *metafile
 	return b
 }
 
+// The flat MP4 sample tables address signed chunks in numeric MP4 track ID order.
+func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
+	ids := make([]string, 0, len(ev.Tracks))
+	for id := range ev.Tracks {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if len(ids[i]) != len(ids[j]) {
+			return len(ids[i]) < len(ids[j])
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
+}
+
 // Observe processes one MuxlEvent. Order matters — events must arrive
 // in the same order they're written to the output stream, since that's
 // how byte offsets get computed.
-func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent) error {
+func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 	switch ev.Type {
 	case "init":
 		if b.seenInit {
@@ -204,18 +219,7 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent) error {
 			b.runningOffset = 0
 		}
 	case "segment", "signed-segment":
-		// Within a single segment event, per-track byte slices are
-		// concatenated in sorted key order (matching ParseMuxlEvents'
-		// byte-channel dispatch). Track that order here so offsets
-		// match the actual byte layout. For "signed-segment" events
-		// each chunk carries a leading c2pa-uuid box; the offset math
-		// is unchanged since it derives from the actual chunk length.
-		keys := make([]string, 0, len(ev.Tracks))
-		for k := range ev.Tracks {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, tid := range keys {
+		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
 			// Flag a discontinuity when this track's decode time jumps backward
 			// vs its previous segment — the signature of a concatenated

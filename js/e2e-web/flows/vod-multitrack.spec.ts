@@ -18,14 +18,16 @@ test.skip(!process.env.SERVER_HTTPS_URL, "upload needs the HTTPS harness");
 
 type Stream = {
   index: number;
-  id: string;
   codec_name: string;
   codec_type: "video" | "audio";
   channels?: number;
   sample_rate?: string;
 };
 
-function probe(file: string): {
+function probe(
+  file: string,
+  trackId?: string,
+): {
   streams: Stream[];
   packets: { stream_index: number; data_hash: string }[];
 } {
@@ -33,8 +35,9 @@ function probe(file: string): {
     execFileSync("ffprobe", [
       "-v",
       "error",
+      ...(trackId ? ["-select_streams", `i:${trackId}`] : []),
       "-show_entries",
-      "stream=index,id,codec_type,codec_name,channels,sample_rate:packet=stream_index,data_hash",
+      "stream=index,codec_type,codec_name,channels,sample_rate:packet=stream_index,data_hash",
       "-show_data_hash",
       "sha256",
       "-of",
@@ -86,20 +89,16 @@ test("draft publication retains each imported AV1/AAC track", async ({
   expect(response.ok()).toBe(true);
   const file = testInfo.outputPath("published.mp4");
   await writeFile(file, await response.body());
-  const output = probe(file);
-  expect(output.streams.map(({ id }) => Number(id)).sort()).toEqual(ids.sort());
-  expect(output.streams.filter((s) => s.codec_type === "video")).toHaveLength(
-    1,
-  );
+  expect(probe(file).streams).toHaveLength(13);
   const source = probe(fixture);
   const matched = new Set<number>();
   for (const { track, metadata } of tracks) {
-    const id = Number(track.trackId);
-    const stream = output.streams.find((s) => Number(s.id) === id)!;
+    // ffprobe 4 can select an MP4 track by ID even though it omits stream.id.
+    const output = probe(file, track.trackId);
+    expect(output.streams).toHaveLength(1);
+    const [stream] = output.streams;
     expect(stream.codec_type).toBe(track.mediaType);
-    const packets = output.packets.filter(
-      (p) => p.stream_index === stream.index,
-    );
+    const packets = output.packets;
     expect(packets.length).toBeGreaterThan(0);
     if (track.mediaType === "video") {
       expect(stream.codec_name).toBe("av1");

@@ -476,6 +476,8 @@ func streamThroughMuxl(ctx context.Context, src io.ReaderAt, size int64, dst io.
 
 	g, ctx := errgroup.WithContext(ctx)
 	pr, pw := io.Pipe()
+	stop := context.AfterFunc(ctx, func() { _ = pr.CloseWithError(context.Cause(ctx)) })
+	defer stop()
 	var result media.VODResult
 	g.Go(func() error {
 		var err error
@@ -489,14 +491,15 @@ func streamThroughMuxl(ctx context.Context, src io.ReaderAt, size int64, dst io.
 	events := make(chan *muxl.MuxlEvent, 1)
 	g.Go(func() error {
 		defer close(events)
-		err := muxl.RunMuxlSignSegment(ctx, pr, signerInput, nil, nil, events)
+		// Stop the signer via its input, never by abandoning its event parser mid-write.
+		err := muxl.RunMuxlSignSegment(context.WithoutCancel(ctx), pr, signerInput, nil, nil, events)
 		_ = pr.CloseWithError(err)
 		if err != nil {
 			return fmt.Errorf("muxl sign-segment: %w", err)
 		}
 		return nil
 	})
-	g.Go(func() error {
+	writeErr := func() error {
 		var initBytes, segBytes, initEmits, segEmits int64
 		defer func() {
 			span.SetAttributes(attribute.Int64("muxl_init_bytes", initBytes), attribute.Int64("muxl_seg_bytes", segBytes),
@@ -530,8 +533,17 @@ func streamThroughMuxl(ctx context.Context, src io.ReaderAt, size int64, dst io.
 			}
 		}
 		return nil
-	})
+	}()
+	if writeErr != nil {
+		_ = pr.CloseWithError(writeErr)
+		for range events {
+			// The signer flushes buffered fragments before closing its output.
+		}
+	}
 	err := g.Wait()
+	if writeErr != nil {
+		err = writeErr
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "pipeline")

@@ -1102,13 +1102,13 @@ func runVODTest(ctx context.Context, path string) error {
 	}
 	fmt.Printf("vod-test: pipeline OK in %s, duration=%dms, output=%d bytes\n", elapsed, result.DurationMS, outBytes)
 	if result.Video != nil {
-		fmt.Printf("  video: codec=%s %dx%d fps=%d/%d\n",
-			result.Video.Codec, result.Video.Width, result.Video.Height,
+		fmt.Printf("  video track %d: codec=%s %dx%d fps=%d/%d\n",
+			result.Video.TrackID, result.Video.Codec, result.Video.Width, result.Video.Height,
 			result.Video.FPSNum, result.Video.FPSDen)
 	}
-	if result.Audio != nil {
-		fmt.Printf("  audio: codec=%s rate=%d channels=%d\n",
-			result.Audio.Codec, result.Audio.Rate, result.Audio.Channels)
+	for _, a := range result.Audio {
+		fmt.Printf("  audio track %d: codec=%s rate=%d channels=%d\n",
+			a.TrackID, a.Codec, a.Rate, a.Channels)
 	}
 	return nil
 }

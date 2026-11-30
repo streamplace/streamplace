@@ -41,13 +41,57 @@ func TestRunVODPipeline_h264Opus(t *testing.T) {
 	require.NoError(t, err)
 
 	out := &bytes.Buffer{}
-	_, err = RunVODPipeline(ctx, bytes.NewReader(fixture), int64(len(fixture)), out)
+	res, err := RunVODPipeline(ctx, bytes.NewReader(fixture), int64(len(fixture)), out)
 	require.NoError(t, err)
+	require.Len(t, res.Audio, 1)
+	require.Equal(t, "mpeg", res.Audio[0].Codec)
+	require.Equal(t, 4, res.Audio[0].MPEGVersion, "Opus was transcoded to AAC")
 	require.Greater(t, out.Len(), 1024, "expected non-trivial fMP4 output")
 
 	// ftyp box is at offset 4 in the standard MP4 layout: [size(4)] [type(4)].
 	require.GreaterOrEqual(t, out.Len(), 8)
 	require.Equal(t, "ftyp", string(out.Bytes()[4:8]), "expected output to start with ftyp box")
+}
+
+func TestRunVODPipeline_av1TwelveAAC(t *testing.T) {
+	gstinit.InitGST()
+	ctx := context.Background()
+	src, err := os.ReadFile(getFixture("av1-12-aac.mp4"))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	res, err := RunVODPipeline(ctx, bytes.NewReader(src), int64(len(src)), &out)
+	require.NoError(t, err)
+	require.NotNil(t, res.Video)
+	require.Equal(t, "x-av1", res.Video.Codec)
+	require.Len(t, res.Audio, 12)
+
+	// Read the muxed bytes independently; the IDs on published records must
+	// resolve to the matching tracks, not just be twelve distinct integers.
+	events, err := segmentMuxlEvents(ctx, out.Bytes())
+	require.NoError(t, err)
+	cat, data := catalogAndTracks(events)
+	require.Len(t, data, 13)
+	video := videoTracks(cat)
+	require.Len(t, video, 1)
+	require.Equal(t, video[0].TrackID(), res.Video.TrackID)
+	audio := audioTracks(cat)
+	require.Len(t, audio, 12)
+	var formats [][2]int
+	for i, a := range audio {
+		probe := res.Audio[i]
+		require.Equal(t, a.TrackID(), probe.TrackID)
+		require.True(t, isAACCodec(a.Codec))
+		require.Equal(t, "mpeg", probe.Codec)
+		require.Equal(t, 4, probe.MPEGVersion)
+		require.Equal(t, int(a.SampleRate), probe.Rate)
+		formats = append(formats, [2]int{probe.Rate, probe.Channels})
+	}
+	var want [][2]int
+	for _, rate := range []int{16000, 22050, 24000, 32000, 44100, 48000} {
+		want = append(want, [2]int{rate, 1}, [2]int{rate, 2})
+	}
+	require.ElementsMatch(t, want, formats)
 }
 
 // TestRunVODPipeline_av1Opus: an AV1 upload passes its video through av1parse

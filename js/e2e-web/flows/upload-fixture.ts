@@ -9,16 +9,19 @@ import { loginThroughPds } from "./login";
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;
 const FIXTURE = process.env.E2E_FIXTURE_MP4;
 
-export async function uploadFixture(page: Page): Promise<string> {
-  if (!HTTPS_URL || !FIXTURE) {
+export async function uploadFixture(
+  page: Page,
+  fixture = FIXTURE,
+): Promise<string> {
+  if (!HTTPS_URL || !fixture) {
     throw new Error(
-      "uploadFixture needs SERVER_HTTPS_URL and E2E_FIXTURE_MP4 from the harness",
+      "uploadFixture needs SERVER_HTTPS_URL and an upload fixture",
     );
   }
 
   await loginThroughPds(page);
   await page.goto(`${HTTPS_URL}/upload`);
-  await page.setInputFiles('input[type="file"][accept="video/*"]', FIXTURE);
+  await page.setInputFiles('input[type="file"][accept="video/*"]', fixture);
 
   // The app mints the draft up front and sends the bytes in the background, so
   // the draft editor opens (with the tid in the URL) before processing ends.

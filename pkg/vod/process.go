@@ -194,19 +194,13 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 	span.SetAttributes(
 		attribute.Int64("output_size_bytes", counter.load()),
 		attribute.Int64("probe_duration_ms", probe.DurationMS),
+		attribute.Int("probe_audio_tracks", len(probe.Audio)),
 	)
 	if probe.Video != nil {
 		span.SetAttributes(
 			attribute.String("probe_video_codec", probe.Video.Codec),
 			attribute.Int("probe_video_width", probe.Video.Width),
 			attribute.Int("probe_video_height", probe.Video.Height),
-		)
-	}
-	if probe.Audio != nil {
-		span.SetAttributes(
-			attribute.String("probe_audio_codec", probe.Audio.Codec),
-			attribute.Int("probe_audio_rate", probe.Audio.Rate),
-			attribute.Int("probe_audio_channels", probe.Audio.Channels),
 		)
 	}
 	spmetrics.VODOutputBytes.Observe(float64(counter.load()))

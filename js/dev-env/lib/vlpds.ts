@@ -60,6 +60,9 @@ export class TestVlpdsServer {
         ui8.toString(await key.export(), "hex"),
         "--lexicon-authority-override",
         `stream.place=${lexiconDID}`,
+        // Space types are place.stream.space.*, an authority of their own.
+        "--lexicon-authority-override",
+        `space.stream.place=${lexiconDID}`,
       ],
       { env, stdio: ["ignore", process.stderr, process.stderr] },
     );

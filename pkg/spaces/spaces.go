@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	PersonalSpaceType = "place.stream.personal"
+	PersonalSpaceType = "place.stream.space.personal"
 	PersonalSpaceKey  = "self"
 	TargetCollection  = "place.stream.multistream.target"
 )

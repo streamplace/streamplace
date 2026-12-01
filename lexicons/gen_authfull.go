@@ -17,7 +17,7 @@ import (
 func main() {
 	output := flag.String("o", "lexicons/place/stream/authFull.json", "file to write the generated lexicon to")
 	overlay := flag.String("overlay", "pkg/spaces/lexicons/place.stream.authFull.json", "file to write the spaces permission overlay to")
-	declaration := flag.String("space", "pkg/spaces/lexicons/place.stream.personal.json", "space declaration")
+	declaration := flag.String("space", "pkg/spaces/lexicons/place.stream.space.personal.json", "space declaration")
 	flag.Parse()
 
 	lexs, err := lexicons.PlaceStream(lexicons.AllFiles)

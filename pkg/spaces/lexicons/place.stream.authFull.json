@@ -55,7 +55,7 @@
             "create"
           ],
           "resource": "space",
-          "spaceType": "place.stream.personal",
+          "spaceType": "place.stream.space.personal",
           "type": "permission"
         }
       ],

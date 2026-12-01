@@ -244,7 +244,9 @@ describe("planRelease", () => {
   it("publishes raw spaces overlays instead of base schemas, including overlay-only declarations", () => {
     const docs = readSchemaDocs();
     assert.equal(new Set(docs.map((doc) => doc.id)).size, docs.length);
-    const personal = docs.find((doc) => doc.id === "place.stream.personal");
+    const personal = docs.find(
+      (doc) => doc.id === "place.stream.space.personal",
+    );
     assert.equal(personal.defs.main.type, "space");
     const authFull = docs.find((doc) => doc.id === "place.stream.authFull");
     const permission = authFull.defs.main.permissions.find(

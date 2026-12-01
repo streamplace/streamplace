@@ -50,6 +50,53 @@ test("vod: the video page plays", async ({ page }) => {
   await expect(page.getByTestId("viewer-loading")).toHaveCount(0);
 });
 
+test("vod: playback recovers after the HLS chunk fails", async ({ page }) => {
+  // Fail the fresh engine's manifest so the lazy-chunk retry covers HLSPlayer.
+  await page.route(
+    "**/xrpc/place.stream.playback.getVideoManifest?**",
+    (route) => route.fulfill({ status: 503, body: "Engine unavailable" }),
+  );
+  // Chromium may advertise native HLS. Exercise browsers that need hls.js,
+  // while still decoding and playing the real harness media.
+  await page.addInitScript(() => {
+    const canPlayType = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type: string) {
+      return type === "application/vnd.apple.mpegurl"
+        ? ""
+        : canPlayType.call(this, type);
+    };
+  });
+
+  let attempts = 0;
+  await page.context().route(/\/hls-[^/]+\.js$/, async (route) => {
+    attempts++;
+    if (attempts === 1) {
+      await route.fulfill({ status: 503, body: "Temporarily unavailable" });
+    } else {
+      await route.continue();
+    }
+  });
+
+  const startSeconds = 5;
+  await page.goto(`${APP_URL}${videoPath()}?t=${startSeconds}`);
+  const video = page.locator("video").first();
+  await expect(video).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => attempts, { timeout: 30_000 }).toBeGreaterThan(1);
+  await expect
+    .poll(
+      () =>
+        video.evaluate(
+          (element: HTMLVideoElement, startSeconds: number) => ({
+            paused: element.paused,
+            progressed: element.currentTime > startSeconds + 1,
+          }),
+          startSeconds,
+        ),
+      { timeout: 60_000 },
+    )
+    .toEqual({ paused: false, progressed: true });
+});
+
 test("vod: the page's own video shows a frame without the app bundle", async ({
   page,
 }) => {

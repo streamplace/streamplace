@@ -393,6 +393,7 @@ editor because [WebKit #322938](https://bugs.webkit.org/show_bug.cgi?id=322938)
 can make Send Keys silently drop text on iOS. It checks that Send is reachable
 at its on-screen center, then activates the rendered controls through the DOM;
 it does not cover native taps, the software keyboard, or autocorrect.
+
 ## Benchmarks
 
 `bench/` holds timing benchmarks, run by their own config against the same

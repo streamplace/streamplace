@@ -45,3 +45,20 @@ export function parseTimeParam(value: unknown): number | null {
     Number(seconds ?? 0);
   return Number.isFinite(total) ? total : null;
 }
+
+/**
+ * Format seconds into compact YouTube-style `?t=` duration syntax
+ * (e.g. `4996` -> `"1h23m16s"`, `90` -> `"1m30s"`, `0` -> `"0s"`).
+ */
+export function formatTimeParam(seconds: number): string {
+  const total =
+    Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  let out = "";
+  if (h > 0) out += `${h}h`;
+  if (m > 0) out += `${m}m`;
+  if (s > 0 || out === "") out += `${s}s`;
+  return out;
+}

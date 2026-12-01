@@ -14,6 +14,7 @@ import { View } from "../../components/ui";
 import { usePlaybackSession } from "./playback-session";
 import { AudioOnlyOverlay } from "./ui/audio-only-overlay";
 import { PlaybackElsewhereOverlay } from "./ui/playback-elsewhere";
+import { PlayerContextMenu } from "./ui/player-context-menu";
 import Video from "./video";
 import { HostedVideo } from "./video-host";
 import VideoRetry from "./video-retry";
@@ -137,6 +138,7 @@ export function Fullscreen(props: {
       />
       {props.children}
       <PlaybackElsewhereOverlay />
+      <PlayerContextMenu containerRef={divRef} />
     </View>
   );
 }

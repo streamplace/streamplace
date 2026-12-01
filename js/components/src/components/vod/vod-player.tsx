@@ -1,9 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { View } from "react-native";
 import { colors as tokensColors } from "../../lib/theme/tokens";
 import { PlayerProvider } from "../../player-store/player-provider";
 import { usePlayerStore } from "../../player-store/player-store";
 import { useMuted, useSetMuted } from "../../streamplace-store";
+import { PlayerContextMenu } from "../mobile-player/ui/player-context-menu";
 import Video from "../mobile-player/video";
 
 export function VodPlayer({
@@ -89,8 +90,11 @@ function VodPlayerInner({
     }
   }, [mutedProp]);
 
+  const containerRef = useRef<any>(null);
+
   return (
     <View
+      ref={containerRef}
       style={{
         width: "100%",
         height: "100%",
@@ -104,6 +108,7 @@ function VodPlayerInner({
         />
       ) : null}
       {children}
+      <PlayerContextMenu containerRef={containerRef} />
     </View>
   );
 }

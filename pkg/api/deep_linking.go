@@ -21,7 +21,9 @@ func (a *StreamplaceAPI) HandleAppleAppSiteAssociation(ctx context.Context) http
 				"details": []map[string]any{
 					{
 						"appID": a.CLI.AppleTeamID + "." + a.CLI.AppBundleID,
-						"paths": []string{"*", "NOT /docs/*", "NOT /api/*", "NOT /xrpc/*", "NOT /oauth/*", "NOT /.well-known/*"},
+						// iOS checks these in order and stops at the first match,
+						// positive or negative, so the exclusions must come before "*".
+						"paths": []string{"NOT /docs/*", "NOT /api/*", "NOT /xrpc/*", "NOT /oauth/*", "NOT /.well-known/*", "*"},
 					},
 				},
 			},

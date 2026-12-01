@@ -147,6 +147,26 @@ func TestRepoProxyConfiguredDirectory(t *testing.T) {
 	require.EqualValues(t, 1, recordRequests.Load(), "the account PDS, not the station service, must serve the record")
 }
 
+func TestRepoProxyMissingRecord(t *testing.T) {
+	const body = `{"error":"RecordNotFound","message":"record does not exist"}`
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+	repoTestClients(t, upstream)
+
+	e := echo.New()
+	e.Use((&Server{}).ErrorHandlingMiddleware())
+	e.GET("/", func(c echo.Context) error {
+		return makeUnauthenticatedRequest(c.Request().Context(), upstream.URL, "com.atproto.repo.getRecord", nil, nil)
+	})
+	out := httptest.NewRecorder()
+	e.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, http.StatusBadRequest, out.Code)
+	require.JSONEq(t, body, out.Body.String())
+}
+
 func TestResolveRepoServiceConfiguredIdentity(t *testing.T) {
 	const did = "did:plc:ho26ynsdw2ey7l56xx4owjzd"
 	const handle = "account.example"

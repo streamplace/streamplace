@@ -178,11 +178,15 @@ adb_ shell settings put global hide_error_dialogs 1 || true
 # port. adb reverse is scoped to the selected emulator, not the host firewall.
 android_host="${E2E_ANDROID_HOST_ADDR:-10.0.2.2}"
 reverse_ports=()
+maestro_home=
 e2e_android_stop() {
   for port in "${reverse_ports[@]+"${reverse_ports[@]}"}"; do
     adb_ reverse --remove "tcp:$port" 2>/dev/null || true
   done
   e2e_harness_stop
+  if [ -n "$maestro_home" ]; then
+    rm -rf -- "$maestro_home"
+  fi
 }
 trap e2e_android_stop EXIT
 if [ -z "${E2E_ANDROID_HOST_ADDR:-}" ] && [ "${E2E_HTTPS_PORT:-443}" != 443 ]; then
@@ -255,6 +259,7 @@ MAESTRO_ARGS=(-e APP_ID="$APP_ID" -e SERVER_URL="$APP_SERVER_URL"
   -e ACCOUNT_HANDLE="$ACCOUNT_HANDLE" -e ACCOUNT_PASSWORD="$ACCOUNT_PASSWORD"
   -e ACCOUNT_DID="$ACCOUNT_DID" -e PDS_HTTP_URL="$PDS_HTTP_URL"
   -e PDS_KIND="$PDS_KIND"
+  -e E2E_LEGACY_DRAFT_URI="${E2E_LEGACY_DRAFT_URI:-}"
   -e PRELIVE_ACCOUNT_HANDLE="${PRELIVE_ACCOUNT_HANDLE:-}"
   -e PRELIVE_ACCOUNT_DID="${PRELIVE_ACCOUNT_DID:-}"
   -e PRELIVE_ACCOUNT_PASSWORD="${PRELIVE_ACCOUNT_PASSWORD:-}"
@@ -281,6 +286,12 @@ fi
 # shellcheck disable=SC2086
 bash "$REPO/hack/maestro-config.sh" ${E2E_FLOWS:-} > "$ARTIFACTS/workspace.yaml"
 cd "$ARTIFACTS"
+if [ "$PLATFORM" = android ]; then
+  # Maestro keys driver sessions by device in its JVM home. Don't reuse them across passes.
+  maestro_home="$(mktemp -d)"
+  export MAESTRO_OPTS="${MAESTRO_OPTS:+$MAESTRO_OPTS }-Duser.home=\"$maestro_home\""
+  export XDG_STATE_HOME="$ARTIFACTS"
+fi
 MAESTRO_CLI_NO_ANALYTICS=1 "$MAESTRO" --platform "$PLATFORM" --device "$DEVICE" test \
   --test-output-dir "$ARTIFACTS" --config "$ARTIFACTS/workspace.yaml" \
   "${MAESTRO_ARGS[@]}" "$@" "$REPO/.maestro"

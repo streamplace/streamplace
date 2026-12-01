@@ -267,6 +267,9 @@ function HomeNavigator() {
       color: z.theme.colors.text1,
     },
   };
+  const uploadManagementScreenOptions: NativeStackNavigationOptions = isNative
+    ? { headerTitle: undefined, headerTransparent: false }
+    : headerScreenOptions;
 
   return (
     <HomeStack.Navigator screenOptions={baseScreenOptions}>
@@ -346,20 +349,16 @@ function HomeNavigator() {
           options={{ title: "Upload Video", ...headerScreenOptions }}
         />
       )}
-      {!isNative && (
-        <HomeStack.Screen
-          name="UploadVideo"
-          component={UploadVideoScreen}
-          options={{ title: "Edit Video", ...headerScreenOptions }}
-        />
-      )}
-      {!isNative && (
-        <HomeStack.Screen
-          name="UploadDrafts"
-          component={UploadDraftsScreen}
-          options={{ title: "Drafts", ...headerScreenOptions }}
-        />
-      )}
+      <HomeStack.Screen
+        name="UploadVideo"
+        component={UploadVideoScreen}
+        options={{ title: "Edit Video", ...uploadManagementScreenOptions }}
+      />
+      <HomeStack.Screen
+        name="UploadDrafts"
+        component={UploadDraftsScreen}
+        options={{ title: "Drafts", ...uploadManagementScreenOptions }}
+      />
       {!isNative && (
         <HomeStack.Screen
           name="UploadLivestreams"
@@ -367,13 +366,11 @@ function HomeNavigator() {
           options={{ title: "Livestreams", ...headerScreenOptions }}
         />
       )}
-      {!isNative && (
-        <HomeStack.Screen
-          name="UploadVideos"
-          component={UploadVideosScreen}
-          options={{ title: "My Videos", ...headerScreenOptions }}
-        />
-      )}
+      <HomeStack.Screen
+        name="UploadVideos"
+        component={UploadVideosScreen}
+        options={{ title: "My Videos", ...uploadManagementScreenOptions }}
+      />
     </HomeStack.Navigator>
   );
 }

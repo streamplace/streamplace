@@ -21,12 +21,28 @@ appId: ${APP_ID}
     when:
       platform: iOS
     commands:
-      - tapOn: "Continue"
-# the handle comes along as login_hint, so the PDS only asks for the password
-- extendedWaitUntil:
-    visible:
-      text: "Password"
-    timeout: 60000
+      - extendedWaitUntil:
+          visible:
+            text: "^Continue$|^Password$"
+          timeout: 60000
+      - tapOn:
+          text: "^Continue$"
+          optional: true
+          retryTapIfNoChange: false
+      # On hosted iOS, the PDS document can finish loading just past 60s.
+      - extendedWaitUntil:
+          visible:
+            text: "Password"
+          timeout: 90000
+# The handle comes along as login_hint, so the PDS only asks for the password.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            text: "Password"
+          timeout: 60000
 - takeScreenshot: oauth-login-pds-sign-in
 # Safari's DOM autofocus does not summon the keyboard. Target the input's
 # placeholder below its label, not the identically named page subtitle.
@@ -43,34 +59,59 @@ appId: ${APP_ID}
 # Enter submits the form. Not hideKeyboard: on Android that can send Back,
 # which closes the Custom Tab and cancels the login.
 - pressKey: Enter
-- takeScreenshot: oauth-login-pds-consent
 # Safari may offer to save the fixture password before showing consent.
 - runFlow:
     when:
       platform: iOS
     commands:
+      - extendedWaitUntil:
+          visible:
+            text: "^Not Now$|^Authorize$"
+          timeout: 30000
       - tapOn:
           text: "Not Now"
           optional: true
 - extendedWaitUntil:
     visible:
-      text: "Authorize"
+      text: "^Authorize$"
     timeout: 30000
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - scrollUntilVisible:
+          element:
+            text: "^Authorize$"
+            below:
+              text: ".*wants to access your account.*"
+          timeout: 30000
+- takeScreenshot: oauth-login-pds-consent
 - tapOn:
-    text: "Authorize"
+    text: "^Authorize$"
     below:
-      text: "wants to access your account"
-- takeScreenshot: oauth-login-app-return
+      text: ".*wants to access your account.*"
 - extendedWaitUntil:
     visible:
       text: "Complete Login"
-    timeout: 30000
+    timeout: 90000
+- takeScreenshot: oauth-login-app-return
 - tapOn:
     text: "Complete Login"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      # Absence of Log in also matches the browser; require the app's account link.
+      - extendedWaitUntil:
+          visible:
+            text: "^Account$|^Live dashboard$"
+          timeout: 30000
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          notVisible:
+            text: "Log in"
+          timeout: 30000
 - takeScreenshot: oauth-login-logged-in
-# logged in, the header's Log in button gives way to the account menu (the
-# handle alone proves nothing: the feed shows it on the stream card)
-- extendedWaitUntil:
-    notVisible:
-      text: "Log in"
-    timeout: 30000

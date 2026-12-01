@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/identity"
+	"github.com/bluesky-social/indigo/xrpc"
 	"github.com/labstack/echo/v4"
 	"github.com/patrickmn/go-cache"
 	"github.com/slok/go-http-metrics/middleware"
@@ -66,6 +67,7 @@ type Server struct {
 	aliases           map[string]string
 	identityDirectory func() identity.Directory
 	identityRefreshes *cache.Cache
+	creatorRoutes     *creatorRouter
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
 	MoqURL func() string
@@ -119,6 +121,14 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	if atsync != nil {
 		s.identityDirectory = atsync.IdentityDirectory
 	}
+	if statefulDB != nil && statefulDB.StationShards != nil {
+		peers, err := cli.StationPeerOrigins()
+		if err != nil {
+			return nil, err
+		}
+		s.creatorRoutes = &creatorRouter{slots: statefulDB.StationShards, peers: peers, client: newCreatorPeerClient()}
+	}
+	e.Pre(s.stationActiveTargetsDispatch)
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))
@@ -243,7 +253,11 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
+		var problem xrpc.XRPCError
+		if resp.StatusCode >= 400 && json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&problem) == nil && problem.ErrStr != "" {
+			return xrpcError(resp.StatusCode, problem.ErrStr, problem.Message)
+		}
+		return echo.NewHTTPError(http.StatusBadGateway, fmt.Sprintf("upstream request failed with status %d", resp.StatusCode))
 	}
 
 	body, err := io.ReadAll(resp.Body)

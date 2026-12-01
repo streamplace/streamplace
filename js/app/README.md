@@ -49,6 +49,12 @@ loaded profile images, and live rings.
 The shared Maestro user-search flow retains native route coverage, checks the
 live avatar, and checks that the header field is absent on phones.
 
+## Video drafts on iOS and Android
+
+Sign in and open **Settings → Account → Video drafts** to see and edit your
+drafts. Deleting from the editor opens **My Videos**. File-drop uploads and the
+upload section's **Livestreams** list remain web-only.
+
 ## Daily loop (iOS simulator)
 
 Three commands, first time only for the middle one:

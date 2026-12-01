@@ -1,12 +1,12 @@
 # e2e tests (Maestro)
 
 Cross-platform Maestro flows for the mobile app, run against a self-contained
-`streamplace e2e` harness (a local PDS and PLC, a Streamplace node and a
-looping test stream). `hack/e2e-local.sh android` runs them on an emulator;
-`hack/e2e-local.sh ios` runs the same suite in a disposable iOS Simulator.
-Android also runs in the `android-e2e` CI job. The `ios` CI job builds
-`make ios-simulator` and runs the basic `js/app/maestro/home.yaml` smoke flow
-through `hack/ios-smoke.sh`; the full iOS suite runs locally.
+`streamplace e2e` harness (a local PDS and PLC, a Streamplace node and, for
+live scenarios, a looping test stream). `hack/e2e-local.sh android` runs them on
+an emulator; `hack/e2e-local.sh ios` runs them in a disposable iOS Simulator.
+Android runs in the `android-e2e` CI job. The `ios` CI job runs the basic
+`js/app/maestro/home.yaml` smoke flow through `hack/ios-smoke.sh` and a focused
+native private-draft flow against the spaces PDS.
 The web suite (`js/e2e-web`, `hack/e2e-web-local.sh`) mirrors these flows.
 
 `DEV_ENV_PDS` selects the harness PDS: unset uses the stable reference PDS,
@@ -34,7 +34,7 @@ The runner generates `.maestro/artifacts/workspace.yaml` using
 
 1. `setup/server-setup.yaml` points the app at the harness.
 2. Every `logged-out/*.yaml` scenario runs.
-3. `setup/oauth-login.yaml` signs in and verifies persisted chat.
+3. `setup/oauth-login.yaml` signs in and, when ingest is enabled, verifies persisted chat.
 4. Every `logged-in/*.yaml` scenario runs.
 
 Maestro only accepts individual names in `executionOrder.flowsOrder`, not
@@ -227,6 +227,19 @@ trusted root store, installs the standalone Release `.app`, and pre-grants
 notifications. It deletes that Simulator at exit, including its trust store and
 account data. It never changes the Mac's hosts file, DNS, or keychain.
 
+For live standalone runs, the iOS runner checks that the node's HTTPS live feed
+contains the fixture before starting Maestro. The focused iOS private-draft run
+uses `SP_E2E_INGEST=none`: it checks the station and PDS OAuth metadata over
+portless HTTPS from the host instead of waiting for a live stream. The probe
+checks DNS, loopback forwarding and TLS, not Safari. The flow still runs the
+full OAuth sign-in (handle, password, PDS consent, and return to the app).
+
+The shared `logged-in/private-draft.yaml` flow checks the fixture account's
+handle in Settings after relaunch. It opens the seeded legacy `Untitled` draft,
+saves a new title, verifies it after relaunch, then deletes the draft and
+verifies that the same link no longer loads after relaunch. With the spaces PDS,
+it also checks the remote private space after migration, save, and deletion.
+
 ### PLC directory override
 
 Frontend DID and OAuth resolution use `EXPO_PUBLIC_PLC_URL`, defaulting to
@@ -287,6 +300,23 @@ installed into. `IOS_APP` can select a specific e2e `.app`. Rebuild with
 The build regenerates `js/app/ios`, leaving Android untouched. Never ship e2e
 builds.
 
+To reproduce the focused iOS CI run after the build and HTTPS setup above:
+
+```bash
+mise exec -- bash hack/fetch-spaces-pds.sh
+DEV_ENV_PDS=spaces SP_E2E_INGEST=none E2E_FLOWS=logged-in/private-draft.yaml \
+  MAESTRO_DRIVER_STARTUP_TIMEOUT=300000 mise exec -- bash hack/e2e-local.sh ios \
+  -- -e E2E_IOS_BUNDLED_STATION=true
+```
+
+Expect `server-setup`, `oauth-login`, and `private-draft` to pass, including
+the three private-space reads. Leave ingest enabled for the full live/chat suite.
+
+`E2E_IOS_BUNDLED_STATION=true` skips the custom-node form, not iOS scheme
+approval or OAuth. Use it only with a fresh `make ios-e2e` build whose bundled
+station and PLC URLs match the harness. Omit it for normal local suites that
+set the node in Settings; upstream runs always set the node there.
+
 ### Android
 
 ```bash
@@ -326,8 +356,9 @@ OAuth URLs stay portless, so clients must reach the harness on loopback port 443
 and changes neither DNS nor firewall rules. It reserves local port 443, so do
 not install it alongside another service using that listener.
 
-The shared e2e harness detects the loaded service and defaults to port 38443;
-`E2E_HTTPS_PORT` still overrides that default. Inspect or remove it with:
+The shared e2e harness detects the loaded service and defaults to port 38443.
+If you override `E2E_HTTPS_PORT`, it must still match the relay target. Inspect
+or remove the relay with:
 
 ```bash
 launchctl print system/network.streamplace.e2e-https
@@ -454,10 +485,10 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   (`hack/e2e-local.sh ios` and `hack/ios-smoke.sh`) pre-grant it with
   `applesimutils` before Maestro starts. Avoid `clearState`, which reinstalls
   the app and re-triggers the prompt.
-- **iOS deep-link confirmation:** a fresh Simulator asks "Open in <app>?" on
-  the first custom-scheme launch. `server-setup.yaml` waits for and accepts that
-  prompt before continuing, so standalone deep-link scenarios also work.
-  A one-shot visibility check can race the delayed system dialog.
+- **iOS station setup:** `make ios-e2e` bundles the fixture station and PLC.
+  If you override their HTTPS hostnames, use the same values at build and run
+  time. `server-setup.yaml` approves the scheme and cold-launches. Without the
+  bundled-station opt-in it then opens Settings → Advanced to save the node URL.
 - **Simulator audio:** a stuck host CoreAudio service can cause `AURemoteIO`
   RPC-timeout aborts even outside Streamplace. Check playback in another native
   Simulator app first. `sudo killall -TERM coreaudiod` restarts the host service
@@ -477,9 +508,9 @@ node's loopback HTTP URL; do not enable blanket arbitrary HTTP loads.
   title in its accessibility label. Otherwise iOS exposes only `Stream info`,
   and title assertions accidentally depend on the initial system chat message
   remaining on-screen.
-- **iOS authentication consent:** a fresh Simulator asks whether the app may
-  use the station's website to sign in. The shared OAuth flow taps `Continue`
-  on iOS before waiting for the PDS password form.
+- **iOS authentication consent:** the OAuth flow handles either the system
+  `Continue` prompt or an already-open PDS password form. After `Complete Login`,
+  it waits for the app's signed-in account link, not the absence of `Log in`.
 - **iOS Password AutoFill:** the runner disables it only inside the disposable
   Simulator, using Maestro's documented secure-input workaround. Password fields
   stay secure. The restriction-profile paths are Simulator internals and may need

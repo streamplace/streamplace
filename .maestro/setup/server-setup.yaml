@@ -28,53 +28,91 @@ appId: ${APP_ID}
       - tapOn:
           text: "Wait"
           optional: true
-# Approve the scheme in setup so deep-link scenarios can also run alone.
-# Fresh Simulators show consent asynchronously; wait for it before navigating.
+# Approve the scheme for later links, then cold-launch before using the tabs.
+# iOS can deliver the URL minutes after Maestro taps Open on a loaded simulator.
 - runFlow:
     when:
       platform: iOS
     commands:
-      - openLink: "${APP_ID}://"
+      - openLink: "${APP_ID}://settings/advanced"
       - extendedWaitUntil:
-          visible: "Open"
+          visible:
+            text: "^Open$|^Use Custom Node$"
           timeout: 60000
-      - tapOn: "Open"
-- tapOn:
-    text: "Settings"
-- takeScreenshot: server-setup-settings
-- scrollUntilVisible:
-    element:
-      text: "Advanced"
-- tapOn:
-    text: "Advanced"
-- takeScreenshot: server-setup-advanced
-# These three are custom RN components matched by testID: on iOS the
-# accessibilityRole="switch" toggle collapses its subtree and hides the
-# label from text matching, and the wrapped Input/Button aren't reliably
-# findable by placeholder/label text either.
-- tapOn:
-    id: "settings-use-custom-node"
-- takeScreenshot: server-setup-custom-node-toggled
-- tapOn:
-    id: "settings-custom-node-url"
-- inputText: "${SERVER_URL}"
-# dismiss the keyboard, which otherwise covers the bottom Home tab on iOS
-# and blocks navigation back to the feed
-- hideKeyboard
-- takeScreenshot: server-setup-url-entered
-- tapOn:
-    id: "settings-save-node"
-- takeScreenshot: server-setup-saved
-- tapOn:
-    text: "Home"
-# Standalone nodes already index the fixture stream. Upstream local nodes
-# intentionally have no indexed users until the following OAuth login flow.
+      - tapOn:
+          text: "^Open$"
+          optional: true
+          retryTapIfNoChange: false
+      - launchApp
+# The focused iOS suite already starts on the station bundled by make ios-e2e.
 - runFlow:
     when:
-      true: ${E2E_UPSTREAM_STATION != "true"}
+      true:
+        ${typeof E2E_IOS_BUNDLED_STATION === "undefined" ||
+        E2E_IOS_BUNDLED_STATION !== "true" || E2E_UPSTREAM_STATION === "true"}
+    commands:
+      - tapOn:
+          text: "Settings"
+      - takeScreenshot: server-setup-settings
+      - scrollUntilVisible:
+          element:
+            text: "Advanced"
+      - tapOn:
+          text: "Advanced"
+      - extendedWaitUntil:
+          visible:
+            id: "settings-use-custom-node"
+          timeout: 30000
+      - takeScreenshot: server-setup-advanced
+      # The switch, field and Save action have stable native accessibility IDs.
+      - tapOn:
+          id: "settings-use-custom-node"
+      - extendedWaitUntil:
+          visible:
+            id: "settings-custom-node-url"
+          timeout: 30000
+      - takeScreenshot: server-setup-custom-node-toggled
+      - tapOn:
+          id: "settings-custom-node-url"
+      - inputText: "${SERVER_URL}"
+      - runFlow:
+          when:
+            platform: Android
+          commands:
+            - hideKeyboard
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: "settings-custom-node-url"
+                  text: '\Q${SERVER_URL}\E'
+                timeout: 30000
+      - takeScreenshot: server-setup-url-entered
+      - tapOn:
+          id: "settings-save-node"
+          enabled: true
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - extendedWaitUntil:
+                visible:
+                  id: "settings-save-node"
+                  enabled: false
+                timeout: 30000
+      - takeScreenshot: server-setup-saved
+      - tapOn:
+          text: "Home"
+# Only live standalone runs have a fixture in the feed before login.
+- runFlow:
+    when:
+      true: ${E2E_UPSTREAM_STATION != "true" && SP_E2E_INGEST != "none"}
     commands:
       - extendedWaitUntil:
           visible:
+            id: "home-stream-card"
             text: ".*e2e test stream.*"
           timeout: 30000
 - takeScreenshot: server-setup-home

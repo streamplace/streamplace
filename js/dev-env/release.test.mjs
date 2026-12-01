@@ -323,7 +323,8 @@ test(
     );
     const published = await schemas();
     assert.deepEqual(published, expected);
-    // The generated permission set lists the record collections that exist.
+    // Draft metadata has a published schema, but only a private space grant.
+    const draftMetadata = "place.stream.vod.draftMetadata";
     const recordIds = own
       .filter((doc) => doc.defs.main?.type === "record")
       .map((doc) => doc.id);
@@ -331,12 +332,17 @@ test(
     const permission = published
       .get("place.stream.authFull")
       .defs.main.permissions.find((item) => item.resource === "repo");
-    assert.deepEqual([...permission.collection].sort(), recordIds.sort());
+    assert.ok(recordIds.includes(draftMetadata));
+    assert.deepEqual(
+      [...permission.collection].sort(),
+      recordIds.filter((id) => id !== draftMetadata).sort(),
+    );
     // A PDS refuses a space grant whose type declaration it cannot resolve.
     const space = published
       .get("place.stream.authFull")
       .defs.main.permissions.find((item) => item.resource === "space");
     assert.equal(published.get(space.spaceType).defs.main.type, "space");
+    assert.ok(space.collection.includes(draftMetadata));
 
     // The offline preview shows the full schema bodies, not just their CIDs.
     const preview = await exec(

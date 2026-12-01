@@ -19,6 +19,27 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 )
 
+func TestReopenedJobChargesOnlyCurrentDay(t *testing.T) {
+	ctx := t.Context()
+	db, err := statedb.MakeDB(ctx, &config.CLI{DataDir: t.TempDir(), DBURL: ":memory:"}, nil, nil)
+	require.NoError(t, err)
+	s := &Service{db: db, cfg: Config{DailyVideos: 2, DailyBytes: 20}}
+	digest := "repeat"
+	j := statedb.BskyVideoJob{ID: "existing", DID: accountDID, Digest: &digest, State: completed, InputBytes: 10, ChargedAt: time.Now().Add(-24 * time.Hour), Attempts: 2}
+	require.NoError(t, db.DB.Create(&j).Error)
+	for range 2 {
+		job, work, code, _ := s.admit(ctx, accountDID, digest, 10)
+		require.Equal(t, 200, code)
+		require.True(t, work)
+		require.Equal(t, j.ID, job.ID)
+		require.NoError(t, db.DB.Model(&j).Update("state", completed).Error)
+	}
+	_, work, code, msg := s.admit(ctx, accountDID, digest, 10)
+	require.False(t, work)
+	require.Equal(t, 429, code)
+	require.Equal(t, videoLimit, msg)
+}
+
 func TestUploadAdmissionAndPolling(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

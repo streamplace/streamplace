@@ -95,7 +95,7 @@ type uploadLimits struct {
 
 func (s *Service) budget(db *gorm.DB, did string) (uploadLimits, error) {
 	var used struct{ Videos, Bytes int64 }
-	err := db.Model(&statedb.BskyVideoJob{}).Select("COUNT(*) AS videos, COALESCE(SUM(input_bytes),0) AS bytes").Where("did = ? AND created_at >= ?", did, time.Now().UTC().Truncate(24*time.Hour)).Scan(&used).Error
+	err := db.Model(&statedb.BskyVideoJob{}).Select("COALESCE(SUM(attempts),0) AS videos, COALESCE(SUM(input_bytes * attempts),0) AS bytes").Where("did = ? AND charged_at >= ?", did, time.Now().UTC().Truncate(24*time.Hour)).Scan(&used).Error
 	l := uploadLimits{Videos: max(0, s.cfg.DailyVideos-used.Videos), Bytes: max(0, s.cfg.DailyBytes-used.Bytes)}
 	switch {
 	case l.Videos == 0:
@@ -274,19 +274,11 @@ func (s *Service) admit(ctx context.Context, did, digest string, n int64) (state
 	db := s.db.DB.WithContext(ctx)
 	var j statedb.BskyVideoJob
 	err := db.Where("did = ? AND digest = ?", did, digest).Take(&j).Error
-	if err == nil {
-		if j.State == completed {
-			// An untethered blob can expire at the PDS. Keep the job ID, but
-			// only report completion again after publication with the fresh token.
-			if err := db.Model(&j).Updates(map[string]any{"state": queued, "progress": 0, "blob": ""}).Error; err != nil {
-				return j, false, 500, "cannot reopen job"
-			}
-			j.State, j.Progress, j.Blob = queued, 0, ""
-			return j, true, 200, ""
-		}
+	reopen := err == nil
+	if reopen && j.State != completed {
 		return j, false, 200, ""
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return j, false, 500, "cannot read job"
 	}
 	l, err := s.budget(db, did)
@@ -299,7 +291,21 @@ func (s *Service) admit(ctx context.Context, did, digest string, n int64) (state
 	if n > l.Bytes {
 		return j, false, 429, byteLimit
 	}
-	j = statedb.BskyVideoJob{ID: uuid.NewString(), DID: did, Digest: &digest, InputBytes: n, State: queued}
+	now := time.Now().UTC()
+	if reopen {
+		// Only today's attempts count. Reuse the job ID, not yesterday's
+		// quota charge or an untethered PDS blob that may have expired.
+		attempts := int64(1)
+		if !j.ChargedAt.Before(now.Truncate(24 * time.Hour)) {
+			attempts += j.Attempts
+		}
+		if err := db.Model(&j).Updates(map[string]any{"state": queued, "progress": 0, "blob": "", "charged_at": now, "attempts": attempts}).Error; err != nil {
+			return j, false, 500, "cannot reopen job"
+		}
+		j.State, j.Progress, j.Blob = queued, 0, ""
+		return j, true, 200, ""
+	}
+	j = statedb.BskyVideoJob{ID: uuid.NewString(), DID: did, Digest: &digest, InputBytes: n, State: queued, ChargedAt: now, Attempts: 1}
 	if err := db.Create(&j).Error; err != nil {
 		return j, false, 500, "cannot create job"
 	}

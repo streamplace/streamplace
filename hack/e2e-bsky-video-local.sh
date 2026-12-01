@@ -14,7 +14,7 @@ import { join } from 'node:path';
 const denylistFile = join(process.argv[2], 'denylist');
 writeFileSync(denylistFile, '');
 writeFileSync(process.env.SP_E2E_BSKY_VIDEO_CONFIG, JSON.stringify({
-  did: 'did:web:video.example.com', prefix: '/test-watch', dailyVideos: 5,
+  did: 'did:web:video.example.com', prefix: '/test-watch', dailyVideos: 6,
   dailyBytes: 10000000, denylistFile,
 }));
 JS

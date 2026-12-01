@@ -341,6 +341,7 @@ test(
         ).json();
         assert.equal(duplicate.jobId, jobId);
         assert.deepEqual(await poll(duplicate.jobId), blob);
+        inputBytes += body.length;
       }
       await publish(blob);
       const bytes = await (

@@ -13,7 +13,7 @@ import (
 
 const moveDID = "did:plc:mover"
 
-// editOnPut edits a target's row while the move is copying it.
+// editOnPut changes a target's row while the move is copying it.
 type editOnPut struct {
 	spacestest.Fake
 	edit func()
@@ -66,5 +66,13 @@ func TestMoveMultistreamTargets(t *testing.T) {
 		calls := len(space.Calls)
 		require.NoError(t, state.MoveMultistreamTargets(t.Context(), space, moveDID))
 		require.Len(t, space.Calls, calls)
+
+		// A target deleted from statedb while it was being copied does not come back.
+		view, err := state.CreateMultistreamTarget(placestream.MultistreamCreateTarget_Input{MultistreamTarget: target("rtmp://localhost/live/deleted")}, moveDID)
+		require.NoError(t, err)
+		space.edit = func() { require.NoError(t, state.DeleteMultistreamTarget(view.Uri)) }
+		require.NoError(t, state.MoveMultistreamTargets(t.Context(), space, moveDID))
+		require.Zero(t, rows())
+		require.NotContains(t, space.Records, view.Uri[strings.LastIndex(view.Uri, "/")+1:])
 	})
 }

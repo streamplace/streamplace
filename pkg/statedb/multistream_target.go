@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/util"
 	glex "github.com/streamplace/glex/runtime"
+	"gorm.io/gorm/clause"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spaces"
 	"stream.place/streamplace/pkg/spid"
@@ -238,20 +240,40 @@ func (state *StatefulDB) MoveMultistreamTargets(ctx context.Context, client spac
 	if err := find(); err != nil || len(rows) == 0 {
 		return err
 	}
+	rkey := func(row MultistreamTarget) string { return row.URI[strings.LastIndex(row.URI, "/")+1:] }
 	moved := make([][]any, len(rows))
 	for i, row := range rows {
 		var record placestream.MultistreamTarget
 		if err := record.UnmarshalCBOR(bytes.NewReader(row.MultistreamTarget)); err != nil {
 			return fmt.Errorf("decode multistream target: %w", err)
 		}
-		rkey := row.URI[strings.LastIndex(row.URI, "/")+1:]
-		if _, _, err := spaces.PutRecord(ctx, client, repoDID, spaces.TargetCollection, rkey, &record); err != nil {
+		if _, _, err := spaces.PutRecord(ctx, client, repoDID, spaces.TargetCollection, rkey(row), &record); err != nil {
 			return err
 		}
 		// A row edited since it was read stays, to move next time.
 		moved[i] = []any{row.URI, row.CID}
 	}
-	return state.DB.Where("(uri, cid) IN ?", moved).Delete(&MultistreamTarget{}).Error
+	var gone []MultistreamTarget
+	var kept []string
+	err = state.DB.Clauses(clause.Returning{Columns: []clause.Column{{Name: "uri"}}}).
+		Where("(uri, cid) IN ?", moved).Delete(&gone).Error
+	if err != nil {
+		return err
+	}
+	if err := state.DB.Model(&MultistreamTarget{}).Where("repo_did = ?", repoDID).Pluck("uri", &kept).Error; err != nil {
+		return err
+	}
+	// A row a caller without the space deleted while it was copied is deleted there too.
+	for _, row := range rows {
+		ours := slices.ContainsFunc(gone, func(g MultistreamTarget) bool { return g.URI == row.URI })
+		if ours || slices.Contains(kept, row.URI) {
+			continue
+		}
+		if err := spaces.DeleteRecord(ctx, client, repoDID, spaces.TargetCollection, rkey(row)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LatestMultistreamEvents returns the newest event of each target that has one.

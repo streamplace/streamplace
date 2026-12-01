@@ -88,6 +88,7 @@ var StatefulDBModels = []any{
 	BroadcastOrigin{},
 	S3Segment{},
 	Upload{},
+	BskyVideoJob{},
 	DraftVideo{},
 	CDNLogPart{},
 	Lease{},

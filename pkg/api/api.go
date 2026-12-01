@@ -36,6 +36,7 @@ import (
 	"stream.place/streamplace/pkg/acme"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/bskyvideo"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/crypto/signers/eip712"
@@ -75,6 +76,7 @@ type StreamplaceAPI struct {
 	MediaSigner   media.MediaSigner
 	UploadManager *upload.Manager
 	PlaybackStore blob.Store
+	BskyVideo     *bskyvideo.Service
 	ViewLog       *viewlog.Writer
 	XRPCServer    *spxrpc.Server
 	// ACME, when set, supplies TLS certificates for every TLS listener and
@@ -333,7 +335,11 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	router.GET("/", func(w http.ResponseWriter, r *http.Request, _ httprouter.Params) {
 		router.NotFound.ServeHTTP(w, r)
 	})
-	handler := sloghttp.Recovery(router)
+	var public http.Handler = router
+	if a.BskyVideo != nil {
+		public = a.BskyVideo.Handler(public)
+	}
+	handler := sloghttp.Recovery(public)
 	handler = cors.AllowAll().Handler(handler)
 	// sloghttp.New wraps the ResponseWriter with a bodyWriter that doesn't
 	// implement Unwrap, which hides net/http.ResponseController.SetReadDeadline

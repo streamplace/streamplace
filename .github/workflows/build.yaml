@@ -199,6 +199,14 @@ jobs:
         env:
           E2E_HARNESS_LOG: ${{ runner.temp }}/harness-web.log
 
+      - name: Run video service API and playback e2e
+        if: matrix.mode == 'standalone'
+        run: |
+          command -v ffprobe >/dev/null && command -v ffmpeg >/dev/null || sudo apt-get install -y ffmpeg
+          bash hack/e2e-bsky-video-local.sh
+        env:
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-bsky-video.log
+
       # The stream specs again, with the harness pushing the way the OBS plugin
       # does (internal /api/ingest/client-configuration, then fragmented MP4
       # with a "Music" stem), so that ingest path and audio stems are covered from

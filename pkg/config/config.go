@@ -180,6 +180,7 @@ type CLI struct {
 	S3Region                    string
 	VODCDNURL                   string
 	VODCDNProvider              string
+	BskyVideoConfig             string
 	BunnyTokenAuthKey           string
 	BunnyPullZone               string
 	BunnyLogStorageZone         string
@@ -1002,6 +1003,12 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       60 * time.Second,
 				Destination: &cli.StreamSessionTimeout,
 				Sources:     urfavecli.EnvVars("SP_STREAM_SESSION_TIMEOUT"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "bsky-video-config",
+				Usage:       "Enable the app.bsky.video upload and playback service with this JSON configuration file.",
+				Destination: &cli.BskyVideoConfig,
+				Sources:     urfavecli.EnvVars("SP_BSKY_VIDEO_CONFIG"),
 			},
 			&urfavecli.IntFlag{
 				Name:        "vod-concurrency",

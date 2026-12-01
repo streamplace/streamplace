@@ -94,6 +94,11 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 				Sources: urfavecli.EnvVars("SP_E2E_SINGLE_STATION"),
 			},
 			&urfavecli.StringFlag{
+				Name:    "bsky-video-config",
+				Usage:   "enable the video service on the first station with this JSON configuration file",
+				Sources: urfavecli.EnvVars("SP_E2E_BSKY_VIDEO_CONFIG"),
+			},
+			&urfavecli.StringFlag{
 				Name:    "atmoq-bin",
 				Usage:   "path to the released atmoq binary used in upstream mode",
 				Value:   "atmoq",
@@ -181,7 +186,7 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 			default:
 				return fmt.Errorf("--video must be h264 or av1, not %q", video)
 			}
-			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("upstream-station"), cmd.String("atmoq-bin"))
+			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("upstream-station"), cmd.String("atmoq-bin"), cmd.String("bsky-video-config"))
 		},
 	}
 }
@@ -261,7 +266,7 @@ func startNode(ctx context.Context, self string, env e2eDevEnv, dataDir string, 
 	return nodeCmd, nil
 }
 
-func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, upstream bool, atmoqBin string) error {
+func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, upstream bool, atmoqBin, bskyVideoConfig string) error {
 	// Ctrl-C / SIGTERM must unwind through the normal path, or none of the
 	// teardown below runs: Go's default handling exits immediately, which left
 	// the dev-env node, the forked node and the temp data dir behind.
@@ -436,6 +441,9 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		fmt.Sprintf("SP_BROADCASTER_HOST=%s", broadcasterHost),
 		fmt.Sprintf("SP_WEBSOCKET_URL=ws://%s", httpAddr),
 		fmt.Sprintf("SP_MOQ_URL=moqt://127.0.0.1:%d", moqPort),
+	}
+	if bskyVideoConfig != "" {
+		nodeEnv = append(nodeEnv, "SP_BSKY_VIDEO_CONFIG="+bskyVideoConfig)
 	}
 	if pushAddr != "" {
 		nodeEnv = append(nodeEnv, "SP_PEERS=http://"+pushAddr)

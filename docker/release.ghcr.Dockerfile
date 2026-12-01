@@ -7,7 +7,7 @@
 # binary that the workflow staged under build-linux-<arch>/.
 ARG TARGETARCH
 FROM --platform=linux/$TARGETARCH ubuntu:26.04
-RUN apt-get update && apt-get install -y curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
 ARG BUILDARCH
 COPY build-linux-${TARGETARCH}/streamplace /usr/local/bin/streamplace

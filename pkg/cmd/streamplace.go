@@ -31,6 +31,7 @@ import (
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/bskyvideo"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/cdn/providers"
 	"stream.place/streamplace/pkg/comatproto"
@@ -630,6 +631,12 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	a, err := api.MakeStreamplaceAPI(cli, mod, state, noter, mm, ms, b, atsync, d, op, ldb, um, vodStore, viewLog)
 	if err != nil {
 		return err
+	}
+	if cli.BskyVideoConfig != "" {
+		a.BskyVideo, err = bskyvideo.New(ctx, cli.BskyVideoConfig, state, vodStore, atsync.IdentityDirectory())
+		if err != nil {
+			return fmt.Errorf("configure video service: %w", err)
+		}
 	}
 	// Before any server builds its handler: getBroadcaster reports this
 	// URL, which is how a peer pushing streams here finds the listener.

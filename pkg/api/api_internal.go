@@ -95,6 +95,9 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 	triggerCollection := misttriggers.NewMistCallbackHandlersCollection(a.CLI, broker)
 	router.POST("/mist-trigger", triggerCollection.Trigger())
 	router.HandlerFunc("GET", "/healthz", a.HandleHealthz(ctx))
+	if a.BskyVideo != nil {
+		router.HandlerFunc("POST", "/bsky-video/purge", a.BskyVideo.Purge)
+	}
 	router.HandlerFunc("POST", "/api/ingest/client-configuration", a.HandleClientConfiguration(ctx))
 	router.POST("/api/ingest/fmp4/:key", a.HandleFMP4Ingest(ctx))
 

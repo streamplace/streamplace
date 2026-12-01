@@ -78,7 +78,7 @@ func TestUploadAdmissionAndPolling(t *testing.T) {
 	req.Header.Set("Content-Type", "video/mp4")
 	w := httptest.NewRecorder()
 	s.upload(w, req)
-	golden(w.Code, w.Body.String(), 413, `{"did":"","state":"","jobId":"","error":"video is too large"}`)
+	golden(w.Code, w.Body.String(), 429, `{"did":"","state":"","jobId":"","error":"User has exceeded daily upload bytes limit"}`)
 	req.Header.Set("Content-Type", "text/plain")
 	w = httptest.NewRecorder()
 	s.upload(w, req)
@@ -87,6 +87,14 @@ func TestUploadAdmissionAndPolling(t *testing.T) {
 	golden(code, b, 413, `{"did":"","state":"","jobId":"","error":"video is too large"}`)
 	code, b = call(s.upload, path, tok, "123456")
 	golden(code, b, 429, `{"did":"","state":"","jobId":"","error":"User has exceeded daily upload bytes limit"}`)
+	for range cap(s.uploads.slots) {
+		s.uploads.slots <- struct{}{}
+	}
+	code, b = call(s.upload, path, tok, "abc")
+	golden(code, b, 503, `{"did":"","state":"","jobId":"","error":"video upload queue is full"}`)
+	for range cap(s.uploads.slots) {
+		<-s.uploads.slots
+	}
 	code, b = call(s.upload, path, tok, "abc")
 	var job jobStatus
 	require.NoError(t, json.Unmarshal([]byte(b), &job))
@@ -94,20 +102,16 @@ func TestUploadAdmissionAndPolling(t *testing.T) {
 	queuedJSON := fmt.Sprintf(`{"did":%q,"state":"JOB_STATE_QUEUED","progress":0,"jobId":%q}`, accountDID, job.ID)
 	golden(code, b, 200, queuedJSON)
 	code, b = call(s.upload, path, tok, "abc")
-	golden(code, b, 200, queuedJSON)
+	golden(code, b, 429, `{"did":"","state":"","jobId":"","error":"User has exceeded daily upload videos limit"}`)
 	code, b = call(s.status, "/?jobId="+job.ID, "", "")
 	golden(code, b, 200, `{"jobStatus":`+queuedJSON+`}`)
 	code, b = call(s.upload, path, tok, "def")
 	golden(code, b, 429, `{"did":"","state":"","jobId":"","error":"User has exceeded daily upload videos limit"}`)
 	code, b = call(s.limits, "/", lt, "")
 	golden(code, b, 200, `{"canUpload":false,"remainingDailyVideos":0,"remainingDailyBytes":2,"message":"User has exceeded daily upload videos limit"}`)
-	for len(s.uploads.slots) < cap(s.uploads.slots) {
-		s.uploads.slots <- struct{}{}
-	}
+	s.cfg.DailyVideos, s.cfg.DailyBytes = 3, 20
 	code, b = call(s.upload, path, tok, "abc")
-	<-s.uploads.slots
-	<-s.uploads.slots
-	golden(code, b, 503, `{"did":"","state":"","jobId":"","error":"video upload queue is full"}`)
+	golden(code, b, 429, `{"did":"","state":"","jobId":"","error":"too many unfinished uploads for account"}`)
 }
 
 func TestInterruptedVideoFailsAtBoot(t *testing.T) {

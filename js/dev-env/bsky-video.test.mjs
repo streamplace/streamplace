@@ -340,6 +340,7 @@ test(
           await ok(await upload("renamed.mp4", type, body))
         ).json();
         assert.equal(duplicate.jobId, jobId);
+        assert.deepEqual(await poll(duplicate.jobId), blob);
       }
       await publish(blob);
       const bytes = await (

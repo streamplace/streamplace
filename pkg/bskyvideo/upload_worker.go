@@ -32,20 +32,27 @@ func canonicalCID(f io.Reader) (string, int64, error) {
 }
 
 func (s *Service) runUpload(j statedb.BskyVideoJob, a uploadAuth, dir string) {
-	defer func() { _ = os.RemoveAll(dir); <-s.uploads.slots }()
+	defer func() { _ = os.RemoveAll(dir); s.uploads.release(a.did) }()
 	update := func(state string, progress int, msg, blob string) bool {
 		// Record the terminal result even during graceful server shutdown.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
-		defer cancel()
 		fields := map[string]any{"state": state, "progress": progress, "error": msg, "blob": blob}
 		// Keep failed IDs pollable and charged to quota, but let a fresh token retry.
 		if state == failed {
 			fields["digest"] = nil
 		}
-		err := s.db.DB.WithContext(ctx).Model(&statedb.BskyVideoJob{}).Where("id = ?", j.ID).Updates(fields).Error
-		if err != nil {
-			log.Error(ctx, "cannot update video upload job", "job", j.ID, "error", err)
-			return false
+		for delay := time.Second; ; delay = min(30*time.Second, delay*2) {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 5*time.Second)
+			err := s.db.DB.WithContext(ctx).Model(&statedb.BskyVideoJob{}).Where("id = ?", j.ID).Updates(fields).Error
+			cancel()
+			if err == nil {
+				break
+			}
+			log.Error(s.ctx, "cannot update video upload job", "job", j.ID, "error", err)
+			select {
+			case <-s.ctx.Done():
+				return false // initUploads fails interrupted jobs on restart
+			case <-time.After(delay):
+			}
 		}
 		if state != j.State {
 			uploadTransitions.WithLabelValues(state).Inc()

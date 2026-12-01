@@ -39,6 +39,7 @@ var (
 type uploadState struct {
 	mu             sync.Mutex // serialize dedup, quota checks and insert on the active origin
 	slots, workers chan struct{}
+	active         map[string]int
 	root           string
 }
 
@@ -54,6 +55,7 @@ func (s *Service) initUploads(ctx context.Context) error {
 		return err
 	}
 	u.slots = make(chan struct{}, s.cfg.Workers+s.cfg.Queue)
+	u.active = make(map[string]int)
 	u.workers = make(chan struct{}, s.cfg.Workers)
 	result := s.db.DB.WithContext(ctx).Model(&statedb.BskyVideoJob{}).Where("state IN ?", []string{queued, processing}).Updates(map[string]any{"state": failed, "digest": nil, "error": "Video service restarted; upload interrupted"})
 	if result.Error == nil {
@@ -158,16 +160,38 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := &s.uploads
+	l, err := s.budget(s.db.DB.WithContext(r.Context()), a.did)
+	if err != nil {
+		jobError(w, 500, "cannot read quota")
+		return
+	}
+	if !l.CanUpload {
+		jobError(w, 429, l.Message)
+		return
+	}
+	if r.ContentLength > l.Bytes {
+		jobError(w, 429, byteLimit)
+		return
+	}
+	u.mu.Lock()
+	if u.active[a.did] >= max(1, cap(u.slots)/2) {
+		u.mu.Unlock()
+		jobError(w, 429, "too many unfinished uploads for account")
+		return
+	}
 	select {
 	case u.slots <- struct{}{}:
+		u.active[a.did]++
+		u.mu.Unlock()
 	default:
+		u.mu.Unlock()
 		jobError(w, 503, "video upload queue is full")
 		return
 	}
 	started := false
 	defer func() {
 		if !started {
-			<-u.slots
+			u.release(a.did)
 		}
 	}()
 	dir, err := os.MkdirTemp(u.root, "job-")
@@ -200,10 +224,14 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 		timer := time.AfterFunc(time.Until(deadline), func() { _ = r.Body.Close() })
 		defer timer.Stop()
 	}
-	n, err := io.Copy(io.MultiWriter(f, hash), http.MaxBytesReader(w, r.Body, s.cfg.MaxBytes))
+	n, err := io.Copy(io.MultiWriter(f, hash), http.MaxBytesReader(w, r.Body, min(s.cfg.MaxBytes, l.Bytes)))
 	closeErr := f.Close()
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
+		if l.Bytes < s.cfg.MaxBytes {
+			jobError(w, 429, byteLimit)
+			return
+		}
 		jobError(w, 413, "video is too large")
 		return
 	}
@@ -229,6 +257,15 @@ func (s *Service) upload(w http.ResponseWriter, r *http.Request) {
 	uploadJSON(w, 200, publicJob(j))
 }
 
+func (u *uploadState) release(did string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.active[did]--; u.active[did] == 0 {
+		delete(u.active, did)
+	}
+	<-u.slots
+}
+
 // Keep network I/O outside the admission lock: a slow response must not
 // prevent unrelated accounts from checking quota or obtaining a job.
 func (s *Service) admit(ctx context.Context, did, digest string, n int64) (statedb.BskyVideoJob, bool, int, string) {
@@ -238,6 +275,15 @@ func (s *Service) admit(ctx context.Context, did, digest string, n int64) (state
 	var j statedb.BskyVideoJob
 	err := db.Where("did = ? AND digest = ?", did, digest).Take(&j).Error
 	if err == nil {
+		if j.State == completed {
+			// An untethered blob can expire at the PDS. Keep the job ID, but
+			// only report completion again after publication with the fresh token.
+			if err := db.Model(&j).Updates(map[string]any{"state": queued, "progress": 0, "blob": ""}).Error; err != nil {
+				return j, false, 500, "cannot reopen job"
+			}
+			j.State, j.Progress, j.Blob = queued, 0, ""
+			return j, true, 200, ""
+		}
 		return j, false, 200, ""
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {

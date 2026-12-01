@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/lexicon"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/lexicons"
+	"stream.place/streamplace/pkg/spaces"
 )
 
 // The lexicon authority publishes the committed authFull exactly once, and
@@ -35,4 +36,7 @@ func TestPublishedLexiconsOAuthScope(t *testing.T) {
 		require.Contains(t, scopes, "repo?collection="+record)
 	}
 	require.NotContains(t, scopes, "repo?collection="+lexicons.AuthFullID)
+	space, err := spaces.OAuthScope()
+	require.NoError(t, err)
+	require.Contains(t, scopes, space)
 }

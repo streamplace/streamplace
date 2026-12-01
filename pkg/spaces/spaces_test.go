@@ -147,6 +147,11 @@ func TestLexiconOverlay(t *testing.T) {
 	base, err := lexicons.AllFiles.ReadFile("place/stream/authFull.json")
 	require.NoError(t, err)
 	require.JSONEq(t, string(base), string(withoutSpace))
+
+	// A scope without collections fails login wherever the declaration is unpublished.
+	scope, err := OAuthScope()
+	require.NoError(t, err)
+	require.Equal(t, "space:place.stream.personal?action=read&action=create&action=update&action=delete&collection=place.stream.multistream.target&manage=create", scope)
 }
 
 // pagedClient serves listRecords one page per call.

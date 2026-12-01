@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/xrpc"
 	glex "github.com/streamplace/glex/runtime"
+	"stream.place/streamplace/lexicons"
 	"stream.place/streamplace/pkg/placestream"
 )
 
@@ -167,6 +169,39 @@ func ListMultistreamTargets(ctx context.Context, c Client, did string) ([]places
 
 //go:embed lexicons/*.json
 var overlay embed.FS
+
+// OAuthScope is the personal space grant as an OAuth scope, for a PDS that has
+// not seen the permission set carrying it yet. It names its collections, so
+// that PDS needs no space declaration either.
+func OAuthScope() (string, error) {
+	docs, err := LexiconOverlay()
+	if err != nil {
+		return "", err
+	}
+	var set struct {
+		Defs struct {
+			Main struct {
+				Permissions []struct {
+					Resource   string   `json:"resource"`
+					SpaceType  string   `json:"spaceType"`
+					Collection []string `json:"collection"`
+					Action     []string `json:"action"`
+					Manage     []string `json:"manage"`
+				} `json:"permissions"`
+			} `json:"main"`
+		} `json:"defs"`
+	}
+	if err := json.Unmarshal(docs[lexicons.AuthFullID], &set); err != nil {
+		return "", fmt.Errorf("decode %s: %w", lexicons.AuthFullID, err)
+	}
+	for _, perm := range set.Defs.Main.Permissions {
+		if perm.Resource == "space" {
+			query := url.Values{"collection": perm.Collection, "action": perm.Action, "manage": perm.Manage}
+			return "space:" + perm.SpaceType + "?" + query.Encode(), nil
+		}
+	}
+	return "", fmt.Errorf("%s has no space permission, run `make lexicons`", lexicons.AuthFullID)
+}
 
 // LexiconOverlay returns raw schema documents, replacing matching published NSIDs.
 func LexiconOverlay() (map[string]json.RawMessage, error) {

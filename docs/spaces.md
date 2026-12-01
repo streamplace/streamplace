@@ -42,8 +42,10 @@ time; see [Adding a collection](#adding-a-collection).
 ## Authorization
 
 A PDS only lets the node touch a space through an OAuth grant; vlpds refuses
-password and app-password sessions outright. The grant is a permission
-inside the `place.stream.authFull` permission set the app already requests:
+password and app-password sessions outright. The node asks for the grant
+twice, as it does for its repo collections: as a permission inside the
+`place.stream.authFull` permission set, and spelled out in the scope string.
+The permission:
 
 ```json
 {
@@ -57,21 +59,27 @@ inside the `place.stream.authFull` permission set the app already requests:
 }
 ```
 
-It lives in the permission set, not in the scope string, on purpose:
+The scope, built from that permission by `spaces.OAuthScope`:
 
-- The scope string (`include:place.stream.authFull`) does not change, so
-  nobody has to log in again. A PDS re-expands the permission set when it
-  refreshes a token, and the node stores the granted scope from every
-  refresh, so existing sessions pick the grant up on their own.
-- A PDS without spaces ignores a permission whose resource it does not know
-  and logs the user in as before. An explicit `space:` scope would instead be
-  dropped at login for good, and need a fresh login once that PDS gains
-  spaces.
+```
+space:place.stream.personal?action=read&action=create&action=update&action=delete&collection=place.stream.multistream.target&manage=create
+```
 
-A PDS with spaces also resolves the space type declaration,
-`place.stream.personal`, to show its `title` on the consent screen. Login
-fails with `invalid_scope` if it cannot, so the declaration is published
-with the permission set.
+Each does what the other cannot:
+
+- **The permission set reaches existing sessions.** A PDS re-expands
+  `include:place.stream.authFull` when it refreshes a token, and the node
+  stores the granted scope from every refresh, so a session picks the grant
+  up without a new login. But the set is published only by a production
+  release.
+- **The scope works at once.** A login through any node running this code
+  gets the grant, whatever the `place.stream` authority publishes.
+- **The scope names its collections.** A bare `space:place.stream.personal`
+  takes them from the space type declaration, and login fails with
+  `invalid_scope` where the PDS cannot resolve it. With collections named,
+  the declaration only supplies the `title` on the consent screen, which
+  shows the NSID without it.
+- **A PDS without spaces ignores both** and logs the user in as before.
 
 ### Where the two lexicon documents live
 

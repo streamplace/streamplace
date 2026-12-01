@@ -3,14 +3,23 @@ appId: ${APP_ID}
 # nobody) was signed in. Not a scenario: flows that act as another account
 # run it, and run it again to put the harness account back.
 ---
-- launchApp
-- tapOn:
-    text: "Settings"
-# the settings page offers either the account pages or signing in
-- extendedWaitUntil:
-    visible:
-      text: "Account|Sign In"
-    timeout: 30000
+# The tab bar can appear before the launch settles, so wait for rendered home
+# content and retry if the Settings tap is lost.
+- retry:
+    maxRetries: 2
+    commands:
+      - launchApp
+      - extendedWaitUntil:
+          visible:
+            id: "home-stream-card"
+          timeout: 30000
+      - tapOn:
+          text: "Settings"
+      # the settings page offers either the account pages or signing in
+      - extendedWaitUntil:
+          visible:
+            text: "Account|Sign In"
+          timeout: 30000
 - runFlow:
     when:
       visible:

@@ -15,7 +15,7 @@
 # stream key), PDS_HTTP_URL (the PDS's plain-HTTP listener, for checking
 # stored records from the host), PRELIVE_ACCOUNT_DID / _HANDLE / _PASSWORD (a
 # second account that streams without a livestream record; unset with
-# SP_E2E_INGEST=none or the upstream topology), and in
+# SP_E2E_INGEST=none, single-station mode or the upstream topology), and in
 # HTTPS mode also SERVER_HTTPS_URL, PDS_HTTPS_URL,
 # E2E_PROXY_URL, E2E_TLS_SPKI and E2E_TLS_CA. An EXIT trap stops it; a caller
 # with its own EXIT work calls e2e_harness_stop from its trap instead.
@@ -27,6 +27,7 @@
 # writing restart-local restarts only this run's local node.
 # SP_E2E_INGEST (whip, fmp4, none) and SP_E2E_VIDEO (h264, av1) pick how and
 # what the harness streams; see `streamplace e2e --help`.
+# SP_E2E_SINGLE_STATION omits the pull/push peers and the pre-live stream.
 #
 # HTTPS mode (for the OAuth flows) is on by default and needs permission to
 # bind 127.0.0.1:443 (root, as in the build container). The harness serves the
@@ -92,10 +93,13 @@ e2e_harness_start() {
   E2E_PREEXISTING=" $( { pgrep -f "^$E2E_HARNESS_BIN( |$)" 2>/dev/null || true; } | tr '\n' ' ') "
   E2E_HTTPS_PDS_HOSTNAME="${E2E_HTTPS_PDS_HOSTNAME-localhost-pds.streamplace.network}"
   E2E_HTTPS_STATION_HOSTNAME="${E2E_HTTPS_STATION_HOSTNAME-localhost-station.streamplace.team}"
+  local ready_timeout=180
   if [ "$(uname)" = Darwin ]; then
     # Go 1.27+ supports per-process SSL_CERT_DIR on macOS; the module's
     # older Go compatibility default otherwise keeps using the Mac keychain.
     export GODEBUG="${GODEBUG:+$GODEBUG,}x509sslcertoverrideplatform=1"
+    # The fixture starts three nodes in sequence, each with a longer macOS budget.
+    ready_timeout=600
     if [ -z "${E2E_HTTPS_PORT:-}" ] &&
       launchctl print system/network.streamplace.e2e-https >/dev/null 2>&1; then
       E2E_HTTPS_PORT=38443
@@ -130,9 +134,9 @@ e2e_harness_start() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  local delay=$E2E_POLL_START_MS deadline=$((SECONDS + 180))
+  local delay=$E2E_POLL_START_MS deadline=$((SECONDS + ready_timeout))
   until grep -q '^SERVER_URL=' "$E2E_ENVFILE"; do
-    [ "$SECONDS" -lt "$deadline" ] || break
+    [ "$SECONDS" -lt "$deadline" ] && kill -0 "$E2E_HARNESS_PID" 2>/dev/null || break
     sleep "$(printf '%d.%03d' "$((delay / 1000))" "$((delay % 1000))")"
     delay=$((delay < 1000 ? delay * 2 : 2000))
   done

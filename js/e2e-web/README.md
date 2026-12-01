@@ -319,3 +319,34 @@ Both back off exponentially. Pull requests use `0.9`.
 
 Artifacts on failure (traces, screenshots, video) land in `test-results/` and a
 report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
+
+## iPhone Simulator Safari
+
+The macOS CI build runs one smoke test with Apple’s SafariDriver, not
+Playwright’s desktop WebKit. It signs in to the harness’s PDS, sends a message
+from a channel's page, checks that the draft clears, and reloads to verify the
+message reached chat history. Safari pairs with its driver before starting
+the one-station fixture. This smoke does not start video ingest or test
+playback, so the OAuth and chat services do not compete with the media pipeline.
+The shared native counterpart is `.maestro/logged-in/chat-submit.yaml`.
+
+On macOS with Xcode and an installed iOS Simulator runtime:
+
+```bash
+make
+brew install socat
+sudo bash hack/e2e-https-macos.sh install
+sudo /usr/bin/safaridriver --enable
+# Temporarily map plc.directory to 127.0.0.1 in the host's /etc/hosts.
+bash hack/e2e-safari-local.sh
+```
+
+Remove the hosts entry after the run. To remove the HTTPS relay, run
+`sudo bash hack/e2e-https-macos.sh uninstall`. The runner deletes its
+disposable simulator and only installs the harness CA there. Logs and failure
+screenshots go to `js/e2e-web/test-results/safari` by default; set
+`E2E_ARTIFACTS` to change that path. The test fills fields through Safari's
+editor because [WebKit #322938](https://bugs.webkit.org/show_bug.cgi?id=322938)
+can make Send Keys silently drop text on iOS. It checks that Send is reachable
+at its on-screen center, then activates the rendered controls through the DOM;
+it does not cover native taps, the software keyboard, or autocorrect.

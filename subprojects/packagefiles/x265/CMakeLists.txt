@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(x265_wrapper LANGUAGES NONE)
+project(x265_wrapper LANGUAGES C CXX)
 
 # x265 passes C/C++ flags via legacy add_definitions(), which leaks them into
 # ASM_NASM compile flags under Meson's CMake backend.

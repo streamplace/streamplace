@@ -4,4 +4,5 @@ url = https://bitbucket.org/multicoreware/x265_git.git
 revision = 1d117bed4747758b51bd2c124d738527e30392cb
 depth = 1
 patch_directory = x265
+diff_files = x265/cmake4.patch
 method = cmake

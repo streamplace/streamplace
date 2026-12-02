@@ -21,6 +21,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/atproto/oauthscope"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
@@ -614,7 +615,7 @@ func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body 
 	}
 
 	createPost := body.CreateBlueskyPost == nil || *body.CreateBlueskyPost
-	if createPost && !session.HasScope(atproto.ScopeBskyPostCreate) {
+	if createPost && !oauthscope.SessionGrants(session.GrantedScope(), atproto.ScopeBskyPostCreate) {
 		log.Debug(ctx, "session was not granted Bluesky post permissions, skipping go-live post", "did", session.DID)
 		createPost = false
 	}

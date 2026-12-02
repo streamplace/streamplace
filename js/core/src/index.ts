@@ -18,6 +18,7 @@ export * from "./lib/format-handle";
 export * from "./lib/game";
 export * from "./lib/local-timestamp";
 export * from "./lib/metadata-defaults";
+export * from "./lib/oauth-scopes";
 export * from "./lib/pds-hosts";
 export { getPlatform } from "./lib/platform";
 export type { CorePlatform } from "./lib/platform";

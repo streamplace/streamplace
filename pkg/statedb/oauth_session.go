@@ -6,6 +6,7 @@ import (
 
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"gorm.io/gorm"
+	"stream.place/streamplace/pkg/atproto/oauthscope"
 	"stream.place/streamplace/pkg/spaces"
 )
 
@@ -87,7 +88,7 @@ func (state *StatefulDB) GetSessionByDIDWithScope(did string, scope string) (*oa
 		return nil, gorm.ErrRecordNotFound
 	}
 	for i := range sessions {
-		if sessions[i].HasScope(scope) {
+		if oauthscope.SessionGrants(sessions[i].GrantedScope(), scope) {
 			return &sessions[i], nil
 		}
 	}

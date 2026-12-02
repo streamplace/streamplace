@@ -124,7 +124,10 @@ func Thumbnail(ctx context.Context, store blob.Store, cid string) ([]byte, error
 	if thumb, err := readWholeBlob(ctx, store, key); !errors.Is(err, blob.ErrNotFound) {
 		return thumb, err
 	}
-	thumb, err, _ := thumbnailRenders.Do(cid, func() (any, error) {
+	ch := thumbnailRenders.DoChan(cid, func() (any, error) {
+		// Shared by every waiting caller, so no one caller's cancellation stops it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
 		metafile, err := readMetafile(ctx, store, cid)
 		if err != nil {
 			return nil, fmt.Errorf("read metafile: %w", err)
@@ -143,10 +146,15 @@ func Thumbnail(ctx context.Context, store blob.Store, cid string) ([]byte, error
 		}
 		return thumb, w.Complete()
 	})
-	if err != nil {
-		return nil, err
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.([]byte), nil
 	}
-	return thumb.([]byte), nil
 }
 
 // readWholeBlob reads an entire blob.Store object into memory. Used for

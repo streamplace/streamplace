@@ -5,7 +5,7 @@
   "description": "Streamplace Desktop Application",
   "main": ".webpack/main/index.cjs",
   "scripts": {
-    "start": "PORT=38082 electron-forge start",
+    "start": "PORT=38082 CI=1 electron-forge start < /dev/null",
     "start-with-node": "electron-forge start",
     "package": "pnpm --filter @streamplace/brand generate && electron-forge package",
     "make": "pnpm --filter @streamplace/brand generate && electron-forge make",

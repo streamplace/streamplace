@@ -404,8 +404,11 @@ function permissionSetCovers(
       const hasChatBsky = granted.opaque.has("transition:chat.bsky");
       for (const lxm of wanted.lxms) {
         const coveredByTransition =
-          (hasGeneric && (lxm === "*" || !lxm.startsWith("chat.bsky."))) ||
-          (hasChatBsky && lxm.startsWith("chat.bsky."));
+          lxm === "*"
+            ? hasGeneric && hasChatBsky
+            : lxm.startsWith("chat.bsky.")
+              ? hasChatBsky
+              : hasGeneric;
         if (coveredByTransition) continue;
         const covered = granted.rpc.some(
           (g) =>

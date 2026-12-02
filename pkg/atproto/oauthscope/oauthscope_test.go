@@ -163,6 +163,30 @@ func TestGrants(t *testing.T) {
 			want:    false,
 		},
 		{
+			name:    "transition:generic covers non-chat rpc method",
+			granted: "atproto transition:generic",
+			wanted:  "rpc:app.bsky.actor.getProfile?aud=did:web:api.bsky.app%23bsky_appview",
+			want:    true,
+		},
+		{
+			name:    "transition:generic excludes chat.bsky rpc method",
+			granted: "atproto transition:generic",
+			wanted:  "rpc:chat.bsky.convo.listConvos?aud=did:web:api.bsky.chat%23bsky_chat",
+			want:    false,
+		},
+		{
+			name:    "transition:generic alone does not satisfy wildcard rpc:*",
+			granted: "atproto transition:generic",
+			wanted:  "rpc:*?aud=did:web:api.bsky.app%23bsky_appview",
+			want:    false,
+		},
+		{
+			name:    "transition:generic plus transition:chat.bsky satisfies wildcard rpc:*",
+			granted: "atproto transition:generic transition:chat.bsky",
+			wanted:  "rpc:*?aud=did:web:api.bsky.app%23bsky_appview",
+			want:    true,
+		},
+		{
 			name:    "blob plus sign in MIME type preserved",
 			granted: "atproto blob?accept=image/svg+xml",
 			wanted:  "blob:image/svg+xml",

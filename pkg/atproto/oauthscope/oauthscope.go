@@ -523,8 +523,16 @@ func (g permissionSet) covers(wanted parsedPermission) bool {
 		_, hasGeneric := g.opaque["transition:generic"]
 		_, hasChatBsky := g.opaque["transition:chat.bsky"]
 		for _, lxm := range wanted.lxms {
-			if (hasGeneric && (lxm == "*" || !strings.HasPrefix(lxm, "chat.bsky."))) ||
-				(hasChatBsky && strings.HasPrefix(lxm, "chat.bsky.")) {
+			var coveredByTransition bool
+			switch {
+			case lxm == "*":
+				coveredByTransition = hasGeneric && hasChatBsky
+			case strings.HasPrefix(lxm, "chat.bsky."):
+				coveredByTransition = hasChatBsky
+			default:
+				coveredByTransition = hasGeneric
+			}
+			if coveredByTransition {
 				continue
 			}
 			covered := false

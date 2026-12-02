@@ -197,6 +197,31 @@ describe("grantsScope / scopeGrants", () => {
           "rpc:app.bsky.actor.getProfile?aud=did:web:api.bsky.app%23bsky_appview",
         ),
       ).toBe(false);
+      // transition:generic excludes chat.bsky.*, so it must not satisfy wildcard rpc:* alone
+      expect(
+        grantsScope(
+          "atproto transition:generic",
+          "rpc:app.bsky.actor.getProfile?aud=did:web:api.bsky.app%23bsky_appview",
+        ),
+      ).toBe(true);
+      expect(
+        grantsScope(
+          "atproto transition:generic",
+          "rpc:chat.bsky.convo.listConvos?aud=did:web:api.bsky.chat%23bsky_chat",
+        ),
+      ).toBe(false);
+      expect(
+        grantsScope(
+          "atproto transition:generic",
+          "rpc:*?aud=did:web:api.bsky.app%23bsky_appview",
+        ),
+      ).toBe(false);
+      expect(
+        grantsScope(
+          "atproto transition:generic transition:chat.bsky",
+          "rpc:*?aud=did:web:api.bsky.app%23bsky_appview",
+        ),
+      ).toBe(true);
     });
 
     it("normalizes blob scopes and preserves '+' in MIME types", () => {

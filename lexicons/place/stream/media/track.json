@@ -24,6 +24,11 @@
             "ref": "com.atproto.repo.strongRef",
             "description": "If this is a derived track like a transcode or a transcript, what was the parent track?"
           },
+          "repoBlob": {
+            "type": "blob",
+            "accept": ["video/mp4"],
+            "description": "The track's MUXL container as a plain MP4 blob in the author's repo, for clients that embed video by repo blob (e.g. app.bsky.embed.video)."
+          },
           "metadata": {
             "type": "union",
             "refs": ["place.stream.media.track#commonMetadata"]

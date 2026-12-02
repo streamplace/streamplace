@@ -25,7 +25,9 @@ type MediaTrack struct {
 	Metadata      *MediaTrack_Metadata `json:"metadata,omitempty"`
 	// parentTrack: If this is a derived track like a transcode or a transcript, what was the parent track?
 	ParentTrack *comatproto.RepoStrongRef `json:"parentTrack,omitempty"`
-	Track       MediaTrack_Track          `json:"track"`
+	// repoBlob: The track's MUXL container as a plain MP4 blob in the author's repo, for clients that embed video by repo blob (e.g. app.bsky.embed.video).
+	RepoBlob *glex.Blob       `json:"repoBlob,omitempty"`
+	Track    MediaTrack_Track `json:"track"`
 	// video: If this is a derived track like a transcode or a transcript, what was the source place.stream.video?
 	Video *string `json:"video,omitempty"`
 }

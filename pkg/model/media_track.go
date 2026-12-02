@@ -21,10 +21,12 @@ import (
 // results) — sit beside the URI/CID identity. Everything else lives
 // in the CBOR Record blob and is reached via ToRecord.
 type MediaTrack struct {
-	URI       string    `gorm:"primaryKey;column:uri"`
-	CID       string    `gorm:"column:cid"`
-	RepoDID   string    `gorm:"column:repo_did"`
-	Blob      string    `gorm:"column:blob;index"`
+	URI     string `gorm:"primaryKey;column:uri"`
+	CID     string `gorm:"column:cid"`
+	RepoDID string `gorm:"column:repo_did"`
+	Blob    string `gorm:"column:blob;index"`
+	// RepoBlob is the CID of the container's copy in the author's repo, if any.
+	RepoBlob  string    `gorm:"column:repo_blob;index"`
 	Record    []byte    `gorm:"column:record"`
 	IndexedAt time.Time `gorm:"column:indexed_at"`
 }
@@ -49,6 +51,13 @@ func trackBlob(rec placestream.MediaTrack) string {
 	return rec.Track.MediaDefs_MuxlTrack.Blob
 }
 
+func repoBlob(rec placestream.MediaTrack) string {
+	if rec.RepoBlob == nil {
+		return ""
+	}
+	return rec.RepoBlob.Ref.String()
+}
+
 func (m *DBModel) UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error {
 	repoDID, err := aturi.Authority().AsDID()
 	if err != nil {
@@ -67,6 +76,7 @@ func (m *DBModel) UpsertMediaTrack(ctx context.Context, rec placestream.MediaTra
 		CID:       cid.String(),
 		RepoDID:   repoDID.String(),
 		Blob:      trackBlob(rec),
+		RepoBlob:  repoBlob(rec),
 		Record:    buf.Bytes(),
 		IndexedAt: aqtime.FromTime(time.Now().UTC()).Time().UTC(),
 	}
@@ -106,4 +116,18 @@ func (m *DBModel) GetMediaTracksByBlob(ctx context.Context, blob string) ([]*Med
 		return nil, fmt.Errorf("list tracks for blob: %w", err)
 	}
 	return out, nil
+}
+
+// GetMediaTrackByRepoBlob returns a track of did whose container is the repo
+// blob cid, or nil.
+func (m *DBModel) GetMediaTrackByRepoBlob(ctx context.Context, did, cid string) (*MediaTrack, error) {
+	var t MediaTrack
+	err := m.DB.WithContext(ctx).Where("repo_blob = ? AND repo_did = ?", cid, did).First(&t).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get media track by repo blob: %w", err)
+	}
+	return &t, nil
 }

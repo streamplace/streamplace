@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/xrpc"
 	glex "github.com/streamplace/glex/runtime"
 	"go.opentelemetry.io/otel/attribute"
@@ -14,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
@@ -22,6 +25,39 @@ import (
 	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/statedb"
 )
+
+// maxRepoVideoBytes is app.bsky.embed.video's maxSize.
+const maxRepoVideoBytes = 100_000_000
+
+// publishToRepo uploads a processed app.bsky.video upload's MP4 to the user's
+// repo and publishes its track records, which reference that blob.
+func publishToRepo(ctx context.Context, state *statedb.StatefulDB, store blob.Store, uploadID, did, contentKey string) error {
+	r, err := store.Open(ctx, contentKey)
+	if err != nil {
+		return fmt.Errorf("open content blob: %w", err)
+	}
+	defer r.Close()
+	if r.Size() > maxRepoVideoBytes {
+		return fmt.Errorf("processed video is %d bytes, over the %d byte limit", r.Size(), maxRepoVideoBytes)
+	}
+	client, err := getUserXRPCClient(ctx, state, did)
+	if err != nil {
+		return err
+	}
+	var out comatproto.RepoUploadBlob_Output
+	if err := client.Do(ctx, xrpc.Procedure, "video/mp4", "com.atproto.repo.uploadBlob", nil, io.NewSectionReader(r, 0, r.Size()), &out); err != nil {
+		return fmt.Errorf("upload video blob: %w", err)
+	}
+	upload, err := state.GetUpload(ctx, uploadID)
+	if err != nil {
+		return fmt.Errorf("get upload: %w", err)
+	}
+	if upload == nil {
+		return fmt.Errorf("upload %s not found", uploadID)
+	}
+	_, err = tracksForUpload(ctx, state, client, did, upload, &out.Blob)
+	return err
+}
 
 // trackRefJSON is the shape stored in Upload.TrackURIs.
 type trackRefJSON struct {
@@ -167,15 +203,13 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 }
 
 // publishTrack creates one place.stream.media.track record in the
-// user's repo. trackID identifies the stream within the MUXL container.
-// blobSize is the byte size of the shared MUXL container blob;
-// durationMS is the source duration in milliseconds (same for every
-// track of one upload since they all read from the same container).
-// signingKey is the did:key whose ephemeral private half C2PA-signed
-// this upload's segments — the same key signs every track of an upload.
+// user's repo for the upload's MUXL container. trackID identifies the
+// stream within it. repoBlob, when set, is the container's copy in the
+// user's repo.
 // Exactly one of videoMeta / audioMeta should be non-nil; the other
 // is ignored.
-func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*comatproto.RepoStrongRef, error) {
+func publishTrack(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, upload *statedb.Upload, durationMS int64, trackID uint32, mediaType string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack, repoBlob *glex.Blob) (*comatproto.RepoStrongRef, error) {
+	cid, blobSize, signingKey := upload.ContentCID, upload.BlobSize, upload.SigningKey
 	ctx, span := vodTracer.Start(ctx, "vod.publishTrack", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("track_id", int64(trackID)),
@@ -232,6 +266,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		Metadata: &placestream.MediaTrack_Metadata{
 			MediaTrack_CommonMetadata: meta,
 		},
+		RepoBlob: repoBlob,
 	}
 
 	rkey := spid.TIDClock.Next().String()
@@ -255,6 +290,11 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		"trackId", trackID,
 		"uri", out.Uri,
 	)
+	if uri, err := syntax.ParseATURI(out.Uri); err != nil {
+		log.Warn(ctx, "putRecord returned an invalid track URI", "uri", out.Uri, "error", err)
+	} else if err := state.IndexMediaTrack(ctx, *rec, uri); err != nil {
+		log.Error(ctx, "failed to index published media.track locally", "uri", out.Uri, "error", err)
+	}
 	return &comatproto.RepoStrongRef{
 		LexiconTypeID: "com.atproto.repo.strongRef",
 		Uri:           out.Uri,

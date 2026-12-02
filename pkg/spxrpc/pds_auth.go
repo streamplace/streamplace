@@ -102,7 +102,7 @@ func (s *Server) PDSAuthMiddleware() echo.MiddlewareFunc {
 			}
 
 			ctx := c.Request().Context()
-			issuer, err := s.verifyServiceToken(ctx, raw, method)
+			issuer, err := s.verifyServiceToken(ctx, raw, method, s.serviceAudiences())
 			if err != nil {
 				log.Debug(ctx, "rejected PDS service auth token", "method", method, "error", err)
 				return next(c)
@@ -124,9 +124,9 @@ func newIdentityRefreshCache() *cache.Cache {
 	return cache.New(identityRefreshInterval, 2*identityRefreshInterval)
 }
 
-func (s *Server) verifyServiceToken(ctx context.Context, raw string, method string) (syntax.DID, error) {
+func (s *Server) verifyServiceToken(ctx context.Context, raw string, method string, audiences []string) (syntax.DID, error) {
 	validator := jwt.NewValidator(
-		jwt.WithAudience(s.serviceAudiences()...),
+		jwt.WithAudience(audiences...),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 		jwt.WithLeeway(serviceAuthLeeway),

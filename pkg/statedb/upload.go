@@ -71,6 +71,10 @@ func (state *StatefulDB) CreateUpload(ctx context.Context, u *Upload) error {
 	return state.DB.WithContext(ctx).Create(u).Error
 }
 
+func (state *StatefulDB) DeleteUpload(ctx context.Context, id string) error {
+	return state.DB.WithContext(ctx).Where("id = ?", id).Delete(&Upload{}).Error
+}
+
 func (state *StatefulDB) GetUpload(ctx context.Context, id string) (*Upload, error) {
 	var u Upload
 	err := state.DB.WithContext(ctx).Where("id = ?", id).First(&u).Error

@@ -184,24 +184,40 @@ func (m *Manager) Create(ctx context.Context, did string, mimeType string, filen
 }
 
 // CreateBskyVideo stores a whole app.bsky.video upload of exactly size bytes
-// from body and queues it for processing, returning the upload ID.
+// from body and queues it for processing, returning the upload ID. A failed
+// upload is deleted: unlike a resumable one, nothing can resume it.
 func (m *Manager) CreateBskyVideo(ctx context.Context, did, mimeType, filename string, size int64, body io.Reader) (string, error) {
 	upload, row, err := m.newUpload(ctx, did, mimeType, filename, size, true)
 	if err != nil {
 		return "", err
 	}
 	n, err := upload.WriteChunk(ctx, 0, io.LimitReader(body, size))
+	if err == nil && n != size {
+		err = fmt.Errorf("got %d of %d bytes", n, size)
+	}
+	if err == nil {
+		err = upload.FinishUpload(ctx)
+	}
 	if err != nil {
-		return "", fmt.Errorf("upload: write body: %w", err)
-	}
-	if n != size {
-		return "", fmt.Errorf("upload: got %d of %d bytes", n, size)
-	}
-	if err := upload.FinishUpload(ctx); err != nil {
-		return "", fmt.Errorf("upload: finish: %w", err)
+		m.discard(ctx, upload, row.ID)
+		return "", fmt.Errorf("upload: store body: %w", err)
 	}
 	m.complete(ctx, row.ID, row.Location)
 	return row.ID, nil
+}
+
+func (m *Manager) discard(ctx context.Context, upload tushandler.Upload, id string) {
+	// The request that failed may be why ctx is done.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if m.composer.UsesTerminater {
+		if err := m.composer.Terminater.AsTerminatableUpload(upload).Terminate(ctx); err != nil {
+			log.Error(ctx, "failed to delete abandoned upload", "uploadId", id, "error", err)
+		}
+	}
+	if err := m.state.DeleteUpload(ctx, id); err != nil {
+		log.Error(ctx, "failed to delete abandoned upload row", "uploadId", id, "error", err)
+	}
 }
 
 // newUpload pre-creates a TUS upload and its row.

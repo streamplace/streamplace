@@ -57,4 +57,15 @@ func TestGenerateThumbnail(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, thumb)
 	require.True(t, bytes.HasPrefix(thumb, []byte{0xFF, 0xD8, 0xFF}), "expected JPEG SOI marker")
+
+	// Thumbnail renders once and then serves the stored JPEG, even with the
+	// video gone.
+	require.NoError(t, writeMetafile(ctx, store, cid, meta))
+	cached, err := Thumbnail(ctx, store, cid)
+	require.NoError(t, err)
+	require.True(t, bytes.HasPrefix(cached, []byte{0xFF, 0xD8, 0xFF}), "expected JPEG SOI marker")
+	require.NoError(t, store.Delete(ctx, BlobsPrefix+cid+".mp4"))
+	again, err := Thumbnail(ctx, store, cid)
+	require.NoError(t, err)
+	require.Equal(t, cached, again)
 }

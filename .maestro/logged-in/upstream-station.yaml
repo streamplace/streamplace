@@ -24,6 +24,8 @@ tags:
       id: "player-video"
     timeout: 90000
 - takeScreenshot: upstream-station-prelive-preview
+# The same form without the tab bar covering its primary action.
+- openLink: "${APP_ID}://widgets/livestream"
 - scrollUntilVisible:
     element:
       text: "Enter your stream title..."
@@ -36,6 +38,7 @@ tags:
       text: "Start Livestream!"
 - tapOn:
     text: "Start Livestream!"
+    enabled: true
 - extendedWaitUntil:
     visible:
       text: "Update Livestream!"

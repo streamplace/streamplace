@@ -186,25 +186,40 @@ build-desktop-darwin:
 #   script:
 #     - C:\msys64\usr\bin\bash -lc "bash -x ./util/windows-selftest.sh $STREAMPLACE_DESKTOP_URL_WINDOWS_AMD64"
 
-.release-template:
+.release-prerequisites:
   stage: build
-  interruptible: true
   image: "$DOCKER_REPO:builder-$DOCKERFILE_HASH"
-  needs:
-    # The linux build jobs upload the .deb / .tar.gz files that the release
-    # jobs download from the package registry, so they must finish first.
-    - build-linux-amd64
-    - build-linux-arm64
-    - build-windows-amd64
-    - build-darwin-amd64
-    - build-darwin-arm64
-    - build-android-debug
-    - build-android-release
-    - build-desktop-darwin
-    # - build-ios  # no macOS runner yet; see the commented job above
-    - test
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v?\d+\.\d+\.\d+$/'
+
+lexicon-dns:
+  extends: .release-prerequisites
+  resource_group: release-lexicon-dns
+  environment:
+    name: release-lexicon-dns
+    action: access
+  timeout: 5 minutes
+  needs:
+    # Distribution consumes packages from these builds, not job artifacts.
+    - { job: build-linux-amd64, artifacts: false }
+    - { job: build-linux-arm64, artifacts: false }
+    - { job: build-windows-amd64, artifacts: false }
+    - { job: build-darwin-amd64, artifacts: false }
+    - { job: build-darwin-arm64, artifacts: false }
+    - { job: build-android-debug, artifacts: false }
+    - { job: build-android-release, artifacts: false }
+    - { job: build-desktop-darwin, artifacts: false }
+    # - { job: build-ios, artifacts: false } # no macOS runner yet
+    - { job: test, artifacts: false }
+  script:
+    - node hack/lexicon-dns.mjs
+
+.release-template:
+  extends: .release-prerequisites
+  interruptible: true
+  needs:
+    - job: lexicon-dns
+      artifacts: false
   timeout: 2 hours
 
 npm-release:

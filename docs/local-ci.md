@@ -178,9 +178,16 @@ release. An advertised upload limit is checked before any upload.
 
 ### GitLab
 
-The tag-only `release-atproto` job waits for every enabled producer, including
-Windows, and the test job. Configure `SP_RELEASE_PDS` and `SP_RELEASE_PASSWORD` as
-masked/protected CI variables, plus account overrides if needed. The job runs:
+On version tags, `lexicon-dns` waits for the builds and tests, then updates
+Cloudflare TXT records for the `place.stream.*` namespaces in the tagged
+checkout and already published by `stream.place`. All distribution jobs wait
+for it to succeed. Configure `SP_LEXICON_DNS_CLOUDFLARE_TOKEN` as a masked,
+protected project variable scoped to `release-lexicon-dns`; give it Zone Read and
+DNS Edit for the `stream.place` zone only. The release tag must be protected.
+
+Configure `SP_RELEASE_PDS` and `SP_RELEASE_PASSWORD` as masked/protected
+variables for the production `stream.place` account. The `release-atproto` job
+runs:
 
 ```sh
 make ci-release-atproto

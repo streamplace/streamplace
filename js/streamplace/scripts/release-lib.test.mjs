@@ -11,10 +11,10 @@ import {
   buildInventory,
   localBlobRef,
   planRelease,
-  readSchemaDocs,
   validateInputs,
   validateRecord,
 } from "./release-lib.mjs";
+import { readSchemaDocs } from "./release-schema.mjs";
 
 const DID = "did:plc:rbvrr34edl5ddpuwcubjiost";
 const VERSION = "v1.2.3";

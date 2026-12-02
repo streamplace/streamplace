@@ -43,7 +43,6 @@ import { parseArgs } from "node:util";
 import {
   buildInventory,
   CHANNEL,
-  DEFAULT_DID,
   DEFAULT_REPOSITORY,
   gitRevision,
   localBlobRef,
@@ -51,11 +50,10 @@ import {
   planRelease,
   PROJECT,
   PROJECTS,
-  readSchemaDocs,
-  SCHEMA,
   validateInputs,
   VERSION,
 } from "./release-lib.mjs";
+import { DEFAULT_DID, readSchemaDocs, SCHEMA } from "./release-schema.mjs";
 
 const USAGE = `usage: release.mjs --artifacts DIR --version VERSION --commit FULL_COMMIT --channel CHANNEL
                   [--changelog URL] [--repository URL] [--dry-run]`;

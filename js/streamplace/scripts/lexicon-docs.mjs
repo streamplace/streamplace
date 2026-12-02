@@ -1,5 +1,5 @@
 // The one reader of the source lexicon documents under lexicons/, shared by
-// gen-raw-lexicons.mjs (bundle) and release-lib.mjs (schema publication).
+// gen-raw-lexicons.mjs (bundle) and release-schema.mjs (publication and DNS).
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 

@@ -19,6 +19,6 @@
   },
   "scripts": {
     "prepare": "tsc",
-    "test:release": "tsc && node --test release.test.mjs ../streamplace/scripts/release-lib.test.mjs"
+    "test:release": "tsc && node --test release.test.mjs ../streamplace/scripts/release-lib.test.mjs ../../hack/lexicon-dns.test.mjs"
   }
 }

@@ -11,11 +11,9 @@ import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual as sameValue } from "node:util";
-import { readLexiconDocs } from "./lexicon-docs.mjs";
+import { SCHEMA } from "./release-schema.mjs";
 
-export const DEFAULT_DID = "did:plc:rbvrr34edl5ddpuwcubjiost";
 export const DEFAULT_REPOSITORY =
   "https://git.stream.place/streamplace/streamplace.git";
 
@@ -27,41 +25,6 @@ export const CHANNEL = `${NS}.channel`;
 
 const BLOB_ARTIFACT = `${NS}.defs#blobArtifact`;
 const GIT_REVISION = `${NS}.defs#gitRevision`;
-
-// Streamplace's own lexicons (including the generated authFull permission set)
-// are published beside the release as lexicon schema records keyed by NSID.
-export const SCHEMA = "com.atproto.lexicon.schema";
-const SCHEMA_NAMESPACE = "place.stream.";
-// Generated from the record lexicons by `make lexicons`, never hand-written.
-const AUTH_FULL = "place.stream.authFull";
-const SCHEMA_ROOT = fileURLToPath(
-  new URL("../../../lexicons/place/stream", import.meta.url),
-);
-const SCHEMA_OVERLAY_ROOT = fileURLToPath(
-  new URL("../../../pkg/spaces/lexicons", import.meta.url),
-);
-
-/** Published place.stream.* documents, with raw spaces overlays taking precedence. */
-export function readSchemaDocs() {
-  const byID = new Map(
-    readLexiconDocs([SCHEMA_ROOT]).map((doc) => [doc.id, doc]),
-  );
-  for (const doc of readLexiconDocs([SCHEMA_OVERLAY_ROOT])) {
-    byID.set(doc.id, doc);
-  }
-  const docs = [...byID.values()].sort((a, b) => a.id.localeCompare(b.id));
-  for (const { id } of docs) {
-    if (!id.startsWith(SCHEMA_NAMESPACE)) {
-      throw new Error(`${id} is not a ${SCHEMA_NAMESPACE}* lexicon`);
-    }
-  }
-  if (!docs.some(({ id }) => id === AUTH_FULL)) {
-    throw new Error(
-      `${AUTH_FULL} is missing from the checkout; run make lexicons`,
-    );
-  }
-  return docs;
-}
 
 // `streamplace-desktop` is a child of `streamplace`. A project's files are named
 // `<project>-<version>-<rest>`; `rest` is matched against ARTIFACTS below.

@@ -38,10 +38,11 @@ let socket: WebSocket | undefined;
 let socketRetry: NodeJS.Timeout | undefined;
 let staleTimer: NodeJS.Timeout | undefined;
 let livestream: LivestreamView | undefined;
-let wantedURL: string | undefined;
 let client: Client | undefined;
 let shownURL: string | undefined;
 let shownAt = 0;
+let activityUpdate = Promise.resolve();
+let applyQueued = false;
 let connecting = false;
 let retry: NodeJS.Timeout | undefined;
 let reportedFailure = false;
@@ -149,7 +150,7 @@ const connectSocket = (): void => {
     for (const message of messages) {
       if (isLivestreamView(message)) {
         livestream = message;
-        void apply();
+        apply();
       }
     }
   });
@@ -159,7 +160,7 @@ const connectSocket = (): void => {
     }
     socket = undefined;
     livestream = undefined;
-    void apply();
+    apply();
     scheduleSocketReconnect();
   });
   next.on("error", (error) => {
@@ -167,57 +168,67 @@ const connectSocket = (): void => {
   });
 };
 
-const clearActivity = async (target: Client): Promise<void> => {
+const clearActivity = async (target: Client): Promise<boolean> => {
   try {
     await target.user?.clearActivity();
+    return true;
   } catch (error) {
     console.error("Discord clearActivity failed", error);
+    return false;
   }
 };
 
-const apply = async (): Promise<void> => {
-  const current = client;
-  wantedURL = enabled ? currentURL() : undefined;
-  const started = Date.parse(livestream?.record?.createdAt ?? "");
-  const title = livestream?.record?.title?.trim();
-  if (!current?.user) {
-    return;
-  }
-  if (!wantedURL) {
-    if (shownURL !== undefined) {
-      shownURL = undefined;
-      await clearActivity(current);
+const apply = (): void => {
+  if (applyQueued) return;
+  applyQueued = true;
+  activityUpdate = activityUpdate.then(async () => {
+    applyQueued = false;
+    const current = client;
+    if (!current?.user) return;
+    try {
+      const url = currentURL();
+      if (!url) {
+        if (
+          shownURL !== undefined &&
+          (await clearActivity(current)) &&
+          client === current
+        ) {
+          shownURL = undefined;
+        }
+        return;
+      }
+      if (shownURL === url && Date.now() - shownAt < REFRESH_MS) {
+        return;
+      }
+      const started = Date.parse(livestream?.record?.createdAt ?? "");
+      const title = livestream?.record?.title?.trim();
+      await current.user.setActivity({
+        type: ACTIVITY_WATCHING,
+        name: "🔴 LIVE on stream.place",
+        details: title ? truncate(title, 100) : "🔴LIVE",
+        state: url,
+        stateUrl: url,
+        startTimestamp: Number.isFinite(started) ? started : undefined,
+        largeImageUrl: "https://stream.place/favicon.png",
+        largeImageText: "Streamplace",
+        buttons: [{ label: "Watch Stream", url }],
+      });
+      if (client === current) {
+        shownURL = url;
+        shownAt = Date.now();
+        console.log("Discord rich presence set", url);
+      }
+    } catch (error) {
+      console.error("Discord setActivity failed", error);
     }
-    return;
-  }
-  if (shownURL === wantedURL && Date.now() - shownAt < REFRESH_MS) {
-    return;
-  }
-  try {
-    await current.user.setActivity({
-      type: ACTIVITY_WATCHING,
-      name: "🔴 LIVE on stream.place",
-      details: title ? truncate(title, 100) : "🔴LIVE",
-      state: wantedURL,
-      stateUrl: wantedURL,
-      startTimestamp: Number.isFinite(started) ? started : undefined,
-      largeImageUrl: "https://stream.place/favicon.png",
-      largeImageText: "Streamplace",
-      buttons: [{ label: "Watch Stream", url: wantedURL }],
-    });
-    shownURL = wantedURL;
-    shownAt = Date.now();
-    console.log("Discord rich presence set", wantedURL);
-  } catch (error) {
-    console.error("Discord setActivity failed", error);
-  }
+  });
 };
 
 const startStaleTimer = (): void => {
   if (staleTimer) {
     return;
   }
-  staleTimer = setInterval(() => void apply(), STALE_CHECK_MS);
+  staleTimer = setInterval(apply, STALE_CHECK_MS);
   staleTimer.unref?.();
 };
 
@@ -276,19 +287,18 @@ const connect = async (): Promise<void> => {
   reportedFailure = false;
   console.log("Discord rich presence connected");
   client = next;
-  await apply();
+  apply();
 };
 
 export const updateDiscordPresence = (
   presence?: DiscordPresence | null,
 ): void => {
-  const nextEnabled = presence?.enabled === true;
   const nextDID =
     typeof presence?.did === "string" && presence.did
       ? presence.did
       : undefined;
   const changedDID = nextDID !== did;
-  enabled = nextEnabled;
+  enabled = presence?.enabled === true && nextDID !== undefined;
   did = nextDID;
   if (!enabled) {
     stopStaleTimer();
@@ -301,12 +311,12 @@ export const updateDiscordPresence = (
     client = undefined;
     shownURL = undefined;
     if (previous) {
-      void (async () => {
+      activityUpdate = activityUpdate.then(async () => {
         await clearActivity(previous);
         await previous
           .destroy()
           .catch((error) => console.error("Discord disconnect failed", error));
-      })();
+      });
     }
     return;
   }
@@ -316,7 +326,7 @@ export const updateDiscordPresence = (
   }
   connectSocket();
   if (client) {
-    void apply();
+    apply();
     return;
   }
   void connect();

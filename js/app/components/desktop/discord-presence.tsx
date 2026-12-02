@@ -63,6 +63,15 @@ export function DiscordPresenceCard() {
       .catch((error) => console.error("Discord presence failed", error));
   }, [bridge, loaded, enabled, did]);
 
+  useEffect(() => {
+    if (!bridge) return;
+    return () => {
+      bridge
+        .update({ enabled: false })
+        .catch((error) => console.error("Discord presence failed", error));
+    };
+  }, [bridge]);
+
   if (!bridge) return null;
 
   return (

@@ -7,6 +7,7 @@ import (
 	"image/draw"
 	"image/gif"
 	"io"
+	"math"
 	"sort"
 	"time"
 )
@@ -31,7 +32,7 @@ func (e *GIFEncoder) AddFrame(img image.Image, delay time.Duration) error {
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || w > math.MaxUint16 || h > math.MaxUint16 {
 		return fmt.Errorf("gif encoder: invalid dimensions %dx%d", w, h)
 	}
 	if len(e.frames) == 0 {
@@ -45,6 +46,10 @@ func (e *GIFEncoder) AddFrame(img image.Image, delay time.Duration) error {
 		pal := medianCutPalette(img, 256)
 		paletted = image.NewPaletted(image.Rect(0, 0, w, h), pal)
 		draw.FloydSteinberg.Draw(paletted, paletted.Bounds(), img, b.Min)
+	} else if paletted.Rect.Min != (image.Point{}) {
+		dst := image.NewPaletted(image.Rect(0, 0, w, h), paletted.Palette)
+		draw.Draw(dst, dst.Bounds(), paletted, b.Min, draw.Src)
+		paletted = dst
 	}
 
 	cs := int((delay + 5*time.Millisecond) / (10 * time.Millisecond))
@@ -62,8 +67,11 @@ func (e *GIFEncoder) AddFrame(img image.Image, delay time.Duration) error {
 
 // AddRGBA appends a packed 8-bit RGBA frame (4 bytes per pixel, tightly packed rows).
 func (e *GIFEncoder) AddRGBA(rgba []byte, width, height int, delay time.Duration) error {
-	if width <= 0 || height <= 0 {
+	if width <= 0 || height <= 0 || width > math.MaxUint16 || height > math.MaxUint16 {
 		return fmt.Errorf("gif encoder: invalid dimensions %dx%d", width, height)
+	}
+	if width > math.MaxInt/4 || height > math.MaxInt/(width*4) {
+		return fmt.Errorf("gif encoder: dimensions %dx%d overflow buffer size", width, height)
 	}
 	want := width * height * 4
 	if len(rgba) < want {

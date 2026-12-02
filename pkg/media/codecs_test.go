@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"image"
+	"image/color"
 	"image/gif"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -167,8 +169,29 @@ func TestGIFEncoderErrors(t *testing.T) {
 	require.Error(t, empty.Encode(&bytes.Buffer{}))
 	require.Error(t, empty.AddFrame(nil, time.Second))
 	require.Error(t, empty.AddRGBA(make([]byte, 10), 16, 16, time.Second))
+	require.Error(t, empty.AddRGBA(nil, math.MaxInt/2, 1, time.Second))
+	require.Error(t, empty.AddRGBA(nil, 1<<30, 4, time.Second))
 
 	var enc GIFEncoder
 	require.NoError(t, enc.AddFrame(image.NewRGBA(image.Rect(0, 0, 16, 16)), 50*time.Millisecond))
 	require.Error(t, enc.AddFrame(image.NewRGBA(image.Rect(0, 0, 32, 16)), 50*time.Millisecond))
+}
+
+func TestGIFEncoderCroppedPaletted(t *testing.T) {
+	pal := color.Palette{color.Black, color.RGBA{R: 255, A: 255}}
+	full := image.NewPaletted(image.Rect(0, 0, 32, 32), pal)
+	full.SetColorIndex(12, 14, 1)
+	crop := full.SubImage(image.Rect(10, 10, 26, 26))
+
+	var enc GIFEncoder
+	require.NoError(t, enc.AddFrame(crop, 50*time.Millisecond))
+	var buf bytes.Buffer
+	require.NoError(t, enc.Encode(&buf))
+
+	decoded, err := gif.DecodeAll(bytes.NewReader(buf.Bytes()))
+	require.NoError(t, err)
+	require.Len(t, decoded.Image, 1)
+	require.Equal(t, 16, decoded.Config.Width)
+	require.Equal(t, 16, decoded.Config.Height)
+	require.Equal(t, uint8(1), decoded.Image[0].ColorIndexAt(2, 4))
 }

@@ -648,8 +648,9 @@ func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64) 
 		t := meta.Tracks[tid]
 		isDefault := tid == defaultAudio
 		lines = append(lines, fmt.Sprintf(
-			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME=%q,DEFAULT=%s,AUTOSELECT=YES,CHANNELS=%q,URI=%q`,
-			t.Codec,
+			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME=%q,DEFAULT=%s,AUTOSELECT=%s,CHANNELS=%q,URI=%q`,
+			fmt.Sprintf("Track %s (%s)", tid, t.Codec),
+			yesNo(isDefault),
 			yesNo(isDefault),
 			fmt.Sprintf("%d", channelsOrDefault(t.Channels)),
 			trackPlaylistURL(uri, tid, sid, startMS, endMS),
@@ -882,7 +883,13 @@ func tracksOfType(meta *vod.Metafile, t string) []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
+	// IDs are unpadded decimal uint32s; track 2 precedes track 10.
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) < len(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
 }
 

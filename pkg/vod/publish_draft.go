@@ -234,18 +234,19 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	}
-	var tracks []comatproto.RepoStrongRef
+	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio))
 	if probe.Video != nil {
-		ref, err := publishTrack(ctx, client, did, upload.ContentCID, upload.BlobSize, probe.DurationMS, "1", "video", upload.SigningKey, probe.Video, nil)
+		ref, err := publishTrack(ctx, client, did, upload.ContentCID, upload.BlobSize, probe.DurationMS, probe.Video.TrackID, "video", upload.SigningKey, probe.Video, nil)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
 		tracks = append(tracks, *ref)
 	}
-	if probe.Audio != nil {
-		ref, err := publishTrack(ctx, client, did, upload.ContentCID, upload.BlobSize, probe.DurationMS, "2", "audio", upload.SigningKey, nil, probe.Audio)
+	for i := range probe.Audio {
+		audio := &probe.Audio[i]
+		ref, err := publishTrack(ctx, client, did, upload.ContentCID, upload.BlobSize, probe.DurationMS, audio.TrackID, "audio", upload.SigningKey, nil, audio)
 		if err != nil {
-			return nil, fmt.Errorf("publish audio track: %w", err)
+			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
 		}
 		tracks = append(tracks, *ref)
 	}

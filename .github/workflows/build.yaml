@@ -184,6 +184,10 @@ jobs:
           "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" pnpm
           --filter @streamplace/e2e-web install-browser
 
+      - name: Install ffprobe for VOD packet checks
+        if: matrix.mode == 'standalone'
+        run: sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Install atmoq relay fixture
         if: matrix.mode == 'upstream'
         run: |

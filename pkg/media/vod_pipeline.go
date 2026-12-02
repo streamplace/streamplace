@@ -99,21 +99,18 @@ func (p *progressWriter) idle() time.Duration {
 }
 
 // VODResult bundles probe-derived metadata that the caller needs for
-// downstream record creation. Populated incrementally by the pad-added
-// handler (video/audio codec + dimensions/rate from parsebin caps) and
-// finalized after EOS with a duration query against the pipeline.
+// downstream record creation. Track IDs identify tracks in the output MP4.
 type VODResult struct {
 	// DurationMS is the duration of the source as reported by gstreamer
 	// after EOS, in milliseconds. Zero if the duration query failed
 	// (rare; bug or live source).
-	DurationMS int64
+	DurationMS int64 `json:"durationMs"`
 	// Video is the video track's probe metadata. nil if no video pad
 	// was wired (only happens when the input is audio-only, which the
 	// pipeline rejects today via "no video stream found").
-	Video *VODVideoTrack
-	// Audio is the audio track's probe metadata. nil if the input had
-	// no audio.
-	Audio *VODAudioTrack
+	Video *VODVideoTrack `json:"video,omitempty"`
+	// Audio contains every muxed audio track in ascending track ID order.
+	Audio []VODAudioTrack `json:"audioTracks,omitempty"`
 }
 
 // VODVideoTrack is per-track probe metadata for a video stream.
@@ -122,21 +119,23 @@ type VODResult struct {
 // reported frame rate in num/den form (often non-integer for variable-
 // frame-rate content).
 type VODVideoTrack struct {
-	Codec  string
-	Width  int
-	Height int
-	FPSNum int
-	FPSDen int
+	TrackID uint32 `json:"trackId"`
+	Codec   string `json:"codec"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	FPSNum  int    `json:"fpsNum"`
+	FPSDen  int    `json:"fpsDen"`
 }
 
 // VODAudioTrack is per-track probe metadata for an audio stream. Codec
 // is the gstreamer caps name (e.g. "x-opus", "mpeg"). For audio/mpeg
 // callers should also consult MPEGVersion to disambiguate AAC vs MP3.
 type VODAudioTrack struct {
-	Codec       string
-	Rate        int
-	Channels    int
-	MPEGVersion int
+	TrackID     uint32 `json:"trackId"`
+	Codec       string `json:"codec"`
+	Rate        int    `json:"rate"`
+	Channels    int    `json:"channels"`
+	MPEGVersion int    `json:"mpegVersion"`
 }
 
 // RunVODPipeline runs the gstreamer side of VOD processing: read the
@@ -255,19 +254,14 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 		NewSample: WriterNewSample(ctx, prog),
 	})
 
-	// padErr captures the first wiring error from pad-added so we can
-	// surface it after the bus loop returns. gotVideo/gotAudio prevent us
-	// from blindly wiring multiple streams of the same kind into mp4mux
-	// (we'd just get the first one; warn the user about extras).
-	// videoCaps/audioCaps capture the actual codec strings so we can
-	// attach them to the trace span.
+	// mp4mux assigns consecutive track IDs when its sink pads are requested.
+	// Serialize requests across both kinds: audio need not follow video.
 	var (
-		mu        sync.Mutex
-		padErr    error
-		gotVideo  bool
-		gotAudio  bool
-		videoCaps string
-		audioCaps string
+		mu          sync.Mutex
+		padErr      error
+		nextTrackID = uint32(1)
+		videoCaps   string
+		audioPads   []gst.Pad
 	)
 
 	handlerID := parsebin.ConnectPadAdded(func(_ gst.Element, pad gst.Pad) {
@@ -291,7 +285,7 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 		log.Debug(padCtx, "parsebin pad-added")
 		switch {
 		case strings.HasPrefix(capsName, "video/"):
-			if gotVideo {
+			if result.Video != nil {
 				log.Warn(padCtx, "additional video pad; ignoring (only one video stream supported)")
 				return
 			}
@@ -300,9 +294,10 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 				pipeline.PostMessage(gst.NewMessageError(pipeline, "video chain failed", err))
 				return
 			}
-			gotVideo = true
 			videoCaps = capsName
 			result.Video = extractVideoTrack(capsName, s)
+			result.Video.TrackID = nextTrackID
+			nextTrackID++
 			log.Debug(padCtx, "video probe",
 				"codec", result.Video.Codec,
 				"width", result.Video.Width,
@@ -311,30 +306,15 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 				"fps_den", result.Video.FPSDen,
 			)
 		case strings.HasPrefix(capsName, "audio/"):
-			if gotAudio {
-				log.Warn(padCtx, "additional audio pad; ignoring (only one audio stream supported)")
-				return
-			}
-			transcoded, err := wireAudioChain(padCtx, pipeline, mp4mux, pad, s)
+			sinkPad, err := wireAudioChain(padCtx, pipeline, mp4mux, pad, s, nextTrackID)
 			if err != nil {
 				padErr = err
 				pipeline.PostMessage(gst.NewMessageError(pipeline, "audio chain failed", err))
 				return
 			}
-			gotAudio = true
-			audioCaps = capsName
-			// After transcoding (opus/mp3/etc -> AAC), the audio track
-			// in the final fMP4 is AAC. We report what the *output*
-			// looks like, not the input. For passthrough AAC we keep
-			// the caps as-is.
-			result.Audio = extractAudioTrack(capsName, s, transcoded)
-			log.Debug(padCtx, "audio probe",
-				"codec", result.Audio.Codec,
-				"rate", result.Audio.Rate,
-				"channels", result.Audio.Channels,
-				"transcoded", transcoded,
-			)
-			span.SetAttributes(attribute.Bool("audio_transcode", transcoded))
+			audioPads = append(audioPads, sinkPad)
+			result.Audio = append(result.Audio, VODAudioTrack{TrackID: nextTrackID})
+			nextTrackID++
 		default:
 			log.Warn(padCtx, "non-A/V parsebin pad; ignoring")
 		}
@@ -427,21 +407,34 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 	mu.Lock()
 	defer mu.Unlock()
 	span.SetAttributes(
-		attribute.Bool("got_video", gotVideo),
-		attribute.Bool("got_audio", gotAudio),
+		attribute.Bool("got_video", result.Video != nil),
+		attribute.Int("audio_tracks", len(audioPads)),
 		attribute.String("video_caps", videoCaps),
-		attribute.String("audio_caps", audioCaps),
 	)
 	if padErr != nil {
 		span.RecordError(padErr)
 		span.SetStatus(codes.Error, "pad-wiring")
 		return result, padErr
 	}
-	if !gotVideo {
+	if result.Video == nil {
 		err := fmt.Errorf("no video stream found in input")
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "no_video")
 		return result, err
+	}
+	// Inspect negotiated muxer caps at EOS, after any resampling or AAC encoding.
+	for i, pad := range audioPads {
+		caps := pad.GetCurrentCaps()
+		if caps == nil || caps.GetStructure(0) == nil {
+			return result, fmt.Errorf("no negotiated caps for audio track %d", result.Audio[i].TrackID)
+		}
+		s := caps.GetStructure(0)
+		a := &result.Audio[i]
+		a.Codec = strings.TrimPrefix(s.GetName(), "audio/")
+		rate, _ := s.GetInt("rate")
+		channels, _ := s.GetInt("channels")
+		version, _ := s.GetInt("mpegversion")
+		a.Rate, a.Channels, a.MPEGVersion = int(rate), int(channels), int(version)
 	}
 	return result, nil
 }
@@ -458,32 +451,6 @@ func extractVideoTrack(capsName string, s *gst.Structure) *VODVideoTrack {
 	}
 	if num, den, ok := s.GetFraction("framerate"); ok {
 		t.FPSNum, t.FPSDen = int(num), int(den)
-	}
-	return t
-}
-
-// extractAudioTrack pulls codec/rate/channels out of a parsebin audio
-// pad's caps Structure. When the chain transcodes to AAC (the common
-// case for anything that isn't already AAC), the reported codec is
-// "mpeg" with mpegversion=4, since that's the actual MP4 output —
-// callers downstream care about what landed in the final blob, not
-// what came in.
-func extractAudioTrack(capsName string, s *gst.Structure, transcoded bool) *VODAudioTrack {
-	t := &VODAudioTrack{Codec: strings.TrimPrefix(capsName, "audio/")}
-	if r, ok := s.GetInt("rate"); ok {
-		t.Rate = int(r)
-	}
-	if c, ok := s.GetInt("channels"); ok {
-		t.Channels = int(c)
-	}
-	if mv, ok := s.GetInt("mpegversion"); ok {
-		t.MPEGVersion = int(mv)
-	}
-	if transcoded {
-		// The chain re-encoded to AAC; the final fMP4 carries AAC
-		// regardless of what came in.
-		t.Codec = "mpeg"
-		t.MPEGVersion = 4
 	}
 	return t
 }
@@ -525,34 +492,33 @@ func wireVideoChain(ctx context.Context, pipeline gst.Pipeline, mp4mux gst.Eleme
 	return nil
 }
 
-// wireAudioChain returns whether the chain inserted a transcode step
-// (i.e., the input wasn't already AAC).
-func wireAudioChain(ctx context.Context, pipeline gst.Pipeline, mp4mux gst.Element, pad gst.Pad, caps *gst.Structure) (transcoded bool, err error) {
+// wireAudioChain returns the muxer sink pad so the caller can inspect its output format.
+func wireAudioChain(ctx context.Context, pipeline gst.Pipeline, mp4mux gst.Element, pad gst.Pad, caps *gst.Structure, trackID uint32) (gst.Pad, error) {
 	codec := caps.GetName()
 	specs, transcoded, err := audioChainSpec(codec, caps)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	chain, err := buildChain(pipeline, "vod-audio", specs)
+	chain, err := buildChain(pipeline, fmt.Sprintf("vod-audio-%d", trackID), specs)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := linkChain(chain); err != nil {
-		return false, err
+		return nil, err
 	}
 	sinkPad := mp4mux.RequestPadSimple("audio_%u")
 	if sinkPad == nil {
-		return false, fmt.Errorf("mp4mux: no audio request pad")
+		return nil, fmt.Errorf("mp4mux: no audio request pad")
 	}
 	if ret := pad.Link(chain[0].GetStaticPad("sink")); ret != gst.PadLinkOK {
-		return false, fmt.Errorf("link parsebin -> audio chain: %v", ret)
+		return nil, fmt.Errorf("link parsebin -> audio chain: %v", ret)
 	}
 	if ret := chain[len(chain)-1].GetStaticPad("src").Link(sinkPad); ret != gst.PadLinkOK {
-		return false, fmt.Errorf("link audio chain -> mp4mux: %v", ret)
+		return nil, fmt.Errorf("link audio chain -> mp4mux: %v", ret)
 	}
 	syncAll(chain)
 	log.Debug(ctx, "wired audio chain", "codec", codec, "transcoded", transcoded, "elements", chainNames(chain))
-	return transcoded, nil
+	return sinkPad, nil
 }
 
 func chainNames(elems []gst.Element) []string {

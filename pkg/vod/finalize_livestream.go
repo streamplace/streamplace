@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -219,31 +220,36 @@ func assembleViaWriter(ctx context.Context, store blob.Store, header []byte, key
 // video track (lowest track id), the stream's source.
 func metafileToVODResult(meta *Metafile) media.VODResult {
 	var res media.VODResult
-	videoID := 0
 	for id, t := range meta.Tracks {
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			continue
+		}
+		trackID := uint32(n)
 		switch t.Type {
 		case "video":
-			n, _ := strconv.Atoi(id)
-			if res.Video != nil && n > videoID {
+			if res.Video != nil && trackID > res.Video.TrackID {
 				break
 			}
-			videoID = n
 			res.Video = &media.VODVideoTrack{
-				Codec:  t.Codec,
-				Width:  int(t.Width),
-				Height: int(t.Height),
+				TrackID: trackID,
+				Codec:   t.Codec,
+				Width:   int(t.Width),
+				Height:  int(t.Height),
 			}
 		case "audio":
-			res.Audio = &media.VODAudioTrack{
+			res.Audio = append(res.Audio, media.VODAudioTrack{
+				TrackID:  trackID,
 				Codec:    audioProbeCodec(t.Codec),
 				Rate:     int(t.SampleRate),
 				Channels: int(t.Channels),
-			}
+			})
 		}
 		if d := metafileTrackDurationMS(t); d > res.DurationMS {
 			res.DurationMS = d
 		}
 	}
+	sort.Slice(res.Audio, func(i, j int) bool { return res.Audio[i].TrackID < res.Audio[j].TrackID })
 	return res
 }
 

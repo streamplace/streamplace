@@ -12,6 +12,15 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 )
 
+func TestLegacyUploadProbe(t *testing.T) {
+	probe, err := unmarshalProbe(`{"durationMs":5000,"video":{"codec":"x-h264"},"audio":{"codec":"mpeg","rate":44100,"channels":2}}`)
+	require.NoError(t, err)
+	require.Equal(t, uint32(1), probe.Video.TrackID)
+	require.Len(t, probe.Audio, 1)
+	require.Equal(t, uint32(2), probe.Audio[0].TrackID)
+	require.Equal(t, 44100, probe.Audio[0].Rate)
+}
+
 // newDraftTestState builds an in-memory statedb for draft tests that don't need
 // gstreamer or a real XRPC/OAuth session. PublishDraft's early error paths
 // (ownership, status) return before any of that is touched.

@@ -7,6 +7,7 @@ import {
   View,
 } from "@streamplace/components";
 import { breakpoints } from "@streamplace/components/src/lib/theme/tokens";
+import { DiscordPresenceCard } from "components/desktop/discord-presence";
 import { ForwardingCard } from "components/desktop/forwarding-card";
 import { LogsCard } from "components/desktop/logs-card";
 import { ObsCard } from "components/desktop/obs-card";
@@ -54,6 +55,7 @@ function DesktopInner() {
       </View>
       <ForwardingCard />
       <ObsCard />
+      <DiscordPresenceCard />
       <RenditionSettings />
       <LogsCard />
     </View>

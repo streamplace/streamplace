@@ -28,6 +28,7 @@
     "@electron/fuses": "^2.1.3",
     "@reforged/maker-appimage": "^6.0.0",
     "@types/source-map-support": "^0.5.10",
+    "@types/ws": "^8.18.2",
     "@typescript-eslint/eslint-plugin": "^8.72.1",
     "@typescript-eslint/parser": "^8.72.1",
     "@vercel/webpack-asset-relocator-loader": "1.11.0",
@@ -50,10 +51,12 @@
   "license": "MIT",
   "dependencies": {
     "@atproto/crypto": "^0.5.7",
+    "@xhayper/discord-rpc": "^1.5.1",
     "electron-squirrel-startup": "^1.0.1",
     "source-map-support": "^0.5.21",
     "uuid": "^14.0.3",
-    "viem": "^2.57.16"
+    "viem": "^2.57.16",
+    "ws": "8.22.1"
   },
   "private": true
 }

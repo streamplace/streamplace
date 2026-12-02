@@ -58,6 +58,19 @@ test("treats a plugin without a manifest as outdated", async () => {
   });
 });
 
+test("reports an unbundled plugin instead of throwing", async () => {
+  const { root } = await setup();
+  const missing = join(root, "..", "missing", "obs-streamplace");
+  assert.deepEqual(await pluginState(missing, root), {
+    plugin: "unbundled",
+    bundledVersion: "",
+  });
+  await assert.rejects(
+    installPluginDir(missing, root),
+    /no OBS plugin bundled/,
+  );
+});
+
 test("leaves a current plugin alone", async () => {
   const { bundled, root } = await setup();
   const installed = join(root, "obs-streamplace");

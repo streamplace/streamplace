@@ -42,6 +42,16 @@ and completes the login; the browser shows "You're logged in" and may be
 closed. If a dev login stays inside the window, the renderer is running an old
 bundle: restart `pnpm run start`.
 
+## Discord presence
+
+The Discord card publishes rich presence from the node's `/api/websocket`
+livestream view while the signed-in account's `place.stream.livestream` record
+is live: Discord shows `🔴LIVE` and the stream link (the record's
+`canonicalUrl`, else `https://stream.place/<handle>`). It connects to the
+desktop Discord client over its local RPC socket and retries while the setting
+is on, so starting Discord later works.
+`AQD_DISCORD_CLIENT_ID` overrides Streamplace's Discord application ID.
+
 ## `pnpm run package` / `pnpm run make`
 
 Bundles the node binary (`make <platform>-<arch>`) and the OBS plugin from the

@@ -102,7 +102,8 @@ const StagingPrefix = "vod-staging/"
 
 // BlobsPrefix is where finalized, content-addressed blobs land in the
 // Store: `<BlobsPrefix><cid>.mp4` for content + init segments,
-// `<BlobsPrefix><cid>.json` for metafiles. The prefix is intentionally
+// `<BlobsPrefix><cid>.json` for metafiles, `<BlobsPrefix><cid>.jpg` for
+// rendered thumbnails. The prefix is intentionally
 // content-agnostic — the blob doesn't know what kind of video it's for
 // or whether it's a primary fmp4, a per-track init, or a metafile.
 // CDN deployments map `<vod-cdn-url>/blobs/...` straight at this layout.

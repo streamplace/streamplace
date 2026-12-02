@@ -55,8 +55,19 @@ func publishToRepo(ctx context.Context, state *statedb.StatefulDB, store blob.St
 	if upload == nil {
 		return fmt.Errorf("upload %s not found", uploadID)
 	}
-	_, err = tracksForUpload(ctx, state, client, did, upload, &out.Blob)
-	return err
+	src, err := tracksForUpload(ctx, state, client, did, upload, &out.Blob)
+	if err != nil {
+		return err
+	}
+	if src == nil {
+		return fmt.Errorf("upload %s has no tracks", uploadID)
+	}
+	// getJobStatus finds the tracks through the upload row, so recording them is required here.
+	b, err := json.Marshal(trackRefsJSON(src.Tracks))
+	if err != nil {
+		return err
+	}
+	return state.SetUploadTrackURIs(ctx, uploadID, string(b))
 }
 
 // trackRefJSON is the shape stored in Upload.TrackURIs.

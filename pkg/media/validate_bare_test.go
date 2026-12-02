@@ -154,7 +154,9 @@ func TestFeedLiveWindow(t *testing.T) {
 	tids := w.TrackIDs()
 	require.NotEmpty(t, tids, "window has tracks")
 	for _, tid := range tids {
-		require.Len(t, w.Track(tid).Segments, len(preLive.Track(tid).Segments), "track %s: only the published segment, none of the pre-live ones", tid)
+		preview, public := preLive.Track(tid).Segments, w.Track(tid).Segments
+		require.Len(t, public, len(preview), "track %s: only the published segment, none of the pre-live ones", tid)
+		require.Greater(t, public[0].Seq, preview[len(preview)-1].Seq)
 	}
 	// Once public, further segments extend the same window.
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(4*time.Second), true)
@@ -191,12 +193,20 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.False(t, published, "a newer pre-live segment takes the stream back to preview")
 	require.NotSame(t, w, back)
 	require.Len(t, w.Track(tids[0]).Segments, segs, "the held public window gained nothing")
+	for _, tid := range tids {
+		public := w.Track(tid).Segments
+		require.Greater(t, back.Track(tid).Segments[0].Seq, public[len(public)-1].Seq)
+	}
 
 	// …and a published segment older than that preview is just as late.
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(5*time.Second), true)
 	got, published = mm.LiveWindowState("did:test:streamer")
 	require.Same(t, back, got)
 	require.False(t, published, "a late public segment does not turn the preview public")
+	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, time.Time{}, true)
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, back, got)
+	require.False(t, published, "an addendum with no timestamp cannot make a preview public")
 }
 
 // seedBanLabel writes an active ban label for did into the model.

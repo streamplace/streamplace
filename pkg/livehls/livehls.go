@@ -90,15 +90,22 @@ type Track struct {
 // Writer assembles an in-memory live HLS window from the muxl event stream.
 // Safe for concurrent Observe and read/serve.
 type Writer struct {
-	mu        sync.Mutex
-	tracks    map[string]*Track
-	order     []string      // track ids, sorted
+	mu          sync.Mutex
+	tracks      map[string]*Track
+	order       []string // track ids, sorted
+	firstSeq    uint64   // starting sequence for a track first seen in this window
+	lastArrival time.Time
+	finished    bool
+	sealed      bool
+	writerConfig
+}
+
+type writerConfig struct {
 	window    int           // segments advertised per track; 0 = all retained
-	minDur    time.Duration // the advertised window never spans less than this; 0 = count only
-	minFrag   time.Duration // signed segments shorter than this are joined into one fragment; 0 = none
-	retention time.Duration // max segment age before eviction; 0 = keep 2×window instead
-	finished  bool
-	now       func() time.Time // clock, overridable in tests
+	minDur    time.Duration // advertised media duration floor; 0 = count only
+	minFrag   time.Duration // minimum fragment duration; 0 = don't join segments
+	retention time.Duration // max segment age; 0 = keep 2×window instead
+	now       func() time.Time
 }
 
 // Option configures a Writer.
@@ -155,11 +162,30 @@ func WithRetention(d time.Duration) Option {
 
 // NewWriter returns an empty in-memory live HLS window.
 func NewWriter(opts ...Option) *Writer {
-	w := &Writer{tracks: map[string]*Track{}, now: time.Now}
+	w := &Writer{tracks: map[string]*Track{}, writerConfig: writerConfig{now: time.Now}}
 	for _, opt := range opts {
 		opt(w)
 	}
+	w.lastArrival = w.now()
 	return w
+}
+
+// Cutover seals the old window for existing readers. Only its configuration
+// and next media sequence are carried over, never its segments or init data.
+func (w *Writer) Cutover() *Writer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.sealed = true
+	firstSeq := w.firstSeq
+	for _, t := range w.tracks {
+		firstSeq = max(firstSeq, t.nextSeq)
+	}
+	return &Writer{
+		tracks:       map[string]*Track{},
+		firstSeq:     firstSeq,
+		lastArrival:  w.now(),
+		writerConfig: w.writerConfig,
+	}
 }
 
 // Observe folds one muxl event into the window. An "init" event supplies the
@@ -169,6 +195,9 @@ func NewWriter(opts ...Option) *Writer {
 func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.sealed {
+		return nil
+	}
 
 	switch ev.Type {
 	case "init":
@@ -181,6 +210,7 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 
 	case "segment", "signed-segment":
 		now := w.now()
+		w.lastArrival = now
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
@@ -243,20 +273,19 @@ func (w *Writer) evictExpired(now time.Time) {
 	}
 }
 
-// Empty reports whether the window holds no segments on any track (after aging
-// out expired ones). The serving layer uses this to drop an ended stream's
-// window — freeing it and returning "no live stream" so players stop replaying
-// the stale tail.
-func (w *Writer) Empty() bool {
+// Status reports whether the window holds segments, and whether an empty
+// window has aged out. A new window is kept while its first feed is in flight.
+func (w *Writer) Status() (hasSegments, expired bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.evictExpired(w.now())
+	now := w.now()
+	w.evictExpired(now)
 	for _, t := range w.tracks {
 		if len(t.Segments) > 0 {
-			return false
+			return true, false
 		}
 	}
-	return true
+	return false, w.retention > 0 && now.Sub(w.lastArrival) >= w.retention
 }
 
 // advertised is the slice of a track's retained segments the media playlist
@@ -455,9 +484,11 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 	if target < 1 {
 		target = 1
 	}
-	mediaSeq := uint64(0)
+	mediaSeq := t.nextSeq
 	if len(segs) > 0 {
 		mediaSeq = segs[0].Seq
+	} else if len(t.Segments) > 0 {
+		mediaSeq = t.Segments[0].Seq // the first fragment is still open
 	}
 
 	var b strings.Builder
@@ -529,7 +560,7 @@ func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
 func (w *Writer) track(tid string) *Track {
 	t := w.tracks[tid]
 	if t == nil {
-		t = &Track{Type: "unknown"}
+		t = &Track{Type: "unknown", nextSeq: w.firstSeq}
 		w.tracks[tid] = t
 		w.order = append(w.order, tid)
 		sort.Strings(w.order)

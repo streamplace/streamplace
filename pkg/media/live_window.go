@@ -67,12 +67,17 @@ func (mm *MediaManager) LiveWindowState(did string) (*livehls.Writer, bool) {
 	mm.liveWindowsMut.Lock()
 	defer mm.liveWindowsMut.Unlock()
 	w := mm.liveWindows[did]
-	if w != nil && w.Empty() {
-		delete(mm.liveWindows, did)
-		delete(mm.liveWindowPublished, did)
-		delete(mm.liveWindowLatest, did)
-		delete(mm.prelivePlayback, did)
-		return nil, false
+	if w != nil {
+		hasSegments, expired := w.Status()
+		if expired {
+			delete(mm.liveWindows, did)
+			delete(mm.liveWindowPublished, did)
+			delete(mm.liveWindowLatest, did)
+			delete(mm.prelivePlayback, did)
+		}
+		if !hasSegments {
+			return nil, false
+		}
 	}
 	return w, mm.liveWindowPublished[did]
 }
@@ -135,11 +140,8 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
 	// Segments are fed from concurrent goroutines, so the window's state
 	// change and the choice of writer happen under one lock. Nor is arrival
-	// order segment order: a segment of the other visibility that is older
-	// than everything in the window finished validating late and is dropped
-	// rather than flipping the window under its viewers (a public segment of
-	// unknown start, a rendition addendum, is not judged by time). One
-	// newer than the window is the stream changing visibility, and does flip.
+	// order segment order: ignore older segments of the other visibility.
+	// An addendum without a timestamp cannot switch an existing window.
 	mm.liveWindowsMut.Lock()
 	if mm.liveWindowPublished == nil {
 		mm.liveWindowPublished = map[string]bool{}
@@ -147,21 +149,19 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 	if mm.liveWindowLatest == nil {
 		mm.liveWindowLatest = map[string]time.Time{}
 	}
+	w := mm.liveWindows[did]
 	flips := published != mm.liveWindowPublished[did]
-	if flips && (!published || !start.IsZero()) && start.Before(mm.liveWindowLatest[did]) {
+	if flips && w != nil && (start.IsZero() || start.Before(mm.liveWindowLatest[did])) {
 		mm.liveWindowsMut.Unlock()
 		log.Debug(ctx, "dropping segment that arrived after the stream changed visibility", "did", did, "start", start, "published", published)
 		return
 	}
-	w := mm.liveWindows[did]
-	if flips {
-		// The window's flag is per stream, not per segment, so everything in
-		// it is served at its visibility: the segments of the other one still
-		// sitting in it must not be, and the writer must not be reused.
-		w = nil
-	}
-	if w == nil {
-		w = newLiveWindow()
+	if w == nil || flips {
+		if w == nil {
+			w = newLiveWindow()
+		} else {
+			w = w.Cutover()
+		}
 		mm.liveWindows[did] = w
 	}
 	mm.liveWindowPublished[did] = published

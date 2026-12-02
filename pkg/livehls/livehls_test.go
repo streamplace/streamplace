@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -83,6 +84,37 @@ func TestWriterStoresSegmentsInMemory(t *testing.T) {
 	}
 	if !bytes.Equal(w.SegmentData("2", 0), a1) || !bytes.Equal(w.SegmentData("2", 1), a2) {
 		t.Errorf("track2 SegmentData did not return the verbatim segment bytes")
+	}
+}
+
+func TestCutoverKeepsMediaSequence(t *testing.T) {
+	old := NewWriter(WithRetention(time.Minute), WithMinFragment(time.Second))
+	require.NoError(t, old.Observe(initEvent()))
+	require.NoError(t, old.Observe(segEvent([]byte("public"), []byte("public"))))
+
+	next := old.Cutover()
+	if hasSegments, expired := next.Status(); hasSegments || expired {
+		t.Fatal("a fresh window is empty but must not be discarded")
+	}
+	require.NoError(t, old.Observe(segEvent([]byte("late public"), []byte("late public"))))
+	if got := old.SegmentData("1", 1); got != nil {
+		t.Fatalf("an in-flight feed added to the sealed window: %q", got)
+	}
+	require.NoError(t, next.Observe(initEvent()))
+	part := segEvent([]byte("pre"), []byte("pre"))
+	part.Durations["1"] /= 2
+	part.Durations["2"] /= 2
+	require.NoError(t, next.Observe(part))
+	pending := next.MediaPlaylist("1", "init.mp4", segURI)
+	require.Contains(t, pending, "#EXT-X-MEDIA-SEQUENCE:1\n")
+	require.NotContains(t, pending, "seg1.m4s", "the first fragment is not yet complete")
+	require.NoError(t, next.Observe(segEvent([]byte("view"), []byte("view"))))
+	pl := next.MediaPlaylist("1", "init.mp4", segURI)
+	if !strings.Contains(pl, "#EXT-X-MEDIA-SEQUENCE:1\n") || !strings.Contains(pl, "\nseg1.m4s\n") {
+		t.Fatalf("preview reuses the public playlist's sequence or URL:\n%s", pl)
+	}
+	if got := next.SegmentData("1", 1); string(got) != "preview" || next.SegmentData("1", 0) != nil {
+		t.Fatalf("preview must serve only the new sequence, got %q", got)
 	}
 }
 
@@ -213,8 +245,8 @@ func TestRetentionEvictsStaleSegments(t *testing.T) {
 
 	// t=1035, cutoff t=1005: seg0 (t=1000) ages out, seg1 (t=1020) survives.
 	clk = time.Unix(1035, 0)
-	if w.Empty() {
-		t.Fatal("window with a fresh segment must not be empty")
+	if hasSegments, expired := w.Status(); !hasSegments || expired {
+		t.Fatal("window with a fresh segment must not be expired")
 	}
 	tr := w.Track("1")
 	if len(tr.Segments) != 1 || tr.Segments[0].Seq != 1 {
@@ -227,8 +259,8 @@ func TestRetentionEvictsStaleSegments(t *testing.T) {
 	// t=1060: both past retention (a stalled/ended stream) → window empties, so
 	// a retrying player stops replaying the stale tail.
 	clk = time.Unix(1060, 0)
-	if !w.Empty() {
-		t.Error("all segments past retention → window must be empty")
+	if hasSegments, expired := w.Status(); hasSegments || !expired {
+		t.Error("all segments past retention → window must be empty and expired")
 	}
 	if pl := w.MediaPlaylist("1", "i", segURI); strings.Contains(pl, "seg1.m4s") {
 		t.Errorf("aged-out segment must not appear in the playlist:\n%s", pl)

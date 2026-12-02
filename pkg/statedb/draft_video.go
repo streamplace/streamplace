@@ -262,7 +262,7 @@ func (state *StatefulDB) markDraftReadyFromUpload(ctx context.Context, uploadID 
 
 // draftSourceFromTrackURIs builds the draft's source union (sourceTracks) from
 // the {uri,cid} JSON array the Upload row stores — the same conversion
-// vod.sourceTracksFromUpload performs for the publishVideo path, replicated
+// vod.SourceTracksFromUpload performs for the publishVideo path, replicated
 // here because pkg/statedb can't import pkg/vod (cycle).
 func draftSourceFromTrackURIs(trackURIsJSON string) (*placestream.VodDraftVideo_Source, error) {
 	if trackURIsJSON == "" {

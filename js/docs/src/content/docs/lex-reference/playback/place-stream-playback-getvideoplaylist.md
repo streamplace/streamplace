@@ -13,13 +13,13 @@ description: Reference for the place.stream.playback.getVideoPlaylist lexicon
 
 **Type:** `query`
 
-Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record — today only place.stream.video records are supported, but the surface is collection-agnostic so other record types can join later.
+Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record: a place.stream.video, or a place.stream.media.track (which plays every track of its MUXL container).
 
 **Parameters:**
 
 | Name    | Type      | Req'd | Description                                                                                                                                                                                                                                                                                                                                                                                                               | Constraints      |
 | ------- | --------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
-| `uri`   | `string`  | ✅    | AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>).                                                                                                                                                                                                                                                                                                                                      | Format: `at-uri` |
+| `uri`   | `string`  | ✅    | AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey> or at://did:plc:.../place.stream.media.track/<rkey>).                                                                                                                                                                                                                                                                                  | Format: `at-uri` |
 | `track` | `string`  | ❌    | Track ID (stringified u32 matching the MUXL container) for a single-track media playlist. Omit for the master playlist.                                                                                                                                                                                                                                                                                                   |                  |
 | `start` | `integer` | ❌    | Start time in milliseconds from the beginning of the video. Defaults to 0. For a place.stream.video record whose source is a place.stream.media.defs#sourceClip, this is in the clip's local timeline (0 == the clip's start).                                                                                                                                                                                            |                  |
 | `end`   | `integer` | ❌    | End time in milliseconds. Omit to include all remaining content. Local to the clip's timeline when playing back a sourceClip record.                                                                                                                                                                                                                                                                                      |                  |
@@ -49,7 +49,7 @@ _Schema not defined._
   "defs": {
     "main": {
       "type": "query",
-      "description": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record — today only place.stream.video records are supported, but the surface is collection-agnostic so other record types can join later.",
+      "description": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record: a place.stream.video, or a place.stream.media.track (which plays every track of its MUXL container).",
       "parameters": {
         "type": "params",
         "required": ["uri"],
@@ -57,7 +57,7 @@ _Schema not defined._
           "uri": {
             "type": "string",
             "format": "at-uri",
-            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>)."
+            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey> or at://did:plc:.../place.stream.media.track/<rkey>)."
           },
           "track": {
             "type": "string",

@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -162,16 +163,59 @@ type CreateResult struct {
 // reached (e.g. "https://example.com") so the returned UploadURL is
 // reachable for the client.
 func (m *Manager) Create(ctx context.Context, did string, mimeType string, filename string, size int64, baseURL string) (*CreateResult, error) {
+	_, row, err := m.newUpload(ctx, did, mimeType, filename, size, false)
+	if err != nil {
+		return nil, err
+	}
+
+	expiresAt := time.Now().Add(TokenLifetime)
+	tok, err := m.mintToken(did, row.ID, expiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("upload: mint token: %w", err)
+	}
+
+	url := strings.TrimRight(baseURL, "/") + BasePath + row.ID
+	return &CreateResult{
+		UploadID:    row.ID,
+		UploadURL:   url,
+		UploadToken: tok,
+		ExpiresAt:   expiresAt,
+	}, nil
+}
+
+// CreateBskyVideo stores a whole app.bsky.video upload of exactly size bytes
+// from body and queues it for processing, returning the upload ID.
+func (m *Manager) CreateBskyVideo(ctx context.Context, did, mimeType, filename string, size int64, body io.Reader) (string, error) {
+	upload, row, err := m.newUpload(ctx, did, mimeType, filename, size, true)
+	if err != nil {
+		return "", err
+	}
+	n, err := upload.WriteChunk(ctx, 0, io.LimitReader(body, size))
+	if err != nil {
+		return "", fmt.Errorf("upload: write body: %w", err)
+	}
+	if n != size {
+		return "", fmt.Errorf("upload: got %d of %d bytes", n, size)
+	}
+	if err := upload.FinishUpload(ctx); err != nil {
+		return "", fmt.Errorf("upload: finish: %w", err)
+	}
+	m.complete(ctx, row.ID, row.Location)
+	return row.ID, nil
+}
+
+// newUpload pre-creates a TUS upload and its row.
+func (m *Manager) newUpload(ctx context.Context, did, mimeType, filename string, size int64, bskyVideo bool) (tushandler.Upload, *statedb.Upload, error) {
 	if size <= 0 {
-		return nil, errors.New("upload: size must be positive")
+		return nil, nil, errors.New("upload: size must be positive")
 	}
 	if MaxUploadSize > 0 && size > MaxUploadSize {
-		return nil, fmt.Errorf("upload: size %d exceeds max %d", size, MaxUploadSize)
+		return nil, nil, fmt.Errorf("upload: size %d exceeds max %d", size, MaxUploadSize)
 	}
 
 	id, err := uuid.NewV7()
 	if err != nil {
-		return nil, fmt.Errorf("upload: generate id: %w", err)
+		return nil, nil, fmt.Errorf("upload: generate id: %w", err)
 	}
 
 	meta := tushandler.MetaData{
@@ -189,46 +233,39 @@ func (m *Manager) Create(ctx context.Context, did string, mimeType string, filen
 
 	upload, err := m.composer.Core.NewUpload(ctx, info)
 	if err != nil {
-		return nil, fmt.Errorf("upload: create tusd upload: %w", err)
+		return nil, nil, fmt.Errorf("upload: create tusd upload: %w", err)
 	}
 	final, err := upload.GetInfo(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("upload: read back upload info: %w", err)
+		return nil, nil, fmt.Errorf("upload: read back upload info: %w", err)
 	}
 
 	row := &statedb.Upload{
-		ID:       final.ID,
-		RepoDID:  did,
-		MimeType: mimeType,
-		Filename: filename,
-		Size:     size,
-		Backend:  string(m.backend),
-	}
-	if final.Storage != nil {
-		// Filestore stores "Path"; s3store stores "Bucket"+"Key".
-		if p, ok := final.Storage["Path"]; ok {
-			row.Location = p
-		} else if k, ok := final.Storage["Key"]; ok {
-			row.Location = "s3://" + final.Storage["Bucket"] + "/" + k
-		}
+		ID:        final.ID,
+		RepoDID:   did,
+		MimeType:  mimeType,
+		Filename:  filename,
+		Size:      size,
+		Backend:   string(m.backend),
+		Location:  storageLocation(final.Storage),
+		BskyVideo: bskyVideo,
 	}
 	if err := m.state.CreateUpload(ctx, row); err != nil {
-		return nil, fmt.Errorf("upload: persist upload row: %w", err)
+		return nil, nil, fmt.Errorf("upload: persist upload row: %w", err)
 	}
+	return upload, row, nil
+}
 
-	expiresAt := time.Now().Add(TokenLifetime)
-	tok, err := m.mintToken(did, final.ID, expiresAt)
-	if err != nil {
-		return nil, fmt.Errorf("upload: mint token: %w", err)
+// storageLocation is where tusd stored an upload: filestore records "Path",
+// s3store "Bucket"+"Key".
+func storageLocation(storage map[string]string) string {
+	if p, ok := storage["Path"]; ok {
+		return p
 	}
-
-	url := strings.TrimRight(baseURL, "/") + BasePath + final.ID
-	return &CreateResult{
-		UploadID:    final.ID,
-		UploadURL:   url,
-		UploadToken: tok,
-		ExpiresAt:   expiresAt,
-	}, nil
+	if k, ok := storage["Key"]; ok {
+		return "s3://" + storage["Bucket"] + "/" + k
+	}
+	return ""
 }
 
 // ServeHTTP implements http.Handler for TUS requests. The caller is
@@ -293,45 +330,38 @@ func (m *Manager) notifyLoop(ctx context.Context) {
 }
 
 func (m *Manager) onComplete(ctx context.Context, ev tushandler.HookEvent) {
-	id := ev.Upload.ID
-	// The createUpload XRPC stashed the owner's DID in the TUS metadata;
-	// thread it into the log context so every downstream log line (complete,
-	// enqueue, draft creation) carries the user this upload belongs to.
-	did := ""
-	if ev.Upload.MetaData != nil {
-		did = ev.Upload.MetaData["did"]
-	}
-	ctx = log.WithLogValues(ctx, "uploadId", id, "did", did)
-	log.Log(ctx, "upload complete", "size", ev.Upload.Size)
+	m.complete(ctx, ev.Upload.ID, storageLocation(ev.Upload.Storage))
+}
 
-	location := ""
-	if ev.Upload.Storage != nil {
-		if p, ok := ev.Upload.Storage["Path"]; ok {
-			location = p
-		} else if k, ok := ev.Upload.Storage["Key"]; ok {
-			location = "s3://" + ev.Upload.Storage["Bucket"] + "/" + k
-		}
-	}
+func (m *Manager) complete(ctx context.Context, id, location string) {
 	if err := m.state.CompleteUpload(ctx, id, location); err != nil {
-		log.Error(ctx, "failed to mark upload complete", "error", err)
+		log.Error(ctx, "failed to mark upload complete", "uploadId", id, "error", err)
 	}
 
 	row, err := m.state.GetUpload(ctx, id)
 	if err != nil || row == nil {
-		log.Error(ctx, "failed to look up completed upload", "error", err)
+		log.Error(ctx, "failed to look up completed upload", "uploadId", id, "error", err)
 		return
 	}
+	// Thread the owner into the log context so every downstream log line
+	// (enqueue, draft creation) carries the user this upload belongs to.
+	ctx = log.WithLogValues(ctx, "uploadId", id, "did", row.RepoDID)
+	log.Log(ctx, "upload complete", "size", row.Size)
 	payload := statedb.VODProcessTask{
-		UploadID: row.ID,
-		RepoDID:  row.RepoDID,
-		MimeType: row.MimeType,
-		Filename: row.Filename,
-		Size:     row.Size,
-		Backend:  row.Backend,
-		Location: row.Location,
+		UploadID:  row.ID,
+		RepoDID:   row.RepoDID,
+		MimeType:  row.MimeType,
+		Filename:  row.Filename,
+		Size:      row.Size,
+		Backend:   row.Backend,
+		Location:  row.Location,
+		BskyVideo: row.BskyVideo,
 	}
 	if _, err := m.state.EnqueueTask(ctx, statedb.TaskVODProcess, payload, statedb.WithTaskKey("vod-process:"+row.ID)); err != nil {
 		log.Error(ctx, "failed to enqueue vod-process task", "error", err)
+	}
+	if row.BskyVideo {
+		return
 	}
 
 	// Create a draft VOD in the 'processing' state, but only if the upload

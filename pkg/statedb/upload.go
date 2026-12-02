@@ -26,6 +26,9 @@ type Upload struct {
 	CompletedAt *time.Time `gorm:"column:completed_at"`
 	CreatedAt   time.Time  `gorm:"column:created_at"`
 	UpdatedAt   time.Time  `gorm:"column:updated_at"`
+	// BskyVideo marks an app.bsky.video.uploadVideo upload: processing
+	// publishes it to the user's repo instead of creating a draft.
+	BskyVideo bool `gorm:"column:bsky_video;not null;default:false"`
 
 	// Processing fields — set by the VOD pipeline after the TUS upload finishes.
 	// ProcessingStatus is "", "processing", "done", or "error".

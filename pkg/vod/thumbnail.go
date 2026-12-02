@@ -113,6 +113,15 @@ func generateThumbnail(ctx context.Context, store blob.Store, cid string, meta *
 	return thumb.Bytes(), nil
 }
 
+// Thumbnail renders a JPEG from the middle of the processed VOD blob cid.
+func Thumbnail(ctx context.Context, store blob.Store, cid string) ([]byte, error) {
+	metafile, err := readMetafile(ctx, store, cid)
+	if err != nil {
+		return nil, fmt.Errorf("read metafile: %w", err)
+	}
+	return generateThumbnail(ctx, store, cid, metafile)
+}
+
 // readWholeBlob reads an entire blob.Store object into memory. Used for
 // the small per-track init segment, not for the (potentially large)
 // content blob.

@@ -1,0 +1,7 @@
+[wrap-git]
+directory = x265
+url = https://bitbucket.org/multicoreware/x265_git.git
+revision = 1d117bed4747758b51bd2c124d738527e30392cb
+depth = 1
+patch_directory = x265
+method = cmake

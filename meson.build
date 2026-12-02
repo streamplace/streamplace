@@ -6,7 +6,7 @@ project(
     'cpp_std': 'c++11',
     'default_library': 'static',
     'auto_features': 'disabled',
-    'force_fallback_for': 'gio-2.0,gstreamer-controller-1.0,gstreamer-app-1.0,gstreamer-pbutils-1.0,glib-2.0,gobject-2.0,gio-2.0,gio-unix-2.0,fdk-aac,zlib,libffi,pcre2,libpcre2-8,intl,proxy-libintl,x264,freetype2,libpng,libjpeg,fontconfig,pango,opus,fribidi,harfbuzz,nettle,cairo,pixman,expat,openssl,dav1d,json-glib-1.0',
+    'force_fallback_for': 'gio-2.0,gstreamer-controller-1.0,gstreamer-app-1.0,gstreamer-pbutils-1.0,glib-2.0,gobject-2.0,gio-2.0,gio-unix-2.0,fdk-aac,zlib,libffi,pcre2,libpcre2-8,intl,proxy-libintl,x264,x265,vpx,SvtAv1Enc,freetype2,libpng,libjpeg,fontconfig,pango,opus,fribidi,harfbuzz,nettle,cairo,pixman,expat,openssl,dav1d,json-glib-1.0',
     'buildtype': 'debugoptimized',
     'prefix': meson.current_build_dir(), # otherwise mac meson will try and do /opt/homebrew sometimes
     'libdir': 'lib'
@@ -68,6 +68,64 @@ dav1d_proj = subproject(
   default_options: {'enable_tools': false, 'enable_tests': false},
 )
 
+vpx_proj = subproject(
+  'vpx',
+  default_options: {
+    'examples': 'disabled',
+    'tools': 'disabled',
+    'docs': 'disabled',
+    'unit_tests': 'disabled',
+    'vp8_encoder': 'enabled',
+    'vp8_decoder': 'enabled',
+    'vp9_encoder': 'enabled',
+    'vp9_decoder': 'enabled',
+  },
+)
+
+cmake = import('cmake')
+
+use_shared_libs = get_option('default_library') == 'shared'
+
+x265_cmake_opts = cmake.subproject_options()
+x265_defs = {
+  'ENABLE_SHARED': use_shared_libs,
+  'ENABLE_CLI': false,
+  'ENABLE_LIBNUMA': false,
+  'ENABLE_TESTS': false,
+  'CMAKE_DISABLE_FIND_PACKAGE_Git': true,
+  'GIT_ARCHETYPE': '1',
+}
+if host_machine.cpu_family() == 'aarch64'
+  if meson.is_cross_build()
+    x265_defs += {'CROSS_COMPILE_ARM64': true}
+  endif
+  if not meson.get_compiler('cpp').has_argument('-march=armv9-a+i8mm+sve2')
+    x265_defs += {'ENABLE_SVE2': false}
+  endif
+  if host_machine.system() == 'darwin'
+    x265_defs += {'ENABLE_SVE': false, 'ENABLE_SVE2': false}
+  endif
+endif
+x265_cmake_opts.add_cmake_defines(x265_defs)
+x265_proj = cmake.subproject('x265', options: x265_cmake_opts)
+x265_dep = x265_proj.dependency(use_shared_libs ? 'x265-shared' : 'x265-static')
+meson.override_dependency('x265', x265_dep)
+
+svtav1_cmake_opts = cmake.subproject_options()
+svtav1_cmake_opts.add_cmake_defines({
+  'BUILD_SHARED_LIBS': use_shared_libs,
+  'BUILD_APPS': false,
+  'BUILD_TESTING': false,
+  'SVT_AV1_LTO': false,
+  'EXCLUDE_HASH': true,
+})
+svtav1_proj = cmake.subproject('svt-av1', options: svtav1_cmake_opts)
+svtav1_dep = declare_dependency(
+  dependencies: [svtav1_proj.dependency('SvtAv1Enc')],
+  version: '4.0.1',
+)
+meson.override_dependency('SvtAv1Enc', svtav1_dep)
+
 ffmpeg_opts = {
   'aac_adtstoasc_bsf': 'enabled',
   'aac_decoder': 'enabled',
@@ -100,6 +158,7 @@ ffmpeg_opts = {
   'h264_parser': 'enabled',
   'h264_redundant_pps_bsf': 'enabled',
   'hevc_cuvid_decoder': 'enabled',
+  'hevc_decoder': 'enabled',
   'hevc_mp4toannexb_bsf': 'enabled',
   'hevc_muxer': 'enabled',
   'hevc_parser': 'enabled',
@@ -136,8 +195,10 @@ ffmpeg_opts = {
   'vorbis_decoder': 'enabled',
   'vorbis_parser': 'enabled',
   'vp8_cuvid_decoder': 'enabled',
+  'vp8_decoder': 'enabled',
   'vp8_parser': 'enabled',
   'vp9_cuvid_decoder': 'enabled',
+  'vp9_decoder': 'enabled',
   'vp9_parser': 'enabled',
   'wav_demuxer': 'enabled',
   'wav_muxer': 'enabled',
@@ -145,6 +206,7 @@ ffmpeg_opts = {
   'x86asm': 'enabled',
   'mov_muxer': 'enabled',
   'vp9_superframe_bsf': 'enabled',
+  'vp9_superframe_split_bsf': 'enabled',
   'ac3_parser': 'enabled',
   'pgs_frame_merge_bsf': 'enabled',
   'libx264': 'enabled',

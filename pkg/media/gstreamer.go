@@ -69,6 +69,17 @@ func clockTimeDuration(t gst.ClockTime) (d time.Duration, ok bool) {
 
 // basic test to make sure gstreamer functionality is working
 func SelfTest(ctx context.Context) error {
+	for _, factory := range []string{
+		"x264enc", "avdec_h264",
+		"x265enc", "avdec_h265",
+		"vp8enc", "vp8dec", "avdec_vp8",
+		"vp9enc", "vp9dec", "avdec_vp9",
+		"svtav1enc", "avdec_libdav1d",
+	} {
+		if gst.ElementFactoryFind(factory) == nil {
+			return fmt.Errorf("missing required gstreamer codec element %q", factory)
+		}
+	}
 	ctx = log.WithLogValues(ctx, "mediafunc", "SelfTest")
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

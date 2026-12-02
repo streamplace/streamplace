@@ -6,6 +6,9 @@ set -euo pipefail
 # without rebuilding unrelated pure-Go packages with a global -a. A shared
 # library (development builds) is loaded at run time, so it needs nothing.
 archive="$1/libstreamplace_native.a"
+if [[ -z "${PKG_CONFIG:-}" ]]; then
+  export PKG_CONFIG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pkg-config.sh"
+fi
 shift
 if [[ ! -f "$archive" ]]; then
   exec "$@"

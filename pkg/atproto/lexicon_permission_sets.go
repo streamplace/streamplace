@@ -6,6 +6,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/lexicon"
 	"stream.place/streamplace/lexicons"
+	"stream.place/streamplace/pkg/spaces"
 )
 
 // Scope values for acting on the user's Bluesky account. Users may decline
@@ -18,8 +19,8 @@ const (
 
 // oauthScope is the OAuth scope Streamplace requests: the fixed atproto and
 // Bluesky grants, plus place.stream.authFull both as an include and spelled
-// out collection by collection, read from the generated permission set in
-// lexs so the scope and the published lexicon cannot drift apart.
+// out permission by permission, read from the generated permission set so
+// the scope and the published lexicon cannot drift apart.
 func oauthScope(lexs []*lexicon.SchemaFile) (string, error) {
 	var authFull *lexicon.SchemaPermissionSet
 	for _, lex := range lexs {
@@ -60,5 +61,9 @@ func oauthScope(lexs []*lexicon.SchemaFile) (string, error) {
 			scopes = append(scopes, "repo?collection="+collection)
 		}
 	}
-	return strings.Join(scopes, " "), nil
+	space, err := spaces.OAuthScope()
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(append(scopes, space), " "), nil
 }

@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import "source-map-support/register";
 import { generatePrivateKey } from "viem/accounts";
 import getEnv from "./env";
-import makeNode, { getLogDir } from "./node";
+import makeNode, { getHTTPAddr, getInternalAddr, getLogDir } from "./node";
 import { configureStream, installPlugin, status as obsStatus } from "./obs";
 import runTests, { allTestNames } from "./tests/test-runner";
 import initUpdater from "./updater";
@@ -111,12 +111,12 @@ if (require("electron-squirrel-startup")) {
         app.quit();
       }
     });
-    const { skipNode, nodeFrontend, noUpdate } = getEnv();
+    const { skipNode, noUpdate } = getEnv();
     if (!noUpdate) {
       initUpdater();
     }
-    let loadAddr;
-    let obsServer = `http://${process.env.SP_HTTP_INTERNAL_ADDR ?? "127.0.0.1:39090"}`;
+    let loadAddr: string;
+    let obsServer = `http://${getInternalAddr(env)}`;
     // An external dev node (AQD_SKIP_NODE) is single-user only if told so.
     let singleUser = !!process.env.SP_UPSTREAM_STATION;
     if (!skipNode) {
@@ -124,15 +124,14 @@ if (require("electron-squirrel-startup")) {
       loadAddr = node.addr;
       obsServer = node.internalAddr;
       singleUser = node.singleUser;
+    } else {
+      loadAddr = `http://${getHTTPAddr(env)}`;
     }
     const window = await makeWindow();
 
-    let startPath;
-    if (nodeFrontend) {
-      startPath = `${loadAddr}${path}`;
-    } else {
-      startPath = `http://127.0.0.1:38081${path}`;
-    }
+    // The node serves the bundled frontend in production and proxies the dev
+    // server in development; either way its own origin has the APIs.
+    const startPath = `${loadAddr}${path}`;
 
     // For the OBS setup screen and system-browser logins, through
     // SP_ELECTRON in preload.ts. Only the app's own pages may call them.

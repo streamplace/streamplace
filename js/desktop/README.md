@@ -24,23 +24,23 @@ login. Ingest goes to `http://127.0.0.1:39090`, never the public listener.
 
 ## `pnpm run start`
 
-Boot up Streamplace Desktop for development. Two environment variable options:
+Boot up Streamplace Desktop for development. It loads the node at
+`http://127.0.0.1:38080` (`SP_HTTP_ADDR` overrides that), which serves the
+frontend and the APIs. With a node started by `make dev`, its launcher sets
+`SP_DEV_FRONTEND_PROXY=http://127.0.0.1:38081` and the node proxies Metro.
 
-- `AQD_SKIP_NODE`: (default `false`): Skip booting up an Streamplace node from
-  within the app so you can just test the app against the node you're already
-  running locally.
-
-- `AQD_NODE_FRONTEND`: (default `false`): Use frontend bundled with the
-  Streamplace node instead of the dev server on `http://127.0.0.1:38081`.
-  The bundle is embedded at build time: after frontend changes run `make app`
-  and then `make dev` (`make dev` alone skips an existing `js/app/dist`), and
-  restart the node that serves it.
+- `AQD_SKIP_NODE`: (default `true`): Skip booting a Streamplace node from within
+  the app so you can test against the node you're already running locally. Set
+  it to `false` to let Desktop start its own node, which serves the frontend
+  embedded at build time: after frontend changes run `make app` and then
+  `make dev` (`make dev` alone skips an existing `js/app/dist`), and restart the
+  node that serves it.
 
 Sign-in opens in the system browser. The local node receives the return at
 `/app-return/desktop/<token>` and holds it for the app, which polls the node
 and completes the login; the browser shows "You're logged in" and may be
 closed. If a dev login stays inside the window, the renderer is running an old
-bundle: restart `pnpm run start`, and restart Expo for the dev-server frontend.
+bundle: restart `pnpm run start`.
 
 ## `pnpm run package` / `pnpm run make`
 
@@ -126,6 +126,6 @@ With a station:
   ingests to the station over MoQ (see `docs/moq.md`).
 - **Labelers** are not followed: their firehoses carry other accounts.
 
-For development with the embedded frontend, set `AQD_NODE_FRONTEND=true` and
-`SP_DEV_FRONTEND_PROXY=` after `make app && make dev`.
-Auto-update behavior is unchanged.
+For development with the embedded frontend, run `make app && make dev`; a node
+started through `make dev` proxies the dev server unless
+`SP_DEV_FRONTEND_PROXY=` is set. Auto-update behavior is unchanged.

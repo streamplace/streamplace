@@ -139,12 +139,18 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.False(t, mm.LiveWindowPublished("did:test:streamer"), "…but it is not public")
 
 	preLive := mm.GetLiveWindow("did:test:streamer")
+	got, published := mm.LiveWindowState("did:test:streamer")
+	require.Same(t, preLive, got)
+	require.False(t, published, "the preview window pairs with the preview flag")
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(2*time.Second), true)
 	require.True(t, mm.LiveWindowPublished("did:test:streamer"))
 
 	w := mm.GetLiveWindow("did:test:streamer")
 	require.NotNil(t, w, "window created on feed")
 	require.NotSame(t, preLive, w, "going public starts the window over: the preview segments are not served to the public")
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, w, got)
+	require.True(t, published, "the public window pairs with the public flag, never the preview")
 	tids := w.TrackIDs()
 	require.NotEmpty(t, tids, "window has tracks")
 	for _, tid := range tids {
@@ -177,9 +183,20 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.Len(t, w.Track(tids[0]).Segments, segs, "…nor does it add to it")
 
 	// A pre-live segment newer than the window is the stream going back to
-	// preview (the streamer ended it but is still sending), and does flip it.
+	// preview (the streamer ended it but is still sending), and does flip it
+	// — into a new window: a request still holding the public one never
+	// reads preview bytes appended after it was authorized.
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(6*time.Second), false)
-	require.False(t, mm.LiveWindowPublished("did:test:streamer"), "a newer pre-live segment takes the stream back to preview")
+	back, published := mm.LiveWindowState("did:test:streamer")
+	require.False(t, published, "a newer pre-live segment takes the stream back to preview")
+	require.NotSame(t, w, back)
+	require.Len(t, w.Track(tids[0]).Segments, segs, "the held public window gained nothing")
+
+	// …and a published segment older than that preview is just as late.
+	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(5*time.Second), true)
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, back, got)
+	require.False(t, published, "a late public segment does not turn the preview public")
 }
 
 // seedBanLabel writes an active ban label for did into the model.

@@ -3,6 +3,7 @@ import { setTimeout } from "node:timers/promises";
 import { loginThroughPds } from "./flows/login";
 import { pointAppAtNode } from "./server-setup";
 import { STORAGE_STATE } from "./storage";
+import { query } from "./upstream-db";
 
 // Web counterpart to .maestro/setup/server-setup.yaml: point the app at the
 // harness node once, here (see server-setup.ts), and save the resulting
@@ -38,19 +39,37 @@ export default async function globalSetup(_config: FullConfig) {
       await loginThroughPds(page);
     }
 
-    // The harness WHIP stream takes a few seconds after boot to ingest its
-    // first segments and register as live. The home feed fetches getLiveUsers
-    // on mount and doesn't aggressively re-poll, so wait for the stream to be
-    // live *before* loading the feed — otherwise the flows race the stream and
-    // see an empty "no one is streaming" feed.
-    await waitForLiveStream(SERVER_URL);
+    if (process.env.E2E_UPSTREAM_STATION) {
+      // The main account has no livestream record, so nothing is live yet. The
+      // initial sync indexes its stream key, which lets the harness encoder
+      // connect; the scenarios wait for the pre-live stream themselves.
+      await expect
+        .poll(
+          () =>
+            query<{ version: string }>(
+              "local",
+              "index",
+              "SELECT version FROM repos WHERE did = ?",
+              [process.env.ACCOUNT_DID],
+            )[0]?.version,
+          { timeout: 90_000 },
+        )
+        .toBeTruthy();
+    } else {
+      // The harness WHIP stream takes a few seconds after boot to ingest its
+      // first segments and register as live. The home feed fetches getLiveUsers
+      // on mount and doesn't aggressively re-poll, so wait for the stream to be
+      // live *before* loading the feed — otherwise the flows race the stream
+      // and see an empty "no one is streaming" feed.
+      await waitForLiveStream(SERVER_URL);
 
-    // prove the app is now talking to the test node: its isolated firehose only
-    // has our looping test stream, so a card must appear on the home feed
-    await page.goto(`${SERVER_URL}/`);
-    await expect(page.getByTestId("home-stream-card").first()).toBeVisible({
-      timeout: 30_000,
-    });
+      // prove the app is now talking to the test node: its isolated firehose
+      // only has our looping test stream, so a card must appear on the home feed
+      await page.goto(`${SERVER_URL}/`);
+      await expect(page.getByTestId("home-stream-card").first()).toBeVisible({
+        timeout: 30_000,
+      });
+    }
     if (process.env.E2E_UPSTREAM_STATION) {
       // Bootstrap grants are not an invisible second authorized local user.
       // Leave scenarios a configured, logged-out browser and no active local

@@ -20,9 +20,15 @@ import (
 const serviceAuthHeader = "X-Streamplace-Service-Auth"
 const serviceTokenLifetime = 5 * time.Minute
 
+// serviceClientClaim is the private token claim carrying ServiceIdentity.Client.
+const serviceClientClaim = "client"
+
 // ServiceIdentity represents an authenticated peer node in the same station.
 type ServiceIdentity struct {
 	DID string
+	// Client is the original viewer's address a forwarding peer vouches for,
+	// or empty when the request is the peer's own.
+	Client string
 }
 
 type serviceAuthContextKeyType struct{}
@@ -74,7 +80,8 @@ func (s *Server) ServiceAuthMiddleware() echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			identity := &ServiceIdentity{DID: issuer}
+			client, _ := token.PrivateClaims()[serviceClientClaim].(string)
+			identity := &ServiceIdentity{DID: issuer, Client: client}
 			ctx = context.WithValue(ctx, serviceAuthContextKey, identity)
 			c.SetRequest(c.Request().WithContext(ctx))
 			log.Log(ctx, "got authenticated service request", "service_did", issuer)
@@ -84,14 +91,18 @@ func (s *Server) ServiceAuthMiddleware() echo.MiddlewareFunc {
 }
 
 // CreateServiceToken generates a signed JWT for authenticating this node
-// to another node in the same station.
-func CreateServiceToken(key jwk.Key, serverDID string) (string, error) {
+// to another node in the same station. A non-empty client rides in a signed
+// claim: the address of the viewer this node is forwarding for.
+func CreateServiceToken(key jwk.Key, serverDID, client string) (string, error) {
 	now := time.Now()
-	token, err := jwt.NewBuilder().
+	builder := jwt.NewBuilder().
 		Issuer(serverDID).
 		IssuedAt(now).
-		Expiration(now.Add(serviceTokenLifetime)).
-		Build()
+		Expiration(now.Add(serviceTokenLifetime))
+	if client != "" {
+		builder = builder.Claim(serviceClientClaim, client)
+	}
+	token, err := builder.Build()
 	if err != nil {
 		return "", fmt.Errorf("failed to build service token: %w", err)
 	}
@@ -109,10 +120,10 @@ func DIDWebToHost(did string) string {
 	return strings.TrimPrefix(did, "did:web:")
 }
 
-// ProxyServiceRequest proxies an XRPC request to a peer node, authenticating
-// with a service token. Returns the response body bytes or an echo.HTTPError.
-func (s *Server) ProxyServiceRequest(ctx context.Context, targetDID, httpMethod, xrpcMethod string, query url.Values, body io.Reader, contentType string) ([]byte, error) {
-	token, err := CreateServiceToken(s.cli.ServiceAuthKey, s.cli.ServerDID())
+// serviceRequest builds an XRPC request to a peer node bearing a service
+// token, which vouches for client (the original viewer's address) when set.
+func (s *Server) serviceRequest(ctx context.Context, targetDID, httpMethod, xrpcMethod string, query url.Values, body io.Reader, client string) (*http.Request, error) {
+	token, err := CreateServiceToken(s.cli.ServiceAuthKey, s.cli.ServerDID(), client)
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "error creating service token: "+err.Error())
 	}
@@ -130,10 +141,20 @@ func (s *Server) ProxyServiceRequest(ctx context.Context, targetDID, httpMethod,
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "failed to construct proxy request: "+err.Error())
 	}
+	req.Header.Set(serviceAuthHeader, token)
+	return req, nil
+}
+
+// ProxyServiceRequest proxies an XRPC request to a peer node, authenticating
+// with a service token. Returns the response body bytes or an echo.HTTPError.
+func (s *Server) ProxyServiceRequest(ctx context.Context, targetDID, httpMethod, xrpcMethod string, query url.Values, body io.Reader, contentType string) ([]byte, error) {
+	req, err := s.serviceRequest(ctx, targetDID, httpMethod, xrpcMethod, query, body, "")
+	if err != nil {
+		return nil, err
+	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	req.Header.Set(serviceAuthHeader, token)
 
 	resp, err := aqhttp.Client.Do(req)
 	if err != nil {

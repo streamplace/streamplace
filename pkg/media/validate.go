@@ -397,10 +397,15 @@ type ValidationResult struct {
 }
 
 func ValidateMP4Media(ctx context.Context, buf []byte) (*ValidationResult, error) {
-	g, ctx := errgroup.WithContext(ctx)
+	// Verify first: unsigned media must never reach the media parsers.
+	validationResult, err := ValidateMP4MediaC2PA(ctx, buf)
+	if err != nil {
+		return nil, err
+	}
+
+	var g errgroup.Group
 	var mediaData *localdb.SegmentMediaData
 	var catalog *muxl.MuxlCatalog
-	var validationResult *ValidationResult
 	g.Go(func() error {
 		// gstreamer needs a parseable MP4, but the bytes on the wire/disk are
 		// bare canonical .m4s. Synthesize a flat MP4 header over them — the
@@ -424,13 +429,7 @@ func ValidateMP4Media(ctx context.Context, buf []byte) (*ValidationResult, error
 		catalog, _ = catalogAndTracks(events)
 		return nil
 	})
-	g.Go(func() error {
-		var err error
-		validationResult, err = ValidateMP4MediaC2PA(ctx, buf)
-		return err
-	})
-	err := g.Wait()
-	if err != nil {
+	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	if audio := audioMediaData(catalog); len(audio) > 0 {

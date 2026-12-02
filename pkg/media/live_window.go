@@ -55,6 +55,15 @@ func newLiveWindow() *livehls.Writer {
 // stream). In the latter case the window is dropped from the map so it's freed
 // and the stream reads as offline; it's recreated if the stream resumes.
 func (mm *MediaManager) GetLiveWindow(did string) *livehls.Writer {
+	w, _ := mm.LiveWindowState(did)
+	return w
+}
+
+// LiveWindowState is GetLiveWindow plus whether the window's latest segment
+// was published (the stream is live to the public) rather than pre-live, read
+// under one lock: a window and a flag fetched separately can straddle the
+// stream going public and pair a preview window with the public flag.
+func (mm *MediaManager) LiveWindowState(did string) (*livehls.Writer, bool) {
 	mm.liveWindowsMut.Lock()
 	defer mm.liveWindowsMut.Unlock()
 	w := mm.liveWindows[did]
@@ -63,9 +72,9 @@ func (mm *MediaManager) GetLiveWindow(did string) *livehls.Writer {
 		delete(mm.liveWindowPublished, did)
 		delete(mm.liveWindowLatest, did)
 		delete(mm.prelivePlayback, did)
-		return nil
+		return nil, false
 	}
-	return w
+	return w, mm.liveWindowPublished[did]
 }
 
 // LiveWindowPublished reports whether the streamer's latest windowed segment
@@ -119,18 +128,18 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 // whether its latest segment was published. The getLive* handlers keep an
 // unpublished window to the streamer's own playback session (see spxrpc's
 // getPlaybackSession) — the HLS counterpart of WebRTC's viewer == streamer
-// gate — and answer StreamNotLive to everyone else. When the stream goes
-// public the window is started over, so no preview segment is ever served
-// as part of the public stream.
+// gate — and answer StreamNotLive to everyone else. A window serves one
+// visibility for life: the stream going public, or back to preview, starts
+// a new one, so a request still holding the old writer never reads bytes of
+// the other visibility appended after it was authorized.
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
 	// Segments are fed from concurrent goroutines, so the window's state
-	// change and the choice of writer happen under one lock: a preview
-	// segment that picked its writer after the stream went public would
-	// otherwise land in the public window. Nor is arrival order segment
-	// order: a pre-live segment that finishes validating after the stream
-	// went public is dropped rather than flipping the window back to a
-	// preview under its viewers. A pre-live segment newer than everything
-	// in the window is the stream going back to preview, and does flip it.
+	// change and the choice of writer happen under one lock. Nor is arrival
+	// order segment order: a segment of the other visibility that is older
+	// than everything in the window finished validating late and is dropped
+	// rather than flipping the window under its viewers (a public segment of
+	// unknown start, a rendition addendum, is not judged by time). One
+	// newer than the window is the stream changing visibility, and does flip.
 	mm.liveWindowsMut.Lock()
 	if mm.liveWindowPublished == nil {
 		mm.liveWindowPublished = map[string]bool{}
@@ -138,17 +147,17 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 	if mm.liveWindowLatest == nil {
 		mm.liveWindowLatest = map[string]time.Time{}
 	}
-	if !published && mm.liveWindowPublished[did] && start.Before(mm.liveWindowLatest[did]) {
+	flips := published != mm.liveWindowPublished[did]
+	if flips && (!published || !start.IsZero()) && start.Before(mm.liveWindowLatest[did]) {
 		mm.liveWindowsMut.Unlock()
-		log.Debug(ctx, "dropping pre-live segment that arrived after the stream went public", "did", did, "start", start)
+		log.Debug(ctx, "dropping segment that arrived after the stream changed visibility", "did", did, "start", start, "published", published)
 		return
 	}
 	w := mm.liveWindows[did]
-	if published && !mm.liveWindowPublished[did] && w != nil {
-		// The stream just went public. The window's flag is per stream, not
-		// per segment, so everything in it is about to be served to anyone;
-		// the pre-live preview segments still sitting in it must not be. The
-		// public window starts at this segment.
+	if flips {
+		// The window's flag is per stream, not per segment, so everything in
+		// it is served at its visibility: the segments of the other one still
+		// sitting in it must not be, and the writer must not be reused.
 		w = nil
 	}
 	if w == nil {

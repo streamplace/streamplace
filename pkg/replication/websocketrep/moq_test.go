@@ -106,7 +106,7 @@ func TestMoqServesTheBus(t *testing.T) {
 	// Listening the way --moq-addr defaults, with no host.
 	_, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
-	r := &WebsocketReplicator{bus: b, cli: &config.CLI{MoqAddr: ":" + port}, MoqTLS: tlsFiles}
+	r := &WebsocketReplicator{bus: b, cli: &config.CLI{MoqAddr: ":" + port, UpstreamStation: "did:web:station.test"}, MoqTLS: tlsFiles}
 	served := make(chan error, 1)
 	go func() { served <- r.serveMoQ(ctx) }()
 	defer func() {
@@ -333,10 +333,9 @@ func TestEndedPushIsAnnouncedAgain(t *testing.T) {
 	require.True(t, next(), "announced again")
 }
 
-// A peer this node pushes to gets each live stream announced on the session
-// and its segments served for as long as the stream is live, not just the
-// first one.
-func TestMoqPushesLiveStreams(t *testing.T) {
+// A Desktop push starts with the signed preview and keeps sending on the
+// same broadcast after the streamer goes live.
+func TestMoqPushesDesktopPreview(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -385,10 +384,10 @@ func TestMoqPushesLiveStreams(t *testing.T) {
 	}()
 
 	b := bus.NewBus()
-	r := NewWebsocketReplicator(&config.CLI{StreamSessionTimeout: time.Minute}, b, nil, nil, nil, nil)
+	r := NewWebsocketReplicator(&config.CLI{StreamSessionTimeout: time.Minute, UpstreamStation: "did:web:station.test"}, b, nil, nil, nil, nil)
 	r.group, ctx = errgroup.WithContext(ctx)
 	segments := signedSegments(t, ctx, "h264-opus-frag.mp4")
-	b.PublishSegment(ctx, "did:plc:a", moqSourceChannel, &bus.Seg{Muxl: segments[0], Published: true})
+	b.PublishSegment(ctx, "did:plc:a", moqSourceChannel, &bus.Seg{Muxl: segments[0]})
 	r.touchLive(ctx, "did:plc:a")
 	client, err := r.dialMoq(ctx, fmt.Sprintf("moqt://%s?%s=%s", addr, moq.CertHashParam, cert.Hash()), r.pushOrigin)
 	require.NoError(t, err)
@@ -402,9 +401,24 @@ func TestMoqPushesLiveStreams(t *testing.T) {
 		}
 		return nil
 	}
-	require.Equal(t, segments[0], next())
+	preview := next()
+	require.Equal(t, segments[0], preview)
+	valid, err := media.ValidateMP4MediaC2PA(ctx, preview)
+	require.NoError(t, err)
+	require.False(t, valid.Meta.Published)
 	b.PublishSegment(ctx, "did:plc:a", moqSourceChannel, &bus.Seg{Muxl: segments[1], Published: true})
-	require.Equal(t, segments[1], next(), "segments keep coming after the first")
+	require.Equal(t, segments[1], next(), "published segments continue on the same broadcast")
+}
+
+func TestMoqPushRejectsUnsignedSource(t *testing.T) {
+	ctx := context.Background()
+	signed := signedSegments(t, ctx, "h264-opus-frag.mp4")[0]
+	unsigned := renditionOf(t, ctx, signed)
+	r := &WebsocketReplicator{mm: &media.MediaManager{}}
+	validate := r.validateSource("did:plc:a", func() {
+		t.Fatal("unsigned media must not make the receiver an origin")
+	})
+	require.ErrorContains(t, validate(unsigned), "muxl verify failed")
 }
 
 // A peer that announces a stream and sends nothing does not make this node

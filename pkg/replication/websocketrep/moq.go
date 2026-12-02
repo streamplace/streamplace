@@ -175,7 +175,7 @@ func (r *WebsocketReplicator) serveBroadcast(ctx context.Context, req *official.
 			}
 		}
 	}()
-	r.serveTracks(ctx, streamer, broadcast, func() error { return req.Accept(broadcast) })
+	r.serveTracks(ctx, streamer, broadcast, false, func() error { return req.Accept(broadcast) })
 }
 
 // serveTracks feeds broadcast from the streamer's bus until ctx ends or a
@@ -185,7 +185,7 @@ func (r *WebsocketReplicator) serveBroadcast(ctx context.Context, req *official.
 // broadcast reachable once the first source segment's tracks are all in the
 // catalog: it grows a track at a time, and a subscriber that saw part of
 // the set would reassemble partial segments.
-func (r *WebsocketReplicator) serveTracks(ctx context.Context, streamer string, broadcast *official.BroadcastProducer, publish func() error) {
+func (r *WebsocketReplicator) serveTracks(ctx context.Context, streamer string, broadcast *official.BroadcastProducer, allowUnpublishedSource bool, publish func() error) {
 	source := r.bus.SubscribeSegmentBuf(ctx, streamer, moqSourceChannel, 2)
 	defer r.bus.UnsubscribeSegment(context.Background(), streamer, moqSourceChannel, source)
 	renditions := r.bus.SubscribeSegmentBuf(ctx, streamer, media.RenditionsChannel, 4)
@@ -201,7 +201,7 @@ func (r *WebsocketReplicator) serveTracks(ctx context.Context, streamer string, 
 		case <-ctx.Done():
 			return
 		case seg := <-source.C:
-			if !seg.Published {
+			if !seg.Published && !allowUnpublishedSource {
 				continue
 			}
 			n := sequence
@@ -735,7 +735,9 @@ func (r *WebsocketReplicator) touchLive(ctx context.Context, streamer string) {
 	s := &liveStream{last: time.Now(), stop: stop}
 	r.live[streamer] = s
 	r.group.Go(func() error {
-		r.serveTracks(ctx, streamer, broadcast, func() error { return broadcast.Announce(official.Route{}) })
+		// Desktop's configured peers carry the signed source for owner preview.
+		// The public listener must still wait for a published segment.
+		r.serveTracks(ctx, streamer, broadcast, r.cli.UpstreamStation != "", func() error { return broadcast.Announce(official.Route{}) })
 		_ = broadcast.Close()
 		r.liveMu.Lock()
 		if r.live[streamer] == s {

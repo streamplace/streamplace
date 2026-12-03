@@ -139,3 +139,32 @@ func TestJITIndexingStopsFanOutAtDepth(t *testing.T) {
 	require.NoError(t, err)
 	require.Subset(t, candidates, []string{viewed.DID, ref.DID})
 }
+
+// A walk can find its own repo closer to a root than it was met at: the walk
+// is already running, so the closer depth is recorded and its references are
+// walked again once it finishes.
+func TestJITIndexingRewalksRepoFoundCloserMidWalk(t *testing.T) {
+	dev := devenv.WithDevEnv(t)
+	ctx := t.Context()
+	atsync, mod := backfillTestSynchronizer(t, dev)
+	atsync.CLI.IndexDepth = 2
+	root, streamer, mid, far := dev.CreateAccount(t), dev.CreateAccount(t), dev.CreateAccount(t), dev.CreateAccount(t)
+	createBackfillRecord(t, root, "place.stream.chat.message", "", chatMessageRecord(streamer.DID, "root in streamer's chat"))
+	createBackfillRecord(t, streamer, "place.stream.chat.message", "", chatMessageRecord(mid.DID, "streamer in mid's chat"))
+	// Walked in rkey order: far is met at depth 3 before mid is found at depth 1.
+	createBackfillRecord(t, mid, "place.stream.chat.message", "", chatMessageRecord(far.DID, "mid in far's chat"))
+	createBackfillRecord(t, mid, "place.stream.chat.message", "", chatMessageRecord(root.DID, "mid in root's chat"))
+
+	session := indexingSession(root.DID, root.Handle)
+	require.NoError(t, atsync.StatefulDB.CreateOAuthSession(session.DownstreamDPoPJKT, session))
+	_, err := atsync.SyncBlueskyRepoCached(ctx, root.DID)
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		r, err := mod.GetRepo(far.DID)
+		return err == nil && r != nil && r.Version != ""
+	}, 30*time.Second, 50*time.Millisecond, "far is two hops out once mid is known to be one")
+	row, err := atsync.StatefulDB.GetRepo(mid.DID)
+	require.NoError(t, err)
+	require.Equal(t, 1, *row.Depth)
+}

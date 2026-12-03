@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 
+	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/statedb"
 )
 
@@ -128,31 +129,50 @@ func (atsync *ATProtoSynchronizer) viaNeighbor(ctx context.Context, neighbor str
 	return withIndexDepth(ctx, next), nil
 }
 
-// noteDepth records a closer path to an already synced repo, so a repo first
-// met past the cap (or before JIT mode) joins the sweep once it is in context.
-// It reports whether the repo was marked for a re-walk because its references
-// were met out of range and now are not.
-func (atsync *ATProtoSynchronizer) noteDepth(ctx context.Context, did, version string) (bool, error) {
+// noteDepth records a closer path to a repo that is synced or being synced, so
+// a repo first met past the cap (or before JIT mode) joins the sweep once it
+// is in context. If its references were met out of range and now are not, it
+// is walked again once any walk running on it has finished.
+func (atsync *ATProtoSynchronizer) noteDepth(ctx context.Context, did string) error {
 	if !atsync.jitIndexing() {
-		return false, nil
+		return nil
 	}
 	depth, stored, err := atsync.knownDepth(ctx, did)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if d, ok := depthEvidence(ctx); ok {
 		depth = min(depth, d)
 	}
 	if depth >= stored || !atsync.withinIndexDepth(depth) {
-		return false, nil
+		return nil
 	}
 	if err := atsync.StatefulDB.AddRepo(did, &depth); err != nil {
-		return false, err
+		return err
 	}
 	if atsync.withinIndexDepth(nextDepth(stored)) || !atsync.withinIndexDepth(nextDepth(depth)) {
-		return false, nil
+		return nil
 	}
-	return atsync.Model.MarkRepoForRepair(ctx, did, version)
+	go atsync.rewalk(markWalking(context.WithoutCancel(ctx), ""), did)
+	return nil
+}
+
+// rewalk walks did's recent window again at its recorded depth. The per-DID
+// lock makes it wait out a walk already running on did.
+func (atsync *ATProtoSynchronizer) rewalk(ctx context.Context, did string) {
+	lock := handleLocks.GetLock(did)
+	lock.Lock()
+	repo, err := atsync.Model.GetRepo(did)
+	lock.Unlock()
+	if err == nil && repo != nil {
+		_, err = atsync.Model.MarkRepoForRepair(ctx, did, repo.Version)
+	}
+	if err == nil {
+		_, err = atsync.SyncBlueskyRepoCached(withIndexDepth(ctx, unknownDepth), did)
+	}
+	if err != nil {
+		log.Warn(ctx, "failed to re-walk repo at its new index depth", "did", did, "err", err)
+	}
 }
 
 // SyncState reports whether this node backfills did, and whether an admin has

@@ -162,16 +162,28 @@ func (atsync *ATProtoSynchronizer) noteDepth(ctx context.Context, did string) er
 func (atsync *ATProtoSynchronizer) rewalk(ctx context.Context, did string) {
 	lock := handleLocks.GetLock(did)
 	lock.Lock()
-	repo, err := atsync.Model.GetRepo(did)
+	err := atsync.markForRewalk(ctx, did)
 	lock.Unlock()
-	if err == nil && repo != nil {
-		_, err = atsync.Model.MarkRepoForRepair(ctx, did, repo.Version)
-	}
 	if err == nil {
 		_, err = atsync.SyncBlueskyRepoCached(withIndexDepth(ctx, unknownDepth), did)
 	}
 	if err != nil {
 		log.Warn(ctx, "failed to re-walk repo at its new index depth", "did", did, "err", err)
+	}
+}
+
+// markForRewalk wedges did for repair, retrying while firehose commits move its
+// version, so the next cached sync walks it. A repo already wedged needs nothing.
+func (atsync *ATProtoSynchronizer) markForRewalk(ctx context.Context, did string) error {
+	for {
+		repo, err := atsync.Model.GetRepo(did)
+		if err != nil || repo == nil || repo.Version == "" {
+			return err
+		}
+		marked, err := atsync.Model.MarkRepoForRepair(ctx, did, repo.Version)
+		if err != nil || marked {
+			return err
+		}
 	}
 }
 

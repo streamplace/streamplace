@@ -96,7 +96,7 @@ func TestHeadCheckHealsSilentGap(t *testing.T) {
 	user := dev.CreateAccount(t)
 	createBackfillRecord(t, user, "place.stream.chat.profile", "self", &placestream.ChatProfile{})
 	createBackfillRecord(t, user, "place.stream.chat.message", "", chatMessageRecord(user.DID, "before"))
-	require.NoError(t, atsync.StatefulDB.AddRepo(user.DID))
+	require.NoError(t, atsync.StatefulDB.AddRepo(user.DID, nil))
 	require.NoError(t, untilNoErrors(t, func() error {
 		paths, err := walkAll(ctx, dev, user.DID, backfillRanges(""))
 		if err != nil {
@@ -212,7 +212,7 @@ func TestSweepRefreshesDriftedIdentity(t *testing.T) {
 
 	user := dev.CreateAccount(t)
 	createBackfillRecord(t, user, "place.stream.chat.profile", "self", &placestream.ChatProfile{})
-	require.NoError(t, atsync.StatefulDB.AddRepo(user.DID))
+	require.NoError(t, atsync.StatefulDB.AddRepo(user.DID, nil))
 	require.NoError(t, atsync.Sweep(ctx))
 	indexed, err := mod.GetRepo(user.DID)
 	require.NoError(t, err)
@@ -244,7 +244,7 @@ func TestSweepHealsIdentityBehindCache(t *testing.T) {
 	fixed, renamed, broken, current := dev.CreateAccount(t), dev.CreateAccount(t), dev.CreateAccount(t), dev.CreateAccount(t)
 	users := []*devenv.DevEnvAccount{fixed, renamed, broken, current}
 	for _, user := range users {
-		require.NoError(t, atsync.StatefulDB.AddRepo(user.DID))
+		require.NoError(t, atsync.StatefulDB.AddRepo(user.DID, nil))
 	}
 	require.NoError(t, atsync.Sweep(ctx))
 	indexed := make(map[string]*model.Repo, len(users))
@@ -285,7 +285,7 @@ func TestSweepHealsIdentityBehindCache(t *testing.T) {
 	require.NoError(t, mod.UpdateRepo(&model.Repo{
 		DID: parkedDID, Handle: "current.example.test", Status: model.RepoStatusDeactivated,
 	}))
-	require.NoError(t, atsync.StatefulDB.AddRepo(parkedDID))
+	require.NoError(t, atsync.StatefulDB.AddRepo(parkedDID, nil))
 
 	byHandle, err := mod.GetRepoByHandleOrDID("handle.invalid")
 	require.NoError(t, err)

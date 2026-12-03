@@ -441,6 +441,8 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		fmt.Sprintf("SP_BROADCASTER_HOST=%s", broadcasterHost),
 		fmt.Sprintf("SP_WEBSOCKET_URL=ws://%s", httpAddr),
 		fmt.Sprintf("SP_MOQ_URL=moqt://127.0.0.1:%d", moqPort),
+		// JIT indexing, like the dev launcher: flows exercise the Syndicate button.
+		"SP_INDEX_DEPTH=1",
 	}
 	if pushAddr != "" {
 		nodeEnv = append(nodeEnv, "SP_PEERS=http://"+pushAddr)

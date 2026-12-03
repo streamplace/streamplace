@@ -74,6 +74,22 @@ Refreshing an identity does not index an unknown account. Empty or invalid
 handles, and ambiguous cached handle claims, never select an arbitrary indexed
 account; use the DID while handle ownership is being repaired.
 
+## Just-in-time indexing
+
+By default a node backfills every account it meets, which fans out across the
+network. `--index-depth N` / `SP_INDEX_DEPTH=N` limits backfills to accounts
+within `N` hops of a root: an account logged in to the node, the node's own
+accounts, and syndicated accounts. A chat message links its author and the
+streamer. An account named by a page view or API request is backfilled so the
+page works, but it does not fan out and is not kept in the sweep. Accounts
+further out are still indexed from the live firehose but are never backfilled,
+swept or deepened. `0` (the default) backfills everyone; the development
+launcher defaults to `1`.
+
+Admins (`--admin-dids`) can syndicate an account from its offline page. The node
+then rebroadcasts its livestreams and syncs all of its data, as if it were named
+in `--syndicate`.
+
 ## Websocket author profiles
 
 The stream websocket (`/api/websocket/{streamer}`) includes indexed Bluesky

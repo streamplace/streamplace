@@ -2439,6 +2439,129 @@
         }
       }
     },
+    "/xrpc/place.stream.broadcast.getSyndication": {
+      "get": {
+        "summary": "Get whether this node syncs an account. Requires admin authorization.",
+        "operationId": "place.stream.broadcast.getSyndication",
+        "tags": ["place.stream.broadcast"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/place.stream.broadcast.defs_syndicationState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "Unauthorized"
+                        },
+                        {
+                          "const": "RepoNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": true,
+            "description": "Handle or DID of the account.",
+            "schema": {
+              "type": "string",
+              "description": "Handle or DID of the account.",
+              "format": "at-identifier"
+            }
+          }
+        ]
+      }
+    },
+    "/xrpc/place.stream.broadcast.syndicate": {
+      "post": {
+        "summary": "Syndicate an account on this node: rebroadcast its livestreams and sync all of its data. Requires admin authorization.",
+        "operationId": "place.stream.broadcast.syndicate",
+        "tags": ["place.stream.broadcast"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/place.stream.broadcast.defs_syndicationState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "Unauthorized"
+                        },
+                        {
+                          "const": "RepoNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "repo": {
+                    "type": "string",
+                    "description": "Handle or DID of the account to syndicate.",
+                    "format": "at-identifier"
+                  }
+                },
+                "required": ["repo"]
+              }
+            }
+          }
+        }
+      }
+    },
     "/xrpc/place.stream.config.getEnv": {
       "get": {
         "summary": "Get client-facing environment configuration from the server.",
@@ -8388,6 +8511,29 @@
           }
         },
         "required": ["key", "action"]
+      },
+      "place.stream.broadcast.defs_syndicationState": {
+        "type": "object",
+        "description": "Whether this node indexes an account, and whether an admin has syndicated it.",
+        "properties": {
+          "did": {
+            "type": "string",
+            "format": "did"
+          },
+          "handle": {
+            "type": "string",
+            "format": "handle"
+          },
+          "syncing": {
+            "type": "boolean",
+            "description": "True when this node backfills the account's repo rather than only indexing its live firehose events."
+          },
+          "syndicated": {
+            "type": "boolean",
+            "description": "True when an admin has syndicated the account on this node."
+          }
+        },
+        "required": ["did", "syncing", "syndicated"]
       },
       "place.stream.ingest.defs_ingest": {
         "type": "object",

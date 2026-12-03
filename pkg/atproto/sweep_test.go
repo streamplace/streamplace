@@ -173,7 +173,7 @@ func TestSweepShallowThenDeepens(t *testing.T) {
 
 	// The fresh account is known but unsynced: a placeholder row, exactly what
 	// the firehose writes when it first sees a record from a stranger.
-	require.NoError(t, atsync.StatefulDB.AddRepo(fresh.DID))
+	require.NoError(t, atsync.StatefulDB.AddRepo(fresh.DID, nil))
 	// The legacy account has a completed sync from a build that had never heard
 	// of a backfill window: a version, no floor, not done.
 	require.NoError(t, mod.UpdateRepo(&model.Repo{
@@ -182,7 +182,7 @@ func TestSweepShallowThenDeepens(t *testing.T) {
 		Handle:  legacy.Handle,
 		Version: "3lpretend0000",
 	}))
-	require.NoError(t, atsync.StatefulDB.AddRepo(legacy.DID))
+	require.NoError(t, atsync.StatefulDB.AddRepo(legacy.DID, nil))
 
 	require.NoError(t, atsync.Sweep(ctx))
 

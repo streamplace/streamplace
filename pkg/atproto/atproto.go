@@ -57,6 +57,9 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepoCached(ctx context.Context, ha
 	// running in this process, in which case the placeholder is exactly what
 	// the caller should see (records being indexed right now call back in here).
 	if repo != nil && (repo.Version != "" || syncInFlight(repo.DID)) {
+		if err := atsync.noteDepth(ctx, repo.DID); err != nil {
+			log.Warn(ctx, "failed to record index depth", "did", repo.DID, "err", err)
+		}
 		return repo, nil
 	}
 
@@ -111,7 +114,17 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 		log.Debug(ctx, "found existing DID record", "did", oldRepo.DID, "handle", oldRepo.Handle, "version", oldRepo.Version)
 		return oldRepo, nil
 	}
+	depth, record := unknownDepth, unknownDepth
+	if atsync.jitIndexing() {
+		if depth, record, err = atsync.indexDepth(ctx, ident.DID.String()); err != nil {
+			return nil, fmt.Errorf("failed to get index depth for %s: %w", ident.DID.String(), err)
+		}
+	}
+	backfill := atsync.withinIndexDepth(depth)
 	if oldRepo != nil {
+		if !backfill {
+			return oldRepo, nil
+		}
 		// A placeholder from a backfill that never finished: the repo is
 		// half-indexed, so sync it again rather than leaving it that way
 		// forever. The placeholder row is already there, don't rewrite it.
@@ -129,12 +142,18 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 		if err != nil {
 			return nil, fmt.Errorf("failed to create empty DID record for %s: %w", ident.DID.String(), err)
 		}
-		err = atsync.StatefulDB.AddRepo(ident.DID.String())
+		if !backfill {
+			// Past --index-depth: the row lets its live events be indexed and shown.
+			log.Debug(ctx, "met repo past --index-depth, indexing live events only", "did", ident.DID.String())
+			return &newRepo, nil
+		}
+		err = atsync.StatefulDB.AddRepo(ident.DID.String(), depthPtr(record))
 		if err != nil {
 			return nil, fmt.Errorf("failed to add repo to stateful DB for %s: %w", ident.DID.String(), err)
 		}
 		log.Log(ctx, "discovered new user", "did", ident.DID.String(), "handle", ident.Handle.String(), "pds", ident.PDSEndpoint())
 	}
+	ctx = withIndexDepth(ctx, nextDepth(record))
 
 	// Debug: this fires on every sync operation, not just first contact --
 	// "discovered new user" above is the first-contact line.
@@ -189,7 +208,7 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 	if err != nil {
 		return nil, fmt.Errorf("failed to update DID record for %s: %w", ident.DID.String(), err)
 	}
-	err = atsync.StatefulDB.AddRepo(ident.DID.String())
+	err = atsync.StatefulDB.AddRepo(ident.DID.String(), depthPtr(record))
 	if err != nil {
 		return nil, fmt.Errorf("failed to add repo to stateful DB for %s: %w", ident.DID.String(), err)
 	}
@@ -251,6 +270,13 @@ func (atsync *ATProtoSynchronizer) DeepenRepo(ctx context.Context, did string) (
 	}
 	defer markSyncInFlight(did)()
 	ctx = markWalking(ctx, did)
+	if atsync.jitIndexing() {
+		_, record, err := atsync.indexDepth(ctx, did)
+		if err != nil {
+			return false, "", fmt.Errorf("failed to get index depth for %s: %w", did, err)
+		}
+		ctx = withIndexDepth(ctx, nextDepth(record))
+	}
 
 	ident, err := atsync.resolveIdent(ctx, did, true)
 	if err != nil {

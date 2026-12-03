@@ -40,3 +40,36 @@ func (t *BroadcastDefs_BroadcastOriginView) MarshalCBOR(w io.Writer) error {
 func (t *BroadcastDefs_BroadcastOriginView) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
+
+// BroadcastDefs_SyndicationState is a "syndicationState" in the place.stream.broadcast.defs schema.
+//
+// Whether this node indexes an account, and whether an admin has syndicated it.
+type BroadcastDefs_SyndicationState struct {
+	LexiconTypeID string  `json:"$type,omitempty"`
+	Did           string  `json:"did"`
+	Handle        *string `json:"handle,omitempty"`
+	// syncing: True when this node backfills the account's repo rather than only indexing its live firehose events.
+	Syncing bool `json:"syncing"`
+	// syndicated: True when an admin has syndicated the account on this node.
+	Syndicated bool `json:"syndicated"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *BroadcastDefs_SyndicationState) RecordTypeID() string {
+	return "place.stream.broadcast.defs#syndicationState"
+}
+
+func (t *BroadcastDefs_SyndicationState) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "place.stream.broadcast.defs#syndicationState"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *BroadcastDefs_SyndicationState) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}

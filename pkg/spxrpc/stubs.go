@@ -448,6 +448,8 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.branding.importBundle", s.HandlePlaceStreamBrandingImportBundle)
 	e.POST("/xrpc/place.stream.branding.updateBlob", s.HandlePlaceStreamBrandingUpdateBlob)
 	e.GET("/xrpc/place.stream.broadcast.getBroadcaster", s.HandlePlaceStreamBroadcastGetBroadcaster)
+	e.GET("/xrpc/place.stream.broadcast.getSyndication", s.HandlePlaceStreamBroadcastGetSyndication)
+	e.POST("/xrpc/place.stream.broadcast.syndicate", s.HandlePlaceStreamBroadcastSyndicate)
 	e.GET("/xrpc/place.stream.config.getEnv", s.HandlePlaceStreamConfigGetEnv)
 	e.GET("/xrpc/place.stream.game.getGame", s.HandlePlaceStreamGameGetGame)
 	e.GET("/xrpc/place.stream.game.search", s.HandlePlaceStreamGameSearch)
@@ -676,6 +678,37 @@ func (s *Server) HandlePlaceStreamBroadcastGetBroadcaster(c echo.Context) error 
 	var handleErr error
 	// func (s *Server) handlePlaceStreamBroadcastGetBroadcaster(ctx context.Context) (*placestream.BroadcastGetBroadcaster_Output, error)
 	out, handleErr = s.handlePlaceStreamBroadcastGetBroadcaster(ctx)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamBroadcastGetSyndication(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamBroadcastGetSyndication")
+	defer span.End()
+	repo := c.QueryParam("repo")
+	var out *placestream.BroadcastDefs_SyndicationState
+	var handleErr error
+	// func (s *Server) handlePlaceStreamBroadcastGetSyndication(ctx context.Context,repo string) (*placestream.BroadcastDefs_SyndicationState, error)
+	out, handleErr = s.handlePlaceStreamBroadcastGetSyndication(ctx, repo)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamBroadcastSyndicate(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamBroadcastSyndicate")
+	defer span.End()
+	var body placestream.BroadcastSyndicate_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.BroadcastDefs_SyndicationState
+	var handleErr error
+	// func (s *Server) handlePlaceStreamBroadcastSyndicate(ctx context.Context,body *placestream.BroadcastSyndicate_Input) (*placestream.BroadcastDefs_SyndicationState, error)
+	out, handleErr = s.handlePlaceStreamBroadcastSyndicate(ctx, &body)
 	if handleErr != nil {
 		return handleErr
 	}

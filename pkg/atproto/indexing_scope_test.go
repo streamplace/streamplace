@@ -1,7 +1,6 @@
 package atproto
 
 import (
-	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -13,11 +12,8 @@ import (
 	indigoatproto "github.com/bluesky-social/indigo/api/atproto"
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/bluesky-social/indigo/repo"
-	glex "github.com/streamplace/glex/runtime"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"github.com/stretchr/testify/require"
-	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/devenv"
 	"stream.place/streamplace/pkg/model"
@@ -63,7 +59,7 @@ func TestUpstreamIndexingRejectsUnrelatedNetworkWork(t *testing.T) {
 		DID: did, Handle: "unrelated.test", PDS: pds.URL,
 		Version: "3lprev0000000", BackfillFloor: "3lprev0000000",
 	}))
-	require.NoError(t, atsync.StatefulDB.AddRepo(did))
+	require.NoError(t, atsync.StatefulDB.AddRepo(did, nil))
 	operations := []struct {
 		name string
 		run  func() error
@@ -177,7 +173,7 @@ func TestUpstreamIndexingEligibilitySurvivesRestart(t *testing.T) {
 	// The successful local token exchange persists before its initial sync.
 	session.DownstreamAccessToken = "local-token"
 	require.NoError(t, state.UpdateOAuthSession(session.DownstreamDPoPJKT, session))
-	require.NoError(t, state.AddRepo(unrelated))
+	require.NoError(t, state.AddRepo(unrelated, nil))
 	require.NoError(t, mod.UpdateRepo(syncedRepo(unrelated, "3lprev0000000")))
 	sqlDB, err := state.DB.DB()
 	require.NoError(t, err)
@@ -219,28 +215,12 @@ func TestUpstreamIndexingRealPDSAndUnrelatedFirehose(t *testing.T) {
 	local, outsider := dev.CreateAccount(t), dev.CreateAccount(t)
 	createBackfillRecord(t, local, "place.stream.chat.message", "", chatMessageRecord(local.DID, "local history"))
 	path := createBackfillRecord(t, outsider, "place.stream.chat.message", "", chatMessageRecord(local.DID, "unrelated sender"))
-	blocks, err := comatproto.SyncGetRepo(ctx, outsider.XRPC, outsider.DID, "")
-	require.NoError(t, err)
-	car, err := repo.ReadRepoFromCar(ctx, bytes.NewReader(blocks))
-	require.NoError(t, err)
-	recordCID, _, err := car.GetRecordBytes(ctx, path)
-	require.NoError(t, err)
-	wire := &comatproto.SyncSubscribeRepos_Commit{
-		Repo: outsider.DID, Blocks: blocks, Rev: car.SignedCommit().Rev,
-		Commit: glex.Link(recordCID), Time: time.Now().UTC().Format(time.RFC3339),
-		Ops: []comatproto.SyncSubscribeRepos_RepoOp{{
-			Action: "create", Path: path, Cid: glex.Link(recordCID),
-		}},
-	}
-	var buf bytes.Buffer
-	require.NoError(t, wire.MarshalCBOR(&buf))
-	var evt indigoatproto.SyncSubscribeRepos_Commit
-	require.NoError(t, evt.UnmarshalCBOR(bytes.NewReader(buf.Bytes())))
+	evt := liveCommit(t, ctx, outsider, path)
 
 	counter := &indexingRequestCounter{base: SyncHTTPClient.Transport}
 	SyncHTTPClient.Transport = counter
 	t.Cleanup(func() { SyncHTTPClient.Transport = counter.base })
-	atsync.handleCommitEventOps(ctx, &evt)
+	atsync.handleCommitEventOps(ctx, evt)
 	outsiderRepo, err := mod.GetRepo(outsider.DID)
 	require.NoError(t, err)
 	require.Nil(t, outsiderRepo)
@@ -258,7 +238,7 @@ func TestUpstreamIndexingRealPDSAndUnrelatedFirehose(t *testing.T) {
 	require.Equal(t, dev.PDSURL, indexed.PDS)
 	require.Positive(t, counter.requests.Load(), "completed local login permits actual PDS sync requests")
 	before := counter.requests.Load()
-	atsync.handleCommitEventOps(ctx, &evt)
+	atsync.handleCommitEventOps(ctx, evt)
 	outsiderRepo, err = mod.GetRepo(outsider.DID)
 	require.NoError(t, err)
 	require.Nil(t, outsiderRepo)

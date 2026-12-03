@@ -19,6 +19,7 @@ import (
 	glex "github.com/streamplace/glex/runtime"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/aqtime"
@@ -185,12 +186,10 @@ func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotif
 			for _, r := range allRenditions {
 				ss.bus.EndSession(ctx, spseg.Creator, r.Name)
 			}
+			ss.Go(ctx, func() error {
+				return ss.DeleteStatus(spseg.Creator)
+			})
 			// Signal background workers to stop
-			if notif.Local {
-				ss.Go(ctx, func() error {
-					return ss.DeleteStatus(spseg.Creator)
-				})
-			}
 			cancel()
 		}
 	}
@@ -273,7 +272,8 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	// either kind. Recording and transcoding are contended for only once
 	// this node is an origin for the stream (see startOriginRoles).
 	ss.startRoles(spseg.Creator)
-	if ss.ingestOrigin(notif.Local) || ss.replicator.ReceivesPush(spseg.Creator) {
+	origin := ss.ingestOrigin(notif.Local) || ss.replicator.ReceivesPush(spseg.Creator)
+	if origin {
 		ss.startOriginRoles(spseg.Creator)
 	}
 
@@ -347,9 +347,12 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	}
 
 	if notif.Local {
-		ss.UpdateStatus(ctx, spseg.Creator)
 		ss.UpdateBroadcastOrigin(ctx)
 		ss.UpdateLivestream(ctx, spseg.Creator)
+	}
+	// The live status links to the node viewers watch, so a pusher leaves it to its peers.
+	if origin {
+		ss.UpdateStatus(ctx, spseg.Creator)
 	}
 	ss.UpdateViewCount(ctx)
 	// Transcoding is a job for the node holding the transcode role; every
@@ -500,8 +503,8 @@ func (ss *StreamSession) doUpdateStatus(ctx context.Context, repoDID string) err
 	ctx = log.WithLogValues(ctx, "func", "doUpdateStatus")
 
 	client, err := ss.GetClientByDID(repoDID, atproto.ScopeBskyActorStatus)
-	if errors.Is(err, statedb.ErrNoSessionWithScope) {
-		log.Debug(ctx, "user declined Bluesky permissions, skipping live status update", "repoDID", repoDID)
+	if errors.Is(err, statedb.ErrNoSessionWithScope) || errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Debug(ctx, "no session with Bluesky status permission, skipping live status update", "repoDID", repoDID)
 		ss.lastStatus = time.Now()
 		return nil
 	}

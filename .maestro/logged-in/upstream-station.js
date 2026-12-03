@@ -27,6 +27,26 @@
         `the station has no public HLS variants: HTTP ${res.status}`,
       );
     }
+    const broadcaster = http.get(
+      `${station}/xrpc/place.stream.broadcast.getBroadcaster`,
+    );
+    if (!broadcaster.ok) {
+      throw new Error(`getBroadcaster: HTTP ${broadcaster.status}`);
+    }
+    const host = json(broadcaster.body).broadcaster.slice("did:web:".length);
+    const status = http.get(
+      `${PDS_HTTP_URL}/xrpc/com.atproto.repo.getRecord?repo=${encodeURIComponent(ACCOUNT_DID)}&collection=app.bsky.actor.status&rkey=self`,
+    );
+    if (!status.ok) {
+      throw new Error(`getRecord actor status: HTTP ${status.status}`);
+    }
+    const { value } = json(status.body);
+    if (
+      value.status !== "app.bsky.actor.status#live" ||
+      !value.embed.external.uri.startsWith(`https://${host}/`)
+    ) {
+      throw new Error(`expected Bluesky live status pointing at ${host}`);
+    }
   } else {
     throw new Error(`unknown STEP ${STEP}`);
   }

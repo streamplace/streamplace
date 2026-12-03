@@ -777,7 +777,11 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 
 	case *placestream.BroadcastOrigin:
-		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
+		authorCtx, err := atsync.viaNeighbor(ctx, rec.Streamer)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		repo, err := atsync.SyncBlueskyRepoCached(authorCtx, userDID)
 		if err != nil {
 			return fmt.Errorf("failed to sync broadcast origin creator bluesky repo: %w", err)
 		}

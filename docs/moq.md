@@ -157,6 +157,7 @@ statedb pull the stream from the peer. The pusher hands its streams' origin
 duties to its peers: it writes no `broadcast_origins` row of its own and
 does not contend for transcoding (below), so a pusher on the same statedb
 as its peer, out of the other nodes' reach, is never chosen over it.
+The pusher's peers, not the pusher, post the streamer's Bluesky live status.
 
 An `https://` peer is asked for its current MoQ URL on every dial, through
 `place.stream.broadcast.getBroadcaster`'s `moqURL`: a node behind an HTTPS

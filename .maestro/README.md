@@ -427,8 +427,9 @@ the station. `logged-in/upstream-station.yaml` then:
 2. opens the live dashboard and waits for `player-video`, the owner's private
    preview on the app's node;
 3. starts the livestream from the dashboard's standalone form without touching
-   the encoder, then requires the public live list and an anonymous HLS master
-   playlist on the station (step `public`, via its plain-HTTP `STATION_HTTP_URL`);
+   the encoder, then requires the public live list, an anonymous HLS master
+   playlist and the account's Bluesky live status pointing at the station
+   (step `public`, via its plain-HTTP `STATION_HTTP_URL` and `PDS_HTTP_URL`);
 4. opens the now-public stream, waits for playback, then verifies chat and
    indexed history across relaunches with the restored OAuth session.
 

@@ -371,6 +371,33 @@ test("upstream-station: a pre-live source stays private on the station until the
         intervals: [2_000],
       })
       .toEqual({ playlist: 200, listed: true });
+    // The station, where viewers watch a pushed stream, posts the Bluesky live status.
+    await expect
+      .poll(
+        async () => {
+          const res = await request.get(
+            `${PDS}/xrpc/com.atproto.repo.getRecord`,
+            {
+              params: {
+                repo: DID,
+                collection: "app.bsky.actor.status",
+                rkey: "self",
+              },
+            },
+          );
+          if (!res.ok()) return null;
+          const { value } = await res.json();
+          return {
+            status: value.status,
+            host: new URL(value.embed.external.uri).hostname,
+          };
+        },
+        { timeout: 60_000 },
+      )
+      .toEqual({
+        status: "app.bsky.actor.status#live",
+        host: new URL(STATION).hostname,
+      });
     await viewer.goto(`${STATION}/${DID}`);
     await expectPlaying(viewer);
     expect(await isWebRtc(viewer)).toBe(true);

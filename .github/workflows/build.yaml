@@ -138,9 +138,9 @@ jobs:
   e2e-web:
     name: e2e-web (${{ matrix.mode }})
     runs-on: ubuntu-latest
-    # The suite runs once over WHIP, then the stream specs again over fMP4
-    # ingest and with AV1; the first alone takes about 18 minutes.
-    timeout-minutes: 40
+    # The suite runs once over WHIP, then the stream specs over fMP4 and AV1 and
+    # private spaces; about 35-43 minutes, plus slow-apt-mirror headroom.
+    timeout-minutes: 60
     needs: linux-amd64
     env:
       E2E_SPEED: ${{ github.event_name == 'pull_request' && '0.9' || '0' }}

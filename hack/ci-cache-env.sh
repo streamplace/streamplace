@@ -104,7 +104,18 @@ sp_ci_setup_caches() {
   if [ -x "$bin_dir/sccache" ]; then
     export SCCACHE_DIR="$root/sccache"
     export SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-2G}"
-    export RUSTC_WRAPPER="$bin_dir/sccache"
+    # Name the wrapper without "sccache" and dispatch only rustc invocations to
+    # sccache: cc-rs otherwise prepends sccache onto Meson's native-cc shell
+    # script (which already delegates C/C++ through ccache) and fails compiler detection.
+    cat > "$bin_dir/rustc-cache-wrapper" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  rustc|*/rustc) exec "$bin_dir/sccache" "\$@" ;;
+  *) exec "\$@" ;;
+esac
+EOF
+    chmod +x "$bin_dir/rustc-cache-wrapper"
+    export RUSTC_WRAPPER="$bin_dir/rustc-cache-wrapper"
     # sccache only caches Rust rlibs when incremental compilation is disabled.
     export CARGO_INCREMENTAL=0
     sccache --start-server >/dev/null 2>&1 || true

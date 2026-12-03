@@ -74,35 +74,34 @@ func (atsync *ATProtoSynchronizer) inIndexDepth(repo statedb.Repo, sessions map[
 	return repo.Depth != nil && *repo.Depth <= atsync.CLI.IndexDepth
 }
 
-// knownDepth is did's recorded distance from a root, ignoring ctx.
-func (atsync *ATProtoSynchronizer) knownDepth(ctx context.Context, did string) (int, error) {
-	if atsync.isNamedRoot(did) {
-		return 0, nil
-	}
+// knownDepth is did's distance from a root ignoring ctx, and the depth stored
+// for it, which a root's status can undercut.
+func (atsync *ATProtoSynchronizer) knownDepth(ctx context.Context, did string) (known, stored int, err error) {
 	row, err := atsync.StatefulDB.GetRepo(did)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if row != nil && row.Syndicated {
-		return 0, nil
+	stored = unknownDepth
+	if row != nil && row.Depth != nil {
+		stored = *row.Depth
+	}
+	if atsync.isNamedRoot(did) || (row != nil && row.Syndicated) {
+		return 0, stored, nil
 	}
 	session, err := atsync.StatefulDB.IndexingDID(ctx, did)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if session != "" {
-		return 0, nil
+		return 0, stored, nil
 	}
-	if row != nil && row.Depth != nil {
-		return *row.Depth, nil
-	}
-	return unknownDepth, nil
+	return stored, stored, nil
 }
 
 // indexDepth is how far did is from a root counting ctx's evidence, and the
 // part of that worth recording: a request's evidence is served, not kept.
 func (atsync *ATProtoSynchronizer) indexDepth(ctx context.Context, did string) (serve, record int, err error) {
-	known, err := atsync.knownDepth(ctx, did)
+	known, _, err := atsync.knownDepth(ctx, did)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -118,7 +117,7 @@ func (atsync *ATProtoSynchronizer) viaNeighbor(ctx context.Context, neighbor str
 	if !atsync.jitIndexing() {
 		return ctx, nil
 	}
-	depth, err := atsync.knownDepth(ctx, neighbor)
+	depth, _, err := atsync.knownDepth(ctx, neighbor)
 	if err != nil {
 		return nil, err
 	}
@@ -131,18 +130,29 @@ func (atsync *ATProtoSynchronizer) viaNeighbor(ctx context.Context, neighbor str
 
 // noteDepth records a closer path to an already synced repo, so a repo first
 // met past the cap (or before JIT mode) joins the sweep once it is in context.
-func (atsync *ATProtoSynchronizer) noteDepth(ctx context.Context, did string) error {
+// It reports whether the repo was marked for a re-walk because its references
+// were met out of range and now are not.
+func (atsync *ATProtoSynchronizer) noteDepth(ctx context.Context, did, version string) (bool, error) {
 	if !atsync.jitIndexing() {
-		return nil
+		return false, nil
 	}
-	known, err := atsync.knownDepth(ctx, did)
+	depth, stored, err := atsync.knownDepth(ctx, did)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if depth, ok := depthEvidence(ctx); ok && depth < known && atsync.withinIndexDepth(depth) {
-		return atsync.StatefulDB.AddRepo(did, &depth)
+	if d, ok := depthEvidence(ctx); ok {
+		depth = min(depth, d)
 	}
-	return nil
+	if depth >= stored || !atsync.withinIndexDepth(depth) {
+		return false, nil
+	}
+	if err := atsync.StatefulDB.AddRepo(did, &depth); err != nil {
+		return false, err
+	}
+	if atsync.withinIndexDepth(nextDepth(stored)) || !atsync.withinIndexDepth(nextDepth(depth)) {
+		return false, nil
+	}
+	return atsync.Model.MarkRepoForRepair(ctx, did, version)
 }
 
 // SyncState reports whether this node backfills did, and whether an admin has
@@ -156,7 +166,7 @@ func (atsync *ATProtoSynchronizer) SyncState(ctx context.Context, did string) (s
 	if !atsync.jitIndexing() {
 		return row != nil, syndicated, nil
 	}
-	depth, err := atsync.knownDepth(ctx, did)
+	depth, _, err := atsync.knownDepth(ctx, did)
 	if err != nil {
 		return false, false, err
 	}

@@ -56,14 +56,17 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepoCached(ctx context.Context, ha
 	// through and sync it again -- unless the backfill that wrote it is still
 	// running in this process, in which case the placeholder is exactly what
 	// the caller should see (records being indexed right now call back in here).
-	if repo != nil && repo.Version != "" {
-		if err := atsync.noteDepth(ctx, repo.DID); err != nil {
-			log.Warn(ctx, "failed to record index depth", "did", repo.DID, "err", err)
-		}
-		return repo, nil
-	}
 	if repo != nil && syncInFlight(repo.DID) {
 		return repo, nil
+	}
+	if repo != nil && repo.Version != "" {
+		rewalk, err := atsync.noteDepth(ctx, repo.DID, repo.Version)
+		if err != nil {
+			log.Warn(ctx, "failed to record index depth", "did", repo.DID, "err", err)
+		}
+		if !rewalk {
+			return repo, nil
+		}
 	}
 
 	return atsync.SyncBlueskyRepo(ctx, handle, atsync.Model)

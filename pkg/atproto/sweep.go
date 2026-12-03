@@ -735,14 +735,15 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 	}
 
 	// A JIT node sweeps only its roots and what is within --index-depth of them.
+	var sessionDIDs []string
 	var sessions map[string]bool
 	if atsync.jitIndexing() {
-		dids, err := atsync.StatefulDB.IndexingDIDs(ctx)
+		sessionDIDs, err = atsync.StatefulDB.IndexingDIDs(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list local OAuth users: %w", err)
 		}
-		sessions = make(map[string]bool, len(dids))
-		for _, did := range dids {
+		sessions = make(map[string]bool, len(sessionDIDs))
+		for _, did := range sessionDIDs {
 			sessions[did] = true
 		}
 	}
@@ -767,8 +768,15 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 				continue
 			}
 			allDIDs = append(allDIDs, repo.DID)
+			delete(sessions, repo.DID)
 		}
 		offset += len(repos)
+	}
+	// A login whose first sync failed has no state row yet; the sweep retries it.
+	for _, did := range sessionDIDs {
+		if _, parked := terminal[did]; sessions[did] && !parked {
+			allDIDs = append(allDIDs, did)
+		}
 	}
 
 	if skipped > 0 {

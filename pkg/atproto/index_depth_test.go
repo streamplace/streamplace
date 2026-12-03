@@ -101,9 +101,10 @@ func TestJITIndexingStopsFanOutAtDepth(t *testing.T) {
 	require.NotEmpty(t, row.Version, "chatting in a root's stream is one hop out")
 	require.Equal(t, 1, *depthOf(visitor.DID))
 
-	// A page view backfills the account it names but keeps it out of the sweep,
-	// which is what leaves the Syndicate button something to do.
-	viewed := dev.CreateAccount(t)
+	// A page view backfills the account it names but neither keeps it in the
+	// sweep nor follows its references, which leaves the Syndicate button work.
+	viewed, ref := dev.CreateAccount(t), dev.CreateAccount(t)
+	createBackfillRecord(t, viewed, "place.stream.chat.message", "", chatMessageRecord(ref.DID, "viewed in ref's chat"))
 	page, err := atsync.SyncBlueskyRepoCached(ctx, viewed.DID)
 	require.NoError(t, err)
 	require.NotEmpty(t, page.Version)
@@ -111,20 +112,30 @@ func TestJITIndexingStopsFanOutAtDepth(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, syncing)
 
+	// A completed login whose first sync never ran has no state row yet.
+	unsynced := dev.CreateAccount(t)
+	pending := indexingSession(unsynced.DID, unsynced.Handle)
+	require.NoError(t, atsync.StatefulDB.CreateOAuthSession(pending.DownstreamDPoPJKT, pending))
+
 	candidates, err := atsync.sweepCandidates(ctx)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{root.DID, streamer.DID, visitor.DID}, candidates)
+	require.ElementsMatch(t, []string{root.DID, streamer.DID, visitor.DID, unsynced.DID}, candidates)
 
-	// Syndicating makes an account a root, which the sweep then carries.
-	require.NoError(t, atsync.StatefulDB.SyndicateRepo(chatter.DID))
-	synced, err := atsync.SyncBlueskyRepoCached(ctx, chatter.DID)
+	// Syndicating makes the viewed account a root: it is re-walked, so the
+	// account it referenced comes into range and is backfilled too.
+	require.NoError(t, atsync.StatefulDB.SyndicateRepo(viewed.DID))
+	_, err = atsync.SyncBlueskyRepoCached(ctx, viewed.DID)
 	require.NoError(t, err)
-	require.NotEmpty(t, synced.Version)
-	syncing, syndicated, err := atsync.SyncState(ctx, chatter.DID)
+	syncing, syndicated, err := atsync.SyncState(ctx, viewed.DID)
 	require.NoError(t, err)
 	require.True(t, syncing)
 	require.True(t, syndicated)
+	require.Eventually(t, func() bool {
+		r, err := mod.GetRepo(ref.DID)
+		return err == nil && r != nil && r.Version != ""
+	}, 30*time.Second, 50*time.Millisecond, "the syndicated account's references are one hop out")
+	require.Equal(t, 1, *depthOf(ref.DID))
 	candidates, err = atsync.sweepCandidates(ctx)
 	require.NoError(t, err)
-	require.Contains(t, candidates, chatter.DID)
+	require.Subset(t, candidates, []string{viewed.DID, ref.DID})
 }

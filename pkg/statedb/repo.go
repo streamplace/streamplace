@@ -65,11 +65,10 @@ func (state *StatefulDB) AddRepo(did string, depth *int) error {
 		Update("depth", *depth).Error
 }
 
-// SyndicateRepo marks did as syndicated, which makes it a root at depth 0.
+// SyndicateRepo marks did as syndicated, which makes it a root.
 func (state *StatefulDB) SyndicateRepo(did string) error {
-	depth := 0
 	return state.DB.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "did"}},
-		DoUpdates: clause.Assignments(map[string]any{"syndicated": true, "depth": depth}),
-	}).Create(&Repo{DID: did, IndexedAt: time.Now(), Depth: &depth, Syndicated: true}).Error
+		DoUpdates: clause.Assignments(map[string]any{"syndicated": true}),
+	}).Create(&Repo{DID: did, IndexedAt: time.Now(), Syndicated: true}).Error
 }

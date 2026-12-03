@@ -18,14 +18,15 @@ import (
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/cdn"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
 )
 
-// videoCollection is the only collection getVideoPlaylist currently
-// knows how to dispatch on. The lexicon accepts any AT-URI so we have
+// videoCollection is the record getVideoPlaylist plays besides a bare
+// place.stream.media.track. The lexicon accepts any AT-URI so we have
 // room to grow into other playable record types without a wire break.
 const videoCollection = "place.stream.video"
 
@@ -252,10 +253,17 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid AT-URI: "+err.Error())
 	}
-	if aturi.Collection() != videoCollection {
+	if col := aturi.Collection().String(); col != videoCollection && col != constants.PLACE_STREAM_MEDIA_TRACK {
 		return echo.NewHTTPError(http.StatusBadRequest,
-			fmt.Sprintf("UnsupportedCollection: %s", aturi.Collection()))
+			fmt.Sprintf("UnsupportedCollection: %s", col))
 	}
+	return s.servePlaylist(c, *aturi)
+}
+
+// servePlaylist emits the master or (with ?track=) media playlist for the
+// place.stream.video or place.stream.media.track record at aturi.
+func (s *Server) servePlaylist(c echo.Context, aturi syntax.ATURI) error {
+	ctx := c.Request().Context()
 	if s.playbackStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 	}
@@ -400,6 +408,13 @@ type resolvedVideo struct {
 //     the clip's start/end millisecond bounds so the handler can
 //     restrict the emitted segments.
 func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVideo, error) {
+	if syntax.ATURI(uri).Collection().String() == constants.PLACE_STREAM_MEDIA_TRACK {
+		blobCID, err := s.trackBlob(ctx, uri)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedVideo{blobCID: blobCID}, nil
+	}
 	videoRec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -473,9 +488,14 @@ func (s *Server) firstTrackBlob(ctx context.Context, src *placestream.MediaDefs_
 	if firstRef.Uri == "" {
 		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "video record's first track ref is empty")
 	}
-	track, err := s.model.GetMediaTrackByURI(ctx, firstRef.Uri)
+	return s.trackBlob(ctx, firstRef.Uri)
+}
+
+// trackBlob returns the MUXL container CID of the track record at uri.
+func (s *Server) trackBlob(ctx context.Context, uri string) (string, error) {
+	track, err := s.model.GetMediaTrackByURI(ctx, uri)
 	if err != nil {
-		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", firstRef.Uri, "error", err)
+		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", uri, "error", err)
 		return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	if track == nil || track.Track.MediaDefs_MuxlTrack == nil {

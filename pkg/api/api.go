@@ -259,6 +259,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	router.Handler("DELETE", "/api/*resource", apiRouterHandler)
 	router.Handler("OPTIONS", "/api/*resource", apiRouterHandler)
 	router.Handler("GET", "/xrpc/*resource", xrpcHandler)
+	router.Handler("GET", "/watch/*resource", xrpcHandler)
 	router.Handler("POST", "/xrpc/*resource", xrpcHandler)
 	router.Handler("PUT", "/xrpc/*resource", xrpcHandler)
 	router.Handler("PATCH", "/xrpc/*resource", xrpcHandler)

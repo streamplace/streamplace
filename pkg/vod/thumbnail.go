@@ -3,12 +3,14 @@ package vod
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/singleflight"
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
@@ -111,6 +113,48 @@ func generateThumbnail(ctx context.Context, store blob.Store, cid string, meta *
 	}
 	span.SetAttributes(attribute.Int("thumbnail_bytes", thumb.Len()))
 	return thumb.Bytes(), nil
+}
+
+var thumbnailRenders singleflight.Group
+
+// Thumbnail returns a JPEG from the middle of the processed VOD blob cid,
+// rendered once and then kept beside the blob.
+func Thumbnail(ctx context.Context, store blob.Store, cid string) ([]byte, error) {
+	key := BlobsPrefix + cid + ".jpg"
+	if thumb, err := readWholeBlob(ctx, store, key); !errors.Is(err, blob.ErrNotFound) {
+		return thumb, err
+	}
+	ch := thumbnailRenders.DoChan(cid, func() (any, error) {
+		// Shared by every waiting caller, so no one caller's cancellation stops it.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		metafile, err := readMetafile(ctx, store, cid)
+		if err != nil {
+			return nil, fmt.Errorf("read metafile: %w", err)
+		}
+		thumb, err := generateThumbnail(ctx, store, cid, metafile)
+		if err != nil {
+			return nil, err
+		}
+		w, err := store.NewWriter(ctx, key, thumbnailMimeType)
+		if err != nil {
+			return nil, err
+		}
+		defer w.Close()
+		if _, err := w.Write(thumb); err != nil {
+			return nil, err
+		}
+		return thumb, w.Complete()
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.([]byte), nil
+	}
 }
 
 // readWholeBlob reads an entire blob.Store object into memory. Used for

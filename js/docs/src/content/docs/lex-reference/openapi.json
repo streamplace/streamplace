@@ -5483,7 +5483,7 @@
     },
     "/xrpc/place.stream.playback.getVideoPlaylist": {
       "get": {
-        "summary": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record — today only place.stream.video records are supported, but the surface is collection-agnostic so other record types can join later.",
+        "summary": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` is omitted, or a single-track media playlist when `track` is supplied. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record: a place.stream.video, or a place.stream.media.track (which plays every track of its MUXL container).",
         "operationId": "place.stream.playback.getVideoPlaylist",
         "tags": ["place.stream.playback"],
         "responses": {
@@ -5534,10 +5534,10 @@
             "name": "uri",
             "in": "query",
             "required": true,
-            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>).",
+            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey> or at://did:plc:.../place.stream.media.track/<rkey>).",
             "schema": {
               "type": "string",
-              "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>).",
+              "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey> or at://did:plc:.../place.stream.media.track/<rkey>).",
               "format": "uri"
             }
           },

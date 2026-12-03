@@ -162,6 +162,7 @@ type Model interface {
 	DeleteMediaTrack(ctx context.Context, uri string) error
 	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
+	GetMediaTrackByRepoBlob(ctx context.Context, did, cid string) (*MediaTrack, error)
 
 	UpsertMediaOrigin(ctx context.Context, rec placestream.MediaOrigin, aturi syntax.ATURI) error
 	UpsertOwnMediaOrigin(ctx context.Context, serverDID, blobCID string, size int64, mimeType string) error

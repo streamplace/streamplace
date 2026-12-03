@@ -81,7 +81,7 @@ func PublishVideo(ctx context.Context, state *statedb.StatefulDB, store blob.Sto
 	// draft path does (processing no longer publishes them, so the upload
 	// row carries none until now): a video record whose source names no
 	// tracks is one nothing can play.
-	tracks, err := tracksForUpload(ctx, state, client, did, upload)
+	tracks, err := tracksForUpload(ctx, state, client, did, upload, nil)
 	if err != nil {
 		span.RecordError(err)
 		return "", "", fmt.Errorf("publish tracks: %w", err)
@@ -122,9 +122,9 @@ func PublishVideo(ctx context.Context, state *statedb.StatefulDB, store blob.Sto
 	return out.Uri, out.Cid, nil
 }
 
-// sourceTracksFromUpload turns the {uri,cid} track refs stored on the Upload
+// SourceTracksFromUpload turns the {uri,cid} track refs stored on the Upload
 // row (by publishRecords) into the strongRefs for the video record's source.
-func sourceTracksFromUpload(upload *statedb.Upload) ([]comatproto.RepoStrongRef, error) {
+func SourceTracksFromUpload(upload *statedb.Upload) ([]comatproto.RepoStrongRef, error) {
 	if upload.TrackURIs == "" {
 		return nil, nil
 	}
@@ -143,11 +143,7 @@ func sourceTracksFromUpload(upload *statedb.Upload) ([]comatproto.RepoStrongRef,
 // blob (via the same path as vod-test) and uploads it to the user's PDS,
 // returning the resulting blob ref.
 func generateAndUploadThumbnail(ctx context.Context, client XRPCClient, store blob.Store, contentCID string) (*glex.Blob, error) {
-	metafile, err := readMetafile(ctx, store, contentCID)
-	if err != nil {
-		return nil, fmt.Errorf("read metafile: %w", err)
-	}
-	thumb, err := generateThumbnail(ctx, store, contentCID, metafile)
+	thumb, err := Thumbnail(ctx, store, contentCID)
 	if err != nil {
 		return nil, fmt.Errorf("generate thumbnail: %w", err)
 	}

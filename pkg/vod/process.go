@@ -68,6 +68,7 @@ const (
 	stageContentAddressCopy = "content_address_move"
 	stageMetafile           = "write_metafile"
 	stagePublish            = "publish_records"
+	stagePublishRepo        = "publish_to_repo"
 )
 
 // Input is the per-upload state needed to drive ProcessVOD. It's a
@@ -89,6 +90,9 @@ type Input struct {
 	// "s3://bucket/key" URL) the upload landed at. Translated to a
 	// Store key via Store.ParseLocation.
 	Location string
+	// BskyVideo publishes the processed MP4 and its track records to the
+	// user's repo as soon as it is processed (app.bsky.video.uploadVideo).
+	BskyVideo bool
 }
 
 // StagingPrefix is where in-progress VOD outputs land before being
@@ -98,7 +102,8 @@ const StagingPrefix = "vod-staging/"
 
 // BlobsPrefix is where finalized, content-addressed blobs land in the
 // Store: `<BlobsPrefix><cid>.mp4` for content + init segments,
-// `<BlobsPrefix><cid>.json` for metafiles. The prefix is intentionally
+// `<BlobsPrefix><cid>.json` for metafiles, `<BlobsPrefix><cid>.jpg` for
+// rendered thumbnails. The prefix is intentionally
 // content-agnostic — the blob doesn't know what kind of video it's for
 // or whether it's a primary fmp4, a per-track init, or a metafile.
 // CDN deployments map `<vod-cdn-url>/blobs/...` straight at this layout.
@@ -280,6 +285,14 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 	}); err != nil {
 		recordErr(span, stagePublish, err)
 		return "", fmt.Errorf("publish records: %w", err)
+	}
+	if in.BskyVideo {
+		if err := runVODStage(ctx, stagePublishRepo, func(ctx context.Context) error {
+			return publishToRepo(ctx, state, store, in.UploadID, in.RepoDID, contentKey)
+		}); err != nil {
+			recordErr(span, stagePublishRepo, err)
+			return "", fmt.Errorf("publish to repo: %w", err)
+		}
 	}
 
 	spmetrics.VODProcessSuccessesTotal.WithLabelValues(in.Backend).Inc()

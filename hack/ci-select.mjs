@@ -883,9 +883,6 @@ export function computeCiPlan({
           slug: "focused",
           mode: "main",
           flows: maestroPool.join(" "),
-          run_spaces: "false",
-          run_av1: "false",
-          run_upstream: "false",
         });
       } else {
         const loggedOut = maestroPool.filter((fl) =>
@@ -900,9 +897,6 @@ export function computeCiPlan({
             slug: "logged-out",
             mode: "main",
             flows: loggedOut.join(" "),
-            run_spaces: "false",
-            run_av1: "false",
-            run_upstream: "false",
           });
         }
         if (loggedIn.length > 0) {
@@ -917,25 +911,18 @@ export function computeCiPlan({
               slug: buckets.length === 1 ? "logged-in" : `logged-in-${idx + 1}`,
               mode: "main",
               flows: b.items.join(" "),
-              run_spaces: "false",
-              run_av1: "false",
-              run_upstream: "false",
             });
           });
         }
       }
     }
 
-    if (androidAltPds || androidAv1 || androidUpstream) {
-      androidMatrixItems.push({
-        name: "variants",
-        slug: "variants",
-        mode: "variants",
-        flows: "",
-        run_spaces: androidAltPds ? "true" : "false",
-        run_av1: androidAv1 ? "true" : "false",
-        run_upstream: androidUpstream ? "true" : "false",
-      });
+    for (const [mode, enabled] of [
+      ["spaces", androidAltPds],
+      ["av1", androidAv1],
+      ["upstream", androidUpstream],
+    ]) {
+      if (enabled) androidMatrixItems.push({ name: mode, slug: mode, mode });
     }
   }
   if (androidMatrixItems.length === 0) {

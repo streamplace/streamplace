@@ -27,8 +27,11 @@ test("push to next runs the full matrix across sharded E2E jobs", () => {
   assert.equal(plan.outputs.run_darwin_amd64, "true");
   // Main web suite is sharded into 4 balanced legs + variants + upstream = 6 parallel legs.
   assert.equal(plan.webShards.length, 6);
-  // Android suite is sharded into logged-out + 2 logged-in + variants = 4 parallel legs.
-  assert.equal(plan.androidShards.length, 4);
+  // Each Android variant gets a clean emulator.
+  assert.deepEqual(
+    plan.androidShards.map((shard) => shard.mode),
+    ["main", "main", "main", "spaces", "av1", "upstream"],
+  );
   // Shards that do not touch SERVER2/SERVER3 or PRELIVE_ACCOUNT enable single-station mode.
   const singleStationShards = plan.webShards.filter(
     (s) => s.mode === "main" && s.single_station === "true",
@@ -170,6 +173,5 @@ test("web= directive does not clear Android variant coverage from changed Maestr
   assert.equal(plan.webShards[0].specs, "flows/smoke.spec.ts");
   assert.equal(plan.outputs.run_android_e2e, "true");
   assert.equal(plan.androidShards.length, 1);
-  assert.equal(plan.androidShards[0].mode, "variants");
-  assert.equal(plan.androidShards[0].run_av1, "true");
+  assert.equal(plan.androidShards[0].mode, "av1");
 });

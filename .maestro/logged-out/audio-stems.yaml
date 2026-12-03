@@ -24,36 +24,10 @@ appId: ${APP_ID}
           timeout: 30000
       - waitForAnimationToEnd:
           timeout: ${E2E_ANIMATION_WAIT_MS}
-      # tap on the video to show the player controls, then open the menu.
-      # The controls stop taking taps 3s after the last touch. On CI's
-      # emulator a tap on an id lands ~3.5s after the one before it (one
-      # hierarchy dump to settle, another to find the element), so the cog
-      # is tapped by its point on the Android e2e device: [964,175][1027,238]
-      # of 1080x2400. Elsewhere the id tap opens it.
-      - retry:
-          maxRetries: 3
-          commands:
-            - tapOn:
-                point: 50%,20%
-            - tapOn:
-                point: 92%,9%
-            # the sheet animates in; only fall back once it plainly hasn't
-            - extendedWaitUntil:
-                visible:
-                  text: "Audio"
-                timeout: 3000
-                optional: true
-            - runFlow:
-                when:
-                  notVisible:
-                    text: "Audio"
-                commands:
-                  - tapOn:
-                      id: "player-menu"
-            - extendedWaitUntil:
-                visible:
-                  text: "Audio"
-                timeout: 10000
+      - runFlow:
+          file: ../setup/open-player-menu.yaml
+          env:
+            MENU_ITEM: "Audio"
       - assertVisible:
           id: "player-audio-stem-0"
       # substring matches: iOS merges a menu row's texts into one element

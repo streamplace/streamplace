@@ -218,8 +218,8 @@ jobs:
       - name: Run Go tests, lint, and lexicon checks
         if: needs.plan.outputs.run_go_tests == 'true'
         run:
-          bash hack/ci-in-container.sh "make static-test && make check && make
-          ci-lexicons"
+          bash hack/ci-in-container.sh "make install && make static-test && make
+          check && make ci-lexicons"
 
       - name: Publish Test Report
         if:
@@ -345,6 +345,7 @@ jobs:
           restore-keys: pnpm-linux-
 
       - name: Cache cross-compile C/C++, Rust, and Go artifacts
+        if: matrix.name != 'windows-amd64'
         uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/sp-ci
@@ -363,7 +364,22 @@ jobs:
           password: ${{ github.token }}
 
       - name: Build ${{ matrix.name }}
+        if: matrix.name != 'windows-amd64'
         run: bash hack/ci-in-container.sh "${{ matrix.cmd }}"
+
+      - name: Build Windows installer with Podman
+        if: matrix.name == 'windows-amd64'
+        env:
+          IN_CONTAINER_CMD: ${{ matrix.cmd }}
+        run: |
+          # Squirrel's 32-bit Wine subprocess fails under the runner's Docker runtime.
+          sudo apt-get install -y podman
+          # Ubuntu's crun is too old for the OCI spec version emitted by Podman.
+          sudo curl -fsSL -o /usr/bin/crun https://github.com/containers/crun/releases/download/1.30.1/crun-1.30.1-linux-amd64
+          sudo chmod +x /usr/bin/crun
+          make in-container BUILDER_TARGET=builder-no-darwin DOCKER_PWD_MOUNT_PATH=/app \
+            DOCKER_BUILD_OPTS="--layers --cache-to ghcr.io/streamplace/streamplace --cache-from ghcr.io/streamplace/streamplace" \
+            DOCKER_OPTS="-e STREAMPLACE_IGNORE_LEAKS=true -e STREAMPLACE_TEST_COUNT=1 -e CI=true -e GITHUB_ACTION=true" IN_CONTAINER_CMD="$IN_CONTAINER_CMD"
 
       - name: Upload bin artifacts
         if: matrix.name == 'windows-amd64'
@@ -778,14 +794,14 @@ jobs:
           echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
 
       - name: Cache atmoq relay fixture
-        if: matrix.run_upstream == 'true'
+        if: matrix.mode == 'upstream'
         uses: actions/cache@v6.1.0
         with:
           path: ~/.cache/sp-atmoq
           key: atmoq-linux-x64-09a604b0b00b1eb063295746de1878a258e88d5b
 
       - name: Install atmoq relay fixture
-        if: matrix.run_upstream == 'true'
+        if: matrix.mode == 'upstream'
         run: |
           if [ ! -x "$HOME/.cache/sp-atmoq/bin/atmoq" ]; then
             cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$HOME/.cache/sp-atmoq" atmoq
@@ -816,14 +832,14 @@ jobs:
           script: echo "avd snapshot created"
 
       - name: Fetch pinned reference spaces PDS
-        if: matrix.run_spaces == 'true'
+        if: matrix.mode == 'spaces'
         run: hack/fetch-spaces-pds.sh
 
       - name: Run Maestro shard
-        if: matrix.mode == 'main'
         uses: reactivecircus/android-emulator-runner@v2.38.0
         env:
           E2E_FLOWS: ${{ matrix.flows }}
+          E2E_MODE: ${{ matrix.mode }}
         with:
           api-level: "37.0"
           target: google_apis
@@ -837,29 +853,12 @@ jobs:
             -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
             -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash hack/e2e-local.sh android --main
-
-      - name: Run Maestro variant topologies
-        if: matrix.mode == 'variants'
-        uses: reactivecircus/android-emulator-runner@v2.38.0
-        with:
-          api-level: "37.0"
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          force-avd-creation: false
-          cores: 4
-          ram-size: 6144M
-          heap-size: 576M
-          emulator-options:
-            -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
-            -no-boot-anim -camera-back none
-          disable-animations: true
-          # One line each: android-emulator-runner invokes each script line in its own shell.
+          # The runner executes each script line in its own shell.
           script: |
-            if [ "${{ matrix.run_spaces }}" = "true" ]; then DEV_ENV_PDS=spaces E2E_ARTIFACTS=$PWD/.maestro/artifacts/spaces E2E_FLOWS=logged-in/private-space.yaml bash hack/e2e-local.sh android --main; fi
-            if [ "${{ matrix.run_av1 }}" = "true" ]; then bash hack/e2e-local.sh android --av1; fi
-            if [ "${{ matrix.run_upstream }}" = "true" ]; then bash hack/e2e-local.sh android --upstream-station; fi
+            if [ "$E2E_MODE" = main ]; then bash hack/e2e-local.sh android --main; fi
+            if [ "$E2E_MODE" = spaces ]; then DEV_ENV_PDS=spaces E2E_ARTIFACTS="$PWD/.maestro/artifacts/spaces" E2E_FLOWS=logged-in/private-space.yaml bash hack/e2e-local.sh android --main; fi
+            if [ "$E2E_MODE" = av1 ]; then bash hack/e2e-local.sh android --av1; fi
+            if [ "$E2E_MODE" = upstream ]; then bash hack/e2e-local.sh android --upstream-station; fi
 
       - name: Upload Maestro artifacts
         if: failure()

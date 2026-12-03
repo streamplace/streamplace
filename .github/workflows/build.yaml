@@ -119,8 +119,10 @@ jobs:
       - name: Pack static native libraries for Go test job
         if: needs.plan.outputs.run_go_tests == 'true'
         run: |
-          find build-linux-amd64 -name '*.o' -delete
+          # Keep subproject .o files intact: Meson builds uninstalled static
+          # libraries as GNU ar thin archives referencing those objects.
           rm -rf build-linux-amd64/rust/streamplace-native/iroh build-linux-amd64/rust/streamplace-native/moq
+          rm -f build-linux-amd64/streamplace build-linux-amd64/streamplace.a build-linux-amd64/streamplace.tar.gz
           tar --zstd -cf /tmp/linux-amd64-test-deps.tar.zst \
             build-linux-amd64 subprojects .build js/app/dist js/web/dist js/streamplace/src/lexicons
 

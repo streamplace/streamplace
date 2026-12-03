@@ -1,0 +1,6 @@
+[wrap-git]
+directory = svt-av1
+url = https://gitlab.com/AOMediaCodec/SVT-AV1.git
+revision = 4ae9272b588a05ee6e77a43e8dfdac05f54c4ff0
+depth = 1
+method = cmake

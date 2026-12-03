@@ -2,8 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { parseArgs } from "node:util";
 import "source-map-support/register";
 import { generatePrivateKey } from "viem/accounts";
+import {
+  initDiscordPresence,
+  shutdownDiscordPresence,
+  updateDiscordPresence,
+  type DiscordPresence,
+} from "./discord";
 import getEnv from "./env";
-import makeNode, { getLogDir } from "./node";
+import makeNode, { getHTTPAddr, getInternalAddr, getLogDir } from "./node";
 import { configureStream, installPlugin, status as obsStatus } from "./obs";
 import runTests, { allTestNames } from "./tests/test-runner";
 import initUpdater from "./updater";
@@ -111,12 +117,12 @@ if (require("electron-squirrel-startup")) {
         app.quit();
       }
     });
-    const { skipNode, nodeFrontend, noUpdate } = getEnv();
+    const { skipNode, noUpdate } = getEnv();
     if (!noUpdate) {
       initUpdater();
     }
-    let loadAddr;
-    let obsServer = `http://${process.env.SP_HTTP_INTERNAL_ADDR ?? "127.0.0.1:39090"}`;
+    let loadAddr: string;
+    let obsServer = `http://${getInternalAddr(env)}`;
     // An external dev node (AQD_SKIP_NODE) is single-user only if told so.
     let singleUser = !!process.env.SP_UPSTREAM_STATION;
     if (!skipNode) {
@@ -124,15 +130,17 @@ if (require("electron-squirrel-startup")) {
       loadAddr = node.addr;
       obsServer = node.internalAddr;
       singleUser = node.singleUser;
-    }
-    const window = await makeWindow();
-
-    let startPath;
-    if (nodeFrontend) {
-      startPath = `${loadAddr}${path}`;
     } else {
-      startPath = `http://127.0.0.1:38081${path}`;
+      loadAddr = `http://${getHTTPAddr(env)}`;
     }
+    initDiscordPresence(loadAddr);
+    const window = await makeWindow();
+    // macOS keeps the app open with no window; don't leave a stale status.
+    window.once("closed", shutdownDiscordPresence);
+
+    // The node serves the bundled frontend in production and proxies the dev
+    // server in development; either way its own origin has the APIs.
+    const startPath = `${loadAddr}${path}`;
 
     // For the OBS setup screen and system-browser logins, through
     // SP_ELECTRON in preload.ts. Only the app's own pages may call them.
@@ -173,6 +181,10 @@ if (require("electron-squirrel-startup")) {
       }
       await shell.openExternal(url);
     });
+    handleIPC("discord:update", (presence: DiscordPresence) =>
+      updateDiscordPresence(presence),
+    );
+    app.once("before-quit", shutdownDiscordPresence);
 
     console.log(`opening ${startPath}`);
     window.loadURL(startPath);
@@ -185,7 +197,7 @@ if (require("electron-squirrel-startup")) {
   // Offers to install or update the bundled OBS plugin when OBS could load it.
   const offerObsPlugin = async (window: BrowserWindow, obsServer: string) => {
     const { obs, plugin, obsRunning } = await obsStatus(obsServer);
-    if (obs !== "installed" || plugin === "current") {
+    if (obs !== "installed" || plugin === "current" || plugin === "unbundled") {
       return;
     }
     const verb = plugin === "outdated" ? "Update" : "Install";

@@ -87,7 +87,6 @@ export const test = base.extend<{ desktop: Desktop }>({
       XDG_DATA_HOME: join(state, "data"),
       WEBPACK_SERVE: "true",
       AQD_SKIP_NODE: "false",
-      AQD_NODE_FRONTEND: "true",
       AQD_NO_UPDATE: "true",
       SP_UPSTREAM_STATION: `did:web:${new URL(process.env.UPSTREAM_STATION_URL!).hostname}`,
       SP_RELAY_HOST: process.env.ATMOQ_RELAY_URL!,

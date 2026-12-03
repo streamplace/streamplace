@@ -8,14 +8,12 @@ export default function getEnv() {
     return {
       isDev: false,
       skipNode: false,
-      nodeFrontend: true,
       updateBaseUrl,
     };
   }
   return {
-    isDev: process.env["WEBPACK_SERVE"] === "true",
+    isDev: true,
     skipNode: process.env["AQD_SKIP_NODE"] !== "false",
-    nodeFrontend: process.env["AQD_NODE_FRONTEND"] === "true",
     noUpdate: process.env["AQD_NO_UPDATE"] === "true",
     updateBaseUrl,
   };

@@ -39,18 +39,51 @@ const findExe = async (): Promise<string> => {
   return exe;
 };
 
+// Wildcard and localhost binds are reachable at 127.0.0.1, as the node's
+// advertised URL does.
+const connectAddr = (addr: string): string => {
+  const i = addr.lastIndexOf(":");
+  if (i === -1) {
+    return addr;
+  }
+  const host = addr.slice(0, i);
+  if (
+    host === "" ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "[::]"
+  ) {
+    return `127.0.0.1${addr.slice(i)}`;
+  }
+  return addr;
+};
+
+export const getHTTPAddr = (env: { [k: string]: string } = {}): string =>
+  connectAddr(
+    env.SP_HTTP_ADDR ?? process.env.SP_HTTP_ADDR ?? "127.0.0.1:38080",
+  );
+
+export const getInternalAddr = (env: { [k: string]: string } = {}): string =>
+  connectAddr(
+    env.SP_HTTP_INTERNAL_ADDR ??
+      process.env.SP_HTTP_INTERNAL_ADDR ??
+      "127.0.0.1:39090",
+  );
+
 export default async function makeNode(opts: {
   env: { [k: string]: string };
   autoQuit: boolean;
   logName?: string;
 }) {
   const exe = await findExe();
-  const addr =
+  const listenAddr =
     opts.env.SP_HTTP_ADDR ?? process.env.SP_HTTP_ADDR ?? "127.0.0.1:38080";
-  const internalAddr =
+  const addr = connectAddr(listenAddr);
+  const internalListenAddr =
     opts.env.SP_HTTP_INTERNAL_ADDR ??
     process.env.SP_HTTP_INTERNAL_ADDR ??
     "127.0.0.1:39090";
+  const internalAddr = connectAddr(internalListenAddr);
   // A single-user node: it indexes only the accounts logged into it, signs
   // them in and pushes their streams through the station, and takes their
   // firehose events from per-DID tracks on the station's MoQ relay. An empty
@@ -106,8 +139,8 @@ export default async function makeNode(opts: {
       ...process.env,
       SP_UPSTREAM_STATION: upstreamStation,
       ...(relayHost !== undefined && { SP_RELAY_HOST: relayHost }),
-      SP_HTTP_ADDR: addr,
-      SP_HTTP_INTERNAL_ADDR: internalAddr,
+      SP_HTTP_ADDR: listenAddr,
+      SP_HTTP_INTERNAL_ADDR: internalListenAddr,
       // Every listener on loopback by default: the node takes any valid
       // stream key, so it must only hear this machine's encoders.
       SP_RTMP_ADDR: process.env.SP_RTMP_ADDR ?? "127.0.0.1:1935",

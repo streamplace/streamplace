@@ -18,7 +18,7 @@ const run = promisify(execFile);
 
 export type ObsStatus = {
   obs: "absent" | "installed" | "flatpak";
-  plugin: "absent" | "outdated" | "current";
+  plugin: "absent" | "outdated" | "current" | "unbundled";
   obsRunning: boolean;
   bundledVersion: string;
   installedVersion?: string;
@@ -105,7 +105,7 @@ const readManifest = async (
 export const pluginState = async (bundled: string, root: string) => {
   const want = await readManifest(bundled);
   if (!want) {
-    throw new Error(`no OBS plugin bundled at ${bundled}`);
+    return { plugin: "unbundled" as const, bundledVersion: "" };
   }
   const installed = join(root, basename(bundled));
   if (!(await exists(installed))) {
@@ -128,8 +128,12 @@ export const installPluginDir = async (
   bundled: string,
   root: string,
 ): Promise<boolean> => {
-  if ((await pluginState(bundled, root)).plugin === "current") {
+  const state = await pluginState(bundled, root);
+  if (state.plugin === "current") {
     return false;
+  }
+  if (state.plugin === "unbundled") {
+    throw new Error(`no OBS plugin bundled at ${bundled}`);
   }
   await mkdir(root, { recursive: true });
   // Staged inside root, so swapping it in is a rename on one filesystem. OBS

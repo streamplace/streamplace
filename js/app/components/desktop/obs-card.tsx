@@ -13,7 +13,7 @@ import { useCallback, useEffect, useState } from "react";
 
 interface ObsStatus {
   obs: "absent" | "installed" | "flatpak";
-  plugin: "absent" | "outdated" | "current";
+  plugin: "absent" | "outdated" | "current" | "unbundled";
   obsRunning: boolean;
   bundledVersion: string;
   installedVersion?: string;
@@ -39,6 +39,8 @@ const describe = (s: ObsStatus): string => {
   if (s.obs === "absent") return "OBS isn't installed";
   if (s.obs === "flatpak")
     return "Flatpak OBS can't load the Streamplace plugin";
+  if (s.plugin === "unbundled")
+    return "Streamplace plugin isn't bundled in this build";
   if (s.plugin === "absent") return "Streamplace plugin not installed";
   if (s.plugin === "outdated") return "Streamplace plugin out of date";
   return "Streamplace plugin installed";
@@ -53,7 +55,12 @@ export function ObsCard() {
   const [busy, setBusy] = useState(false);
 
   const refresh = useCallback(async () => {
-    if (bridge) setStatus(await bridge.status());
+    if (!bridge) return;
+    try {
+      setStatus(await bridge.status());
+    } catch (error) {
+      console.error("Couldn't read OBS status", error);
+    }
   }, [bridge]);
   useEffect(() => {
     void refresh();
@@ -98,7 +105,8 @@ export function ObsCard() {
         : "Plugin installed.",
     );
 
-  const installable = status.obs === "installed";
+  const installable =
+    status.obs === "installed" && status.plugin !== "unbundled";
   return (
     <MenuContainer>
       <MenuLabel>OBS</MenuLabel>

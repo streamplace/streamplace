@@ -603,16 +603,19 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 	// Create a livestream record so the stream shows up in feeds; normally the
 	// app does this via place.stream.live.startLivestream when a user goes
 	// live. The node keeps lastSeenAt fresh on our behalf via
-	// SP_DEV_ACCOUNT_CREDS while segments are ingesting.
+	// SP_DEV_ACCOUNT_CREDS while segments are ingesting. The upstream topology
+	// leaves the main account pre-live: its scenarios publish it themselves.
 	now := time.Now().UTC().Format(util.ISO8601)
-	livestream := placestream.Livestream{
-		LexiconTypeID: "place.stream.livestream",
-		CreatedAt:     now,
-		LastSeenAt:    &now,
-		Title:         "e2e test stream",
-	}
-	if _, err := createRecord(ctx, xrpcc, "place.stream.livestream", out.Did, &livestream); err != nil {
-		return fmt.Errorf("create livestream record: %w", err)
+	if !upstream {
+		livestream := placestream.Livestream{
+			LexiconTypeID: "place.stream.livestream",
+			CreatedAt:     now,
+			LastSeenAt:    &now,
+			Title:         "e2e test stream",
+		}
+		if _, err := createRecord(ctx, xrpcc, "place.stream.livestream", out.Did, &livestream); err != nil {
+			return fmt.Errorf("create livestream record: %w", err)
+		}
 	}
 	// And a VOD, so flows have a video page to open. It has no source tracks:
 	// its metadata (title, author) loads, but there is nothing to play.
@@ -686,8 +689,8 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		vars += fmt.Sprintf("PDS_HTTPS_URL=%s\nE2E_PROXY_URL=%s\nE2E_TLS_SPKI=%s\nE2E_TLS_CA=%s\n",
 			tlsEnv.PDSURL(), tlsEnv.ProxyURL(), tlsEnv.spki, tlsEnv.caPath)
 		if local != nil {
-			vars += fmt.Sprintf("E2E_UPSTREAM_STATION=true\nUPSTREAM_STATION_URL=%s\nATMOQ_RELAY_URL=%s\nE2E_ATMOQ_LOG=%s\nE2E_LOCAL_DATA_DIR=%s\nE2E_STATION_DATA_DIR=%s\nE2E_LOCAL_PDS_AUDIT=%s\nUNRELATED_ACCOUNT_DID=%s\nUNRELATED_ACCOUNT_HANDLE=%s\nUNRELATED_ACCESS_JWT=%s\nE2E_PDS_INTERNAL_URL=%s\nE2E_PLC_URL=%s\n",
-				tlsEnv.StationURL(), bridgeURL, filepath.Join(tlsEnv.dir, "atmoq.log"), local.dataDir, dataDir, tlsEnv.auditPath, unrelated.did, unrelated.handle, unrelated.accessJWT, env.PDSURL, env.PLCURL)
+			vars += fmt.Sprintf("E2E_UPSTREAM_STATION=true\nUPSTREAM_STATION_URL=%s\nSTATION_HTTP_URL=http://%s\nATMOQ_RELAY_URL=%s\nE2E_ATMOQ_LOG=%s\nE2E_LOCAL_DATA_DIR=%s\nE2E_STATION_DATA_DIR=%s\nE2E_LOCAL_PDS_AUDIT=%s\nUNRELATED_ACCOUNT_DID=%s\nUNRELATED_ACCOUNT_HANDLE=%s\nUNRELATED_ACCESS_JWT=%s\nE2E_PDS_INTERNAL_URL=%s\nE2E_PLC_URL=%s\n",
+				tlsEnv.StationURL(), httpAddr, bridgeURL, filepath.Join(tlsEnv.dir, "atmoq.log"), local.dataDir, dataDir, tlsEnv.auditPath, unrelated.did, unrelated.handle, unrelated.accessJWT, env.PDSURL, env.PLCURL)
 		} else {
 			vars += fmt.Sprintf("SERVER_HTTPS_URL=%s\n", tlsEnv.StationURL())
 		}
@@ -771,7 +774,7 @@ func loopE2EIngest(ctx context.Context, ingest, endpoint, streamKey, fixture str
 			}
 			err = whip.WHIP(ctx)
 		}
-		if err != nil && ctx.Err() == nil {
+		if ctx.Err() == nil {
 			log.Log(ctx, "test stream ended, restarting", "ingest", ingest, "err", err)
 		}
 		// Brief pause between restarts so we don't spin on errors.

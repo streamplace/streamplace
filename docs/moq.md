@@ -140,13 +140,15 @@ A node that cannot be reached, one beside a streamer's encoder behind NAT,
 pushes instead of waiting to be pulled from. For each `--peers` entry it
 keeps one session open for as long as it runs, publishing the streams it
 is ingesting: each is announced, one broadcast per streamer DID, once its
-first published segment's tracks are in the catalog, until the stream
-session times out, its tracks served from the bus exactly as the listener
-serves them. The peer gives every incoming session its own origin, so a
-pushed announcement never becomes a route it serves; it pulls each
-announced stream's source tracks from that session and validates them
-exactly as it would a pull, and ignores
-announcements past 32 streams or that are not DIDs. It takes no renditions
+first eligible source segment's tracks are in the catalog, until the stream
+session times out. Single-user nodes (`--upstream-station`) push signed
+unpublished source segments too, so the owner can preview and start the
+livestream on the station. Other push senders, public MoQ pulls, and
+WebSocket syndication still wait for published segments. The peer gives each
+incoming session its own origin, so a pushed announcement never becomes a
+public route; it pulls source tracks from that session and validates them
+exactly as it would a pull. It ignores announcements past 32 streams or
+that are not DIDs. It takes no renditions
 from a pusher, whose signer could be anyone: as the stream's origin it mints
 its own. A pushed stream is a replicated stream on
 the peer (`Local: false`); while it flows the peer writes itself into the
@@ -194,9 +196,9 @@ origin, so renditions minted anywhere else would reach nobody but that
 node's own viewers; and a pull replica, seconds behind, that took the
 recording over would record again segments its predecessor had saved. A
 recorder completes its current object when the stream stops being
-published, so the recording can be finalized at once: an ingest node on its
-first unpublished segment, a push receiver, which is pushed no unpublished
-segments, on seeing the streamer's livestream record end.
+published, so the recording can be finalized at once: on the first
+unpublished segment when the recorder receives one, or on seeing the
+streamer's livestream record end.
 
 A pusher whose `--peers` names two nodes of one station gives that station
 two origins, of which one transcodes. The other gets the renditions only by

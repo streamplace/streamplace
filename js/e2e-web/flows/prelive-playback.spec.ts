@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { loginThroughPds } from "./login";
+import { expectPlaying } from "./playback";
 
 // The harness's second account streams with no livestream record (pre-live).
 function preliveAccount() {
@@ -19,30 +20,6 @@ function preliveAccount() {
     handle: handle!,
     password: password!,
   };
-}
-
-// The page's video is playing, not just holding a decoded frame.
-async function expectPlaying(page: Page) {
-  const video = page.locator("video").first();
-  await expect
-    .poll(
-      () =>
-        video.evaluate(
-          (v: HTMLVideoElement) =>
-            new Promise<boolean>((resolve) => {
-              const start = v.currentTime;
-              setTimeout(
-                () =>
-                  resolve(
-                    !v.paused && v.readyState >= 2 && v.currentTime > start,
-                  ),
-                1500,
-              );
-            }),
-        ),
-      { timeout: 60_000 },
-    )
-    .toBe(true);
 }
 
 // Native counterpart: .maestro/logged-out/prelive-hidden.yaml. The harness's

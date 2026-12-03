@@ -291,6 +291,48 @@ Chat submission waits for the restored OAuth session and initial streamer
 profile; Enter during initialization leaves the draft intact rather than
 clearing a message that cannot yet be sent.
 
+The main account starts this topology with no livestream record, so the harness
+encoder streams pre-live into the local node, which signs it unpublished and
+pushes it to the station. Global setup logs in once so the local node indexes
+the account (and its stream key), waits for that sync, and logs out again.
+The first scenario, "a pre-live source stays private on the station until the
+dashboard publishes it", then:
+
+1. ends any open livestream through the PDS (the retry starting point) and logs
+   in at the local node, as the Desktop user whose subscription lets it learn
+   of the record and sign published segments;
+2. logs in at the station as the owner, opens `/live` and requires real
+   WebRTC frames (`srcObject` is a `MediaStream`; the video's clock advances);
+3. checks from a separate anonymous context that the station answers the
+   playlist 404 and lists no live user;
+4. fills the title and presses Start Livestream on the station dashboard;
+5. waits for the anonymous view to turn public, then plays it over WebRTC and
+   HLS with real frames, and requires the harness log to show no encoder
+   restart in between ("test stream ended, restarting");
+6. requires the local node's own feed to list it, then logs out of the local node
+   so the next scenario's final-user revoke still cancels the DID track.
+
+The renewal/restart scenario starts by ensuring an open livestream through the
+PDS, so it runs alone as well as after the first.
+
+Focused runs, inside the builder after `make app && make dev`:
+
+```bash
+SP_E2E_ATMOQ_BIN=/path/to/atmoq hack/e2e-web-local.sh --upstream-station -- \
+  upstream-station.spec.ts -g "pre-live source stays private"
+# only the second scenario (creates its own livestream record):
+SP_E2E_ATMOQ_BIN=/path/to/atmoq hack/e2e-web-local.sh --upstream-station -- \
+  upstream-station.spec.ts -g "local login, isolated DPoP"
+```
+
+Edge cases: a CI retry of the first scenario ends the previous attempt's
+livestream and waits for the station to hide the stream again before it
+starts. The encoder check counts log lines, so a fixture shorter than the run
+would fail it. The dashboard record opts out of the idle timeout so it cannot
+end itself mid-suite. Not covered here: eviction of older owner sessions (see
+`prelive-playback.spec.ts`), pre-live data reaching the harness's MoQ peers,
+and the packaged Electron Desktop app.
+
 Prerequisites additionally include Python 3 with SQLite support (for fixture
 inspection), a POSIX shell with `mkfifo`, free loopback HTTPS/TCP/UDP ports, and
 the HTTPS DNS/trust prerequisites above. The FIFO, child process groups, TLS

@@ -404,16 +404,26 @@ CA. The harness prints local/station/MoQ URLs, and uses actual per-DID QUIC
 subscriptions rather than a mock firehose.
 
 `setup/oauth-login.yaml` completes the local → HTTPS station → PDS consent
-chain. Upstream mode defers fixture go-live until this login, so its first-card
-wait allows 60 seconds for initial segments and the existing 30-second feed-cache
-TTL; standalone setup has already established go-live and retains its 30-second
-wait. `logged-in/upstream-station.yaml` performs an authenticated chat write,
-kills/relaunches the app, checks indexed history rather than an optimistic
-bubble, and writes again with the restored OAuth session. It is platform-neutral
-and uses the same semantic selectors on Android and iOS. Browser coverage adds
-transport audits, renewal, the actual Go-node restart and final-user revocation
-checks; native coverage is login/write/app-relaunch, not a claim those lower-level
-assertions were run on a device.
+chain; its stream-card and chat steps are skipped in upstream mode, which has
+nothing published yet. The harness gives the account no livestream record there:
+its encoder streams pre-live into the local (Desktop-mode) node, which pushes to
+the station. `logged-in/upstream-station.yaml` then:
+
+1. checks from the host that the station hides the unpublished stream from an
+   anonymous viewer (`upstream-station.js`, step `hidden`);
+2. opens the live dashboard and waits for `player-video`, the owner's private
+   preview on the app's node;
+3. starts the livestream from the dashboard's standalone form without touching
+   the encoder, then requires the public live list and an anonymous HLS master
+   playlist on the station (step `public`, via its plain-HTTP `STATION_HTTP_URL`);
+4. opens the now-public stream, waits for playback, then verifies chat and
+   indexed history across relaunches with the restored OAuth session.
+
+It is platform-neutral and uses the same semantic selectors on Android and iOS.
+The app is pointed at the local node, so the station's own dashboard preview is
+browser-only coverage; the browser suite also adds transport audits, renewal,
+the actual Go-node restart and final-user revocation checks. Native coverage is
+not a claim those lower-level assertions were run on a device.
 
 ### iOS Simulator (macOS required)
 

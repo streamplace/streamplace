@@ -6,18 +6,66 @@ tags:
 # SERVER_URL is the local HTTP loopback node, not the HTTPS station. Android
 # uses adb reverse; iOS Simulator reaches host loopback directly. Both hop
 # through the station's HTTPS OAuth and the PDS's genuine consent pages.
+# The harness starts this account with no livestream record: its encoder
+# streams pre-live into the local (Desktop-mode) node, which pushes it to the
+# station. Web counterpart: js/e2e-web/flows/upstream-station.spec.ts, which
+# also drives the station's own dashboard; this app is pointed at the local
+# node, so station-side checks run on the host (upstream-station.js).
 - assertTrue: ${E2E_UPSTREAM_STATION == "true"}
 - stopApp
-- launchApp
+- runScript:
+    file: upstream-station.js
+    env:
+      STEP: hidden
+# The owner's dashboard plays the unpublished stream on the local node.
+- openLink: "${APP_ID}://live"
 - extendedWaitUntil:
     visible:
-      id: "home-stream-card"
-    timeout: 60000
+      id: "player-video"
+    timeout: 90000
+- takeScreenshot: upstream-station-prelive-preview
+# The same form without the tab bar covering its primary action.
+- openLink: "${APP_ID}://widgets/livestream"
+- scrollUntilVisible:
+    element:
+      text: "Enter your stream title..."
+- tapOn:
+    text: "Enter your stream title..."
+- inputText: "e2e test stream"
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      text: "Start Livestream!"
+- tapOn:
+    text: "Start Livestream!"
+    enabled: true
+- extendedWaitUntil:
+    visible:
+      text: "Update Livestream!"
+    timeout: 30000
+# The local feed lists it too. Relaunching refetches it past the feed cache.
+- retry:
+    maxRetries: 3
+    commands:
+      - stopApp
+      - launchApp
+      - extendedWaitUntil:
+          visible:
+            id: "home-stream-card"
+          timeout: 30000
+      - runScript:
+          file: upstream-station.js
+          env:
+            STEP: public
 - tapOn:
     id: "home-stream-card"
 - extendedWaitUntil:
     visible:
       text: ".*e2e test stream.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
     timeout: 30000
 - tapOn:
     id: "chat-input"

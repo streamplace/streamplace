@@ -22,10 +22,13 @@
 # with its own EXIT work calls e2e_harness_stop from its trap instead.
 # SERVER_INTERNAL_URL is the selected node's private HTTP listener for fMP4 ingest.
 # Upstream mode (SP_E2E_UPSTREAM_STATION=true) additionally exports the local
-# node SERVER_URL, UPSTREAM_STATION_URL, ATMOQ_RELAY_URL and private fixture
-# paths used by the scoped-indexing/lifecycle tests. SP_E2E_ATMOQ_BIN selects
-# the real released bridge executable. E2E_CONTROL_FIFO feeds harness stdin;
-# writing restart-local restarts only this run's local node.
+# node SERVER_URL, UPSTREAM_STATION_URL, STATION_HTTP_URL (the station's
+# plain-HTTP listener, for host-side scripts that cannot trust the harness CA),
+# ATMOQ_RELAY_URL and private fixture paths used by the scoped-indexing and
+# lifecycle tests. The main account has no livestream record there: it streams
+# pre-live until a scenario publishes it. SP_E2E_ATMOQ_BIN selects the real
+# released bridge executable. E2E_CONTROL_FIFO feeds harness stdin; writing
+# restart-local restarts only this run's local node.
 # SP_E2E_INGEST (whip, fmp4, none) and SP_E2E_VIDEO (h264, av1) pick how and
 # what the harness streams; see `streamplace e2e --help`.
 # SP_E2E_SINGLE_STATION omits the pull/push peers and the pre-live stream.
@@ -154,7 +157,7 @@ e2e_harness_start() {
   export E2E_LOGFILE
   # only set in HTTPS mode
   export SERVER_HTTPS_URL PDS_HTTPS_URL E2E_PROXY_URL E2E_TLS_SPKI E2E_TLS_CA
-  export E2E_UPSTREAM_STATION UPSTREAM_STATION_URL ATMOQ_RELAY_URL E2E_ATMOQ_LOG
+  export E2E_UPSTREAM_STATION UPSTREAM_STATION_URL STATION_HTTP_URL ATMOQ_RELAY_URL E2E_ATMOQ_LOG
   export E2E_LOCAL_DATA_DIR E2E_LOCAL_PDS_AUDIT E2E_STATION_DATA_DIR
   export UNRELATED_ACCOUNT_DID UNRELATED_ACCOUNT_HANDLE UNRELATED_ACCESS_JWT E2E_PDS_INTERNAL_URL E2E_PLC_URL
   if [ "${E2E_UPSTREAM_STATION:-}" = true ]; then

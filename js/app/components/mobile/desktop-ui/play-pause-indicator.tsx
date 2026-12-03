@@ -73,6 +73,7 @@ export function PlayPauseIndicator() {
 
   return (
     <Animated.View
+      testID="play-pause-indicator"
       style={[
         {
           position: "absolute",

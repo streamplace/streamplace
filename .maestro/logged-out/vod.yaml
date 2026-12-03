@@ -38,3 +38,39 @@ appId: ${APP_ID}
     text: "0:0[1-9]|0:[1-5][0-9]|[1-9][0-9]*:[0-5][0-9]"
     leftOf: "/"
 - takeScreenshot: vod-paused
+# Drag the paused seek bar from its middle, where a tap would seek, toward
+# Maestro's swipe end at 90% of the screen width.
+- swipe:
+    from:
+      text: "Playback position"
+    direction: RIGHT
+    duration: 800
+# Maestro can't observe mid-swipe; the scrub preview must be gone on release.
+- assertNotVisible:
+    id: "seek-bar-preview"
+# The 7:18 fixture should land around 6:41, not the midpoint.
+- extendedWaitUntil:
+    visible:
+      text: "6:[0-5][0-9]|7:0[0-9]"
+      leftOf: "/"
+    timeout: 10000
+- copyTextFrom:
+    text: "6:[0-5][0-9]|7:0[0-9]"
+    leftOf: "/"
+- evalScript: ${output.scrubbedTo = maestro.copiedText}
+# Still paused: the position holds through a window it would tick in.
+- extendedWaitUntil:
+    notVisible:
+      text: "^${output.scrubbedTo}$"
+      leftOf: "/"
+    timeout: 3000
+    optional: true
+- assertVisible:
+    text: "^${output.scrubbedTo}$"
+    leftOf: "/"
+- assertVisible: "Play"
+- takeScreenshot: vod-scrubbed
+- takeScreenshot:
+    path: vod-seek-track
+    cropOn:
+      text: "Playback position"

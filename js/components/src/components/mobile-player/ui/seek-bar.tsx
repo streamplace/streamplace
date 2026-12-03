@@ -451,6 +451,7 @@ export function SeekBar({
               />
             )}
             <View
+              testID="seek-bar-progress"
               style={{
                 position: "absolute",
                 top: 0,

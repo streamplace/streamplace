@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { setTimeout } from "node:timers/promises";
 
 // The harness publishes a VOD titled "e2e test video" for the test account
 // (pkg/cmd/e2e.go: the harness fixture, playable) and exports its AT URI as
@@ -7,6 +8,8 @@ import { expect, test } from "@playwright/test";
 // videos apart.
 const VIDEO_URI = process.env.VIDEO_URI!;
 const VIDEO_TITLE = "e2e test video";
+const STREAMPLACE_PINK = "rgb(233, 85, 194)";
+const SEEK_EDGE_SNAP = 8;
 // The HTTPS harness only permits HTTPS OAuth redirects during app initialization.
 const APP_URL = process.env.SERVER_HTTPS_URL ?? process.env.SERVER_URL;
 const videoPath = () =>
@@ -135,6 +138,397 @@ test("vod: hovering the seek bar previews the storyboard frame", async ({
     )
     .toBeGreaterThan(0);
 });
+
+// Desktop mouse gestures only; native touch taps toggle the controls instead.
+test("vod: desktop click and fullscreen gestures", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${APP_URL}${videoPath()}`);
+  const surface = page.getByTestId("desktop-player-surface");
+  const controls = page.getByTestId("desktop-player-controls");
+  const video = page.locator("video").first();
+  const fullscreen = page.locator(":fullscreen");
+  const paused = () => video.evaluate((el: HTMLVideoElement) => el.paused);
+  await expect(surface).toBeVisible();
+  await expect
+    .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime))
+    .toBeGreaterThan(0);
+  await expect.poll(paused).toBe(false);
+
+  const box = await surface.boundingBox();
+  if (!box) throw new Error("Desktop player surface has no bounds");
+  // Stay clear of the center unmute prompt and the control bars.
+  const x = box.x + box.width / 4;
+  const y = box.y + box.height / 2;
+  const clickWithoutMoving = async () => {
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await page.mouse.move(x, y);
+  await clickWithoutMoving();
+  // 350ms is outside the new 250ms double-click window but inside the old 500ms.
+  const resumeDelay = setTimeout(350);
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(true);
+  await expect(fullscreen).toHaveCount(0);
+  await resumeDelay;
+  await clickWithoutMoving();
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(false);
+  await expect(fullscreen).toHaveCount(0);
+
+  // Leave the pointer in place so the click, not a hover, reveals the controls.
+  await expect(controls).toHaveAttribute("aria-hidden", "true");
+  await expect(fullscreen).toHaveCount(0);
+  await expect.poll(paused).toBe(false);
+  await clickWithoutMoving();
+  await expect.poll(paused, { timeout: 250, intervals: [15] }).toBe(true);
+  const play = controls.getByRole("button", { name: "Play", exact: true });
+  await expect(play).toBeVisible();
+
+  // The hidden-controls click is not part of the next double-click.
+  await setTimeout(350);
+  await page.mouse.dblclick(x, y);
+  await expect(fullscreen.getByTestId("desktop-player-surface")).toBeVisible();
+  await expect.poll(paused).toBe(true);
+  await fullscreen.getByLabel("Exit fullscreen").click();
+  await expect(fullscreen).toHaveCount(0);
+
+  await play.click();
+  await expect.poll(paused).toBe(false);
+  await page.mouse.dblclick(x, y);
+  await expect(fullscreen.getByTestId("desktop-player-surface")).toBeVisible();
+  await expect.poll(paused).toBe(false);
+});
+
+for (const mobile of [false, true]) {
+  test(`vod: ${mobile ? "mobile web" : "desktop"} seek shows loading without changing playback`, async ({
+    page,
+  }) => {
+    if (!mobile) {
+      const response = await page.request.get(
+        "/xrpc/place.stream.branding.getBranding",
+      );
+      expect(response.ok()).toBe(true);
+      const { assets } = (await response.json()) as {
+        assets: { key: string; data?: string }[];
+      };
+      expect(
+        assets.filter(
+          ({ key, data }) =>
+            (key === "primaryColor" || key === "accentColor") && data,
+        ),
+      ).toEqual([]);
+    }
+    await page.setViewportSize(
+      mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    );
+    // Keep the real media on HTTP so we can hold its range requests mid-seek.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "WebTransport", { value: undefined });
+    });
+    let holdRanges: Promise<void> | undefined;
+    await page.route(
+      "**/xrpc/place.stream.playback.getVideoBlob?**",
+      async (route) => {
+        await holdRanges;
+        await route.continue();
+      },
+    );
+    await page.goto(`${APP_URL}${videoPath()}`);
+    const video = page.locator("video").first();
+    const seekBar = page.getByLabel("Playback position", { exact: true });
+    const loading = page.getByTestId("viewer-loading");
+    const indicator = page.getByTestId("play-pause-indicator");
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    const pause = page.getByRole("button", { name: "Pause", exact: true });
+    await expect
+      .poll(() =>
+        video.evaluate(
+          (el: HTMLVideoElement) => !el.paused && el.currentTime > 0,
+        ),
+      )
+      .toBe(true);
+    await expect(loading).toHaveCount(0);
+    await expect(page.getByTestId("seek-bar-progress")).toHaveCSS(
+      "background-color",
+      STREAMPLACE_PINK,
+    );
+
+    for (const paused of [false, true]) {
+      await test.step(`seek while ${paused ? "paused" : "playing"}`, async () => {
+        const fraction = paused ? 0.75 : 0.4;
+        if (paused) await pause.click();
+        await expect(paused ? play : pause).toBeVisible();
+        if (!mobile) await expect(indicator).toHaveCSS("opacity", "0");
+        const { target, bufferedEnd } = await video.evaluate(
+          (el: HTMLVideoElement, fraction) => ({
+            target: el.duration * fraction,
+            bufferedEnd: el.buffered.end(el.buffered.length - 1),
+          }),
+          fraction,
+        );
+        expect(target).toBeGreaterThan(bufferedEnd);
+        const box = await seekBar.boundingBox();
+        if (!box) throw new Error("Playback position has no bounds");
+        // Sample rendered opacity, so even a brief overlay flash fails.
+        const sampleCue = mobile
+          ? undefined
+          : await indicator.evaluateHandle((el) => {
+              let peak = 0;
+              let frame: number;
+              const sample = () => {
+                peak = Math.max(peak, Number(getComputedStyle(el).opacity));
+                frame = requestAnimationFrame(sample);
+              };
+              sample();
+              return () => {
+                cancelAnimationFrame(frame);
+                return peak;
+              };
+            });
+        const ranges = Promise.withResolvers<void>();
+        holdRanges = ranges.promise;
+        try {
+          const x =
+            SEEK_EDGE_SNAP + (box.width - 2 * SEEK_EDGE_SNAP) * fraction;
+          const position = { x, y: box.height / 2 };
+          // Hovering ahead of the playhead used to steal pointer capture.
+          await seekBar.hover({ position });
+          await expect(page.getByTestId("seek-bar-preview")).toBeVisible();
+          await seekBar.click({ position });
+          await expect
+            .poll(() =>
+              loading.evaluateAll((elements) =>
+                elements.some(
+                  (el) => Number(getComputedStyle(el).opacity) > 0.9,
+                ),
+              ),
+            )
+            .toBe(true);
+          await expect(
+            loading.getByRole("progressbar").first().locator("circle").last(),
+          ).toHaveCSS("stroke", STREAMPLACE_PINK);
+          if (paused) await expect(play).toBeVisible();
+        } finally {
+          holdRanges = undefined;
+          ranges.resolve();
+        }
+        await expect(loading).toHaveCount(0);
+        await expect
+          .poll(() =>
+            video.evaluate(
+              (el: HTMLVideoElement, target) => ({
+                landed: !el.seeking && Math.abs(el.currentTime - target) < 5,
+                paused: el.paused,
+              }),
+              target,
+            ),
+          )
+          .toEqual({ landed: true, paused });
+        await expect(paused ? play : pause).toBeVisible();
+        if (sampleCue) {
+          expect(await sampleCue.evaluate((stop) => stop())).toBe(0);
+          await sampleCue.dispose();
+        }
+      });
+    }
+  });
+}
+
+for (const storyboard of [true, false]) {
+  test(`vod: timeline preview ${storyboard ? "with storyboard" : "without storyboard"}`, async ({
+    page,
+  }) => {
+    const manifest = "/xrpc/place.stream.playback.getVideoStoryboard";
+    const sheet = "/vod-storyboard/test-sheet.svg";
+    const frameWidth = 160;
+    const durationGate = Promise.withResolvers<number>();
+    await page.route(`**${manifest}?**`, async (route) => {
+      if (!storyboard) {
+        await route.fulfill({ status: 404 });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          interval: Math.ceil((await durationGate.promise) / 3),
+          offsetMs: 0,
+          width: frameWidth,
+          height: 90,
+          cols: 3,
+          rows: 1,
+          count: 3,
+          sheets: [sheet],
+        },
+      });
+    });
+    await page.route(`**${sheet}`, (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="90"><path fill="red" d="M0 0h160v90H0z"/><path fill="blue" d="M160 0h160v90H160z"/><path fill="green" d="M320 0h160v90H320z"/></svg>',
+      }),
+    );
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const fixtureResponse = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === (storyboard ? sheet : manifest) &&
+        response.status() === (storyboard ? 200 : 404),
+    );
+    await page.goto(`${APP_URL}${videoPath()}`);
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    const video = page.locator("video").first();
+    await expect(video).toHaveJSProperty("paused", true);
+    const seekBar = page.getByLabel("Playback position", { exact: true });
+    const duration = Number(await seekBar.getAttribute("aria-valuemax"));
+    expect(duration).toBeGreaterThan(0);
+    durationGate.resolve(duration);
+    await fixtureResponse;
+    const bar = await seekBar.boundingBox();
+    if (!bar) throw new Error("Playback position has no bounds");
+    const preview = page.getByTestId("seek-bar-preview");
+    const thumb = page.getByTestId("seek-bar-preview-thumb");
+    const centerY = bar.y + bar.height / 2;
+    const activeWidth = bar.width - 2 * SEEK_EDGE_SNAP;
+    const tolerance = 1 + (2 * duration) / activeWidth;
+    const move = (fraction: number, dy = 0) =>
+      page.mouse.move(
+        bar.x + SEEK_EDGE_SNAP + activeWidth * fraction,
+        centerY + dy,
+        { steps: 5 },
+      );
+    const expectTime = async (fraction: number) => {
+      await expect
+        .poll(async () => {
+          const timestamp = (await preview.innerText())
+            .split(":")
+            .reduce((seconds, part) => seconds * 60 + Number(part), 0);
+          return Math.abs(timestamp - duration * fraction);
+        })
+        .toBeLessThanOrEqual(tolerance);
+    };
+    await move(0.5, 10); // Below the painted track, inside the larger hit target.
+    if (!storyboard) {
+      await expectTime(0.5);
+      await expect(thumb).toHaveCount(0);
+      return;
+    }
+
+    for (const [fraction, col] of [
+      [0.5, 1],
+      [0.002, 0],
+      [0.998, 2],
+    ]) {
+      if (col !== 1) await move(fraction);
+      await expectTime(fraction);
+      await expect
+        .poll(() =>
+          thumb.evaluate((el) => {
+            const frame = el.getBoundingClientRect();
+            const sprite = el.firstElementChild!.getBoundingClientRect();
+            return Math.round(sprite.x - frame.x - el.clientLeft);
+          }),
+        )
+        .toBe(0 - col * frameWidth);
+      const card = await preview.boundingBox();
+      if (!card) throw new Error("Storyboard preview has no bounds");
+      const expectedAnchor =
+        bar.x + (bar.width * col) / 2 + SEEK_EDGE_SNAP * (1 - col);
+      const actualAnchor = card.x + (card.width * col) / 2;
+      expect(Math.abs(actualAnchor - expectedAnchor)).toBeLessThan(2);
+      expect(card.y + card.height).toBeLessThan(centerY);
+    }
+    // The preview follows a drag, but video only seeks when released.
+    const before = await video.evaluate(
+      (el: HTMLVideoElement) => el.currentTime,
+    );
+    await move(0.2);
+    await page.mouse.down();
+    await move(0.5);
+    await expectTime(0.5);
+    await move(0.9);
+    await expectTime(0.9);
+    expect(await video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBe(
+      before,
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        video.evaluate(
+          (el: HTMLVideoElement, target) => Math.abs(el.currentTime - target),
+          duration * 0.9,
+        ),
+      )
+      .toBeLessThanOrEqual(tolerance);
+    // Mouseup may leave an active hover; leaving the bar dismisses it.
+    await page.mouse.move(bar.x + bar.width / 2, bar.y - 20);
+    await expect(preview).toHaveCount(0);
+  });
+}
+
+for (const mobile of [false, true]) {
+  test(`vod: ${mobile ? "mobile web" : "desktop"} timeline expands across the player and snaps to the ends`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(
+      mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+    );
+    await page.goto(`${APP_URL}${videoPath()}`);
+    const video = page.locator("video").first();
+    const play = page.getByRole("button", { name: "Play", exact: true });
+    const track = page.getByTestId("seek-bar-track");
+    const preview = page.getByTestId("seek-bar-preview");
+    await expect
+      .poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime))
+      .toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await expect(play).toBeVisible();
+    await expect(track).toHaveCSS("height", "4px");
+    const frame = await video.boundingBox();
+    const bar = await track.boundingBox();
+    if (!frame || !bar) throw new Error("Player or timeline has no bounds");
+    expect(Math.abs(bar.width - frame.width)).toBeLessThan(1);
+    expect(Math.abs(bar.x - frame.x)).toBeLessThan(1);
+
+    const y = bar.y + bar.height / 2;
+    await page.mouse.move(bar.x + 4, y);
+    await expect(track).toHaveCSS("height", "8px");
+    await expect(preview).toHaveText("0:00");
+    const card = await preview.boundingBox();
+    if (!card) throw new Error("Timeline preview has no bounds");
+    expect(card.x).toBeGreaterThanOrEqual(frame.x);
+    expect(card.x + card.width).toBeLessThanOrEqual(frame.x + frame.width);
+    await page.mouse.click(bar.x + 4, y);
+    await expect(video).toHaveJSProperty("currentTime", 0);
+
+    await page.mouse.move(
+      frame.x + frame.width / 3,
+      frame.y + frame.height / 2,
+    );
+    await expect(track).toHaveCSS("height", "4px");
+    await expect(preview).toHaveCount(0);
+
+    // Seeking to the end must retain the duration with the final segment absent.
+    await play.click();
+    await expect(video).toHaveJSProperty("paused", false);
+    const { duration, bufferedEnd } = await video.evaluate(
+      (el: HTMLVideoElement) => ({
+        duration: el.duration,
+        bufferedEnd: el.buffered.end(el.buffered.length - 1),
+      }),
+    );
+    expect(bufferedEnd).toBeLessThan(duration - 1);
+    await page.mouse.click(bar.x + bar.width - 2, y);
+    await expect
+      .poll(() =>
+        video.evaluate(
+          (el: HTMLVideoElement, end) => ({
+            ended: el.ended,
+            durationPreserved: Math.abs(el.duration - end) < 0.001,
+            landed: Math.abs(el.currentTime - end) < 0.1,
+          }),
+          duration,
+        ),
+      )
+      .toEqual({ ended: true, durationPreserved: true, landed: true });
+  });
+}
 
 test("vod: the page's own video shows a frame without the app bundle", async ({
   page,

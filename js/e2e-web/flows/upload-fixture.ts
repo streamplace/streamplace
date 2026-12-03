@@ -2,8 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { loginThroughPds } from "./login";
 
 // Upload the harness fixture through the app's own /upload workflow and return
-// the published video's watch path. The harness's built-in test VOD has no
-// source tracks, so flows that need real media upload E2E_FIXTURE_MP4 this way.
+// the watch path for tests that need a newly published VOD.
 //
 // Needs the harness's HTTPS mode: the upload is a signed-in OAuth flow.
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;

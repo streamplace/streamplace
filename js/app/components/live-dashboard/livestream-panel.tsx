@@ -840,6 +840,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
                     ]}
                   >
                     <Checkbox
+                      testID="live-create-bluesky-post"
                       checked={createPost && canPostToBluesky}
                       onCheckedChange={(checked) => setCreatePost(checked)}
                       disabled={!canPostToBluesky}

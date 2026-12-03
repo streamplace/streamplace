@@ -82,6 +82,45 @@ func TestGetSessionByDIDWithScope(t *testing.T) {
 		got, err = state.GetSessionByDIDWithScope(legacyDID, scopeBskyActorStatus)
 		require.NoError(t, err)
 		require.Equal(t, "jkt-legacy", got.DownstreamDPoPJKT)
+
+		// Tranquil PDS / alternative scope syntaxes match semantically
+		tranquilDID := "did:plc:tranquil"
+		tranquilPositional := &oatproxy.OAuthSession{
+			DID:               tranquilDID,
+			DownstreamDPoPJKT: "jkt-tranquil-pos",
+			DownstreamScope:   "atproto repo?collection=app.bsky.actor.status",
+			UpstreamScope:     "atproto blob:*/* repo:app.bsky.feed.post?action=create repo:app.bsky.actor.status",
+		}
+		require.NoError(t, state.CreateOAuthSession("jkt-tranquil-pos", tranquilPositional))
+		got, err = state.GetSessionByDIDWithScope(tranquilDID, scopeBskyActorStatus)
+		require.NoError(t, err)
+		require.Equal(t, "jkt-tranquil-pos", got.DownstreamDPoPJKT)
+		got, err = state.GetSessionByDIDWithScope(tranquilDID, scopeBskyPostCreate)
+		require.NoError(t, err)
+		require.Equal(t, "jkt-tranquil-pos", got.DownstreamDPoPJKT)
+
+		// split individual action scopes satisfy the full collection scope
+		splitDID := "did:plc:splitactions"
+		splitSession := &oatproxy.OAuthSession{
+			DID:               splitDID,
+			DownstreamDPoPJKT: "jkt-split",
+			UpstreamScope:     "atproto repo:app.bsky.actor.status?action=create repo:app.bsky.actor.status?action=update repo:app.bsky.actor.status?action=delete",
+		}
+		require.NoError(t, state.CreateOAuthSession("jkt-split", splitSession))
+		got, err = state.GetSessionByDIDWithScope(splitDID, scopeBskyActorStatus)
+		require.NoError(t, err)
+		require.Equal(t, "jkt-split", got.DownstreamDPoPJKT)
+
+		// partial actions (missing delete) must not satisfy full actor.status
+		partialDID := "did:plc:partialactions"
+		partialSession := &oatproxy.OAuthSession{
+			DID:               partialDID,
+			DownstreamDPoPJKT: "jkt-partial",
+			UpstreamScope:     "atproto repo:app.bsky.actor.status?action=create repo:app.bsky.actor.status?action=update",
+		}
+		require.NoError(t, state.CreateOAuthSession("jkt-partial", partialSession))
+		_, err = state.GetSessionByDIDWithScope(partialDID, scopeBskyActorStatus)
+		require.ErrorIs(t, err, ErrNoSessionWithScope)
 	})
 }
 

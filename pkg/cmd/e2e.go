@@ -97,6 +97,11 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 				Usage:   "omit the MoQ replication peers and pre-live stream",
 				Sources: urfavecli.EnvVars("SP_E2E_SINGLE_STATION"),
 			},
+			&urfavecli.BoolFlag{
+				Name:    "no-peers",
+				Usage:   "omit the MoQ replication peer/push nodes while keeping the pre-live stream",
+				Sources: urfavecli.EnvVars("SP_E2E_NO_PEERS"),
+			},
 			&urfavecli.StringFlag{
 				Name:    "atmoq-bin",
 				Usage:   "path to the released atmoq binary used in upstream mode",
@@ -185,7 +190,7 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 			default:
 				return fmt.Errorf("--video must be h264 or av1, not %q", video)
 			}
-			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("upstream-station"), cmd.String("atmoq-bin"))
+			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("no-peers"), cmd.Bool("upstream-station"), cmd.String("atmoq-bin"))
 		},
 	}
 }
@@ -266,7 +271,7 @@ func startNode(ctx context.Context, self string, env e2eDevEnv, dataDir string, 
 	return nodeCmd, nil
 }
 
-func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, upstream bool, atmoqBin string) error {
+func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, noPeers, upstream bool, atmoqBin string) error {
 	// Ctrl-C / SIGTERM must unwind through the normal path, or none of the
 	// teardown below runs: Go's default handling exits immediately, which left
 	// the dev-env node, the forked node and the temp data dir behind.
@@ -409,7 +414,8 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 	// first, which retries the push until it is up.
 	var pushHTTPPort, pushInternalPort, pushRTMPPort, pushMoqPort int
 	var pushAddr string
-	if !singleStation {
+	wantPeers := !singleStation && !noPeers && !upstream
+	if wantPeers {
 		pushHTTPPort, err = freePort()
 		if err != nil {
 			return err
@@ -468,7 +474,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 	}
 	var peerAddr string
 	var peerInternalPort int
-	if !singleStation {
+	if wantPeers {
 		stationKey, err := e2eStationKey(ctx, httpAddr)
 		if err != nil {
 			return fmt.Errorf("station key: %w", err)
@@ -517,9 +523,6 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 			return fmt.Errorf("peer: %w", err)
 		}
 		defer stopE2EProcess(ctx, peerCmd, out.Did)
-		if err := waitE2EHealth(ctx, "http://"+peerAddr+"/api/healthz"); err != nil {
-			return fmt.Errorf("peer: %w", err)
-		}
 
 		// The third node syndicates nothing; only the first node's push feeds it.
 		pushDataDir, err := os.MkdirTemp("", "streamplace-e2e-push-*")
@@ -543,8 +546,22 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 			return fmt.Errorf("push node: %w", err)
 		}
 		defer stopE2EProcess(ctx, pushCmd, out.Did)
-		if err := waitE2EHealth(ctx, "http://"+pushAddr+"/api/healthz"); err != nil {
-			return fmt.Errorf("push node: %w", err)
+
+		var peersReady errgroup.Group
+		peersReady.Go(func() error {
+			if err := waitE2EHealth(ctx, "http://"+peerAddr+"/api/healthz"); err != nil {
+				return fmt.Errorf("peer: %w", err)
+			}
+			return nil
+		})
+		peersReady.Go(func() error {
+			if err := waitE2EHealth(ctx, "http://"+pushAddr+"/api/healthz"); err != nil {
+				return fmt.Errorf("push node: %w", err)
+			}
+			return nil
+		})
+		if err := peersReady.Wait(); err != nil {
+			return err
 		}
 	}
 
@@ -689,7 +706,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 	}
 	vars := fmt.Sprintf("SERVER_URL=http://%s\nACCOUNT_HANDLE=%s\nACCOUNT_DID=%s\nACCOUNT_PASSWORD=%s\nVIDEO_URI=%s\nE2E_FIXTURE_MP4=%s\nPDS_HTTP_URL=%s\nSTREAM_KEY=%s\n",
 		serverAddr, out.Handle, out.Did, password, videoURI, fixture, env.PDSURL, priv)
-	if !singleStation {
+	if wantPeers {
 		vars += fmt.Sprintf("SERVER2_URL=http://%s\nSERVER2_INTERNAL_URL=http://127.0.0.1:%d\nSERVER3_URL=http://%s\n", peerAddr, peerInternalPort, pushAddr)
 	}
 	pdsKind := os.Getenv("DEV_ENV_PDS")

@@ -123,7 +123,8 @@ run pnpm --filter @streamplace/e2e-web install-browser >/dev/null
 step "e2e (hack/e2e-web-local.sh)"
 E2E_LOG="$(mktemp)"
 trap 'rm -f "$E2E_LOG"' EXIT
-run hack/e2e-web-local.sh 2>&1 | tee "$E2E_LOG"
+# shellcheck disable=SC2086
+run hack/e2e-web-local.sh ${PROVISION_E2E_SPECS:-} 2>&1 | tee "$E2E_LOG"
 E2E_RESULT="$(grep -E '[0-9]+ passed' "$E2E_LOG" | tail -1 || true)"
 if [[ -z "$E2E_RESULT" ]]; then
   echo "e2e did not report a pass — the environment is not provisioned" >&2

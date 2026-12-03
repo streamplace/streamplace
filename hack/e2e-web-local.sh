@@ -29,6 +29,29 @@ if [ "${1:-}" = "--upstream-station" ]; then
   shift
 fi
 [ "${1:-}" != "--" ] || shift
+# When explicit spec files are selected, omit MoQ peer/push nodes and/or the
+# pre-live encoder unless one of the selected specs actually uses them.
+if [ $# -gt 0 ] && [ "${SP_E2E_UPSTREAM_STATION:-false}" != true ] &&
+  [ -z "${SP_E2E_SINGLE_STATION:-}" ] && [ -z "${SP_E2E_NO_PEERS:-}" ]; then
+  spec_files=()
+  all_specs=true
+  for arg in "$@"; do
+    case "$arg" in
+      -*) all_specs=false; break ;;
+      js/e2e-web/*) [ -f "$arg" ] && spec_files+=("$arg") || all_specs=false ;;
+      *) [ -f "js/e2e-web/$arg" ] && spec_files+=("js/e2e-web/$arg") || { [ -f "js/e2e-web/flows/$arg" ] && spec_files+=("js/e2e-web/flows/$arg") || all_specs=false; } ;;
+    esac
+  done
+  if [ "$all_specs" = true ] && [ "${#spec_files[@]}" -gt 0 ]; then
+    if ! grep -Eq 'SERVER[23]_(INTERNAL_)?URL' "${spec_files[@]}"; then
+      if ! grep -Eq 'PRELIVE_ACCOUNT' "${spec_files[@]}"; then
+        export SP_E2E_SINGLE_STATION=true
+      else
+        export SP_E2E_NO_PEERS=true
+      fi
+    fi
+  fi
+fi
 # shellcheck source=hack/lib/e2e-harness.sh
 . hack/lib/e2e-harness.sh
 e2e_harness_start

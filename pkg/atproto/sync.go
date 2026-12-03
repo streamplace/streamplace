@@ -147,15 +147,23 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 
 	case *placestream.ChatMessage:
-		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
+		authorCtx, err := atsync.viaNeighbor(ctx, rec.Streamer)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		repo, err := atsync.SyncBlueskyRepoCached(authorCtx, userDID)
 		if err != nil {
 			return fmt.Errorf("failed to sync bluesky repo: %w", err)
+		}
+		streamerCtx, err := atsync.viaNeighbor(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
 		}
 
 		go func() {
 			// Its own err on purpose: assigning the enclosing function's err
 			// from this goroutine races every later use of it.
-			if _, err := atsync.SyncBlueskyRepoCached(ctx, rec.Streamer); err != nil {
+			if _, err := atsync.SyncBlueskyRepoCached(streamerCtx, rec.Streamer); err != nil {
 				log.Error(ctx, "failed to sync bluesky repo", "err", err)
 			}
 		}()
@@ -773,7 +781,11 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if err != nil {
 			return fmt.Errorf("failed to sync broadcast origin creator bluesky repo: %w", err)
 		}
-		_, err = atsync.SyncBlueskyRepoCached(ctx, rec.Streamer)
+		streamerCtx, err := atsync.viaNeighbor(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		_, err = atsync.SyncBlueskyRepoCached(streamerCtx, rec.Streamer)
 		if err != nil {
 			return fmt.Errorf("failed to sync broadcast origin streamer bluesky repo: %w", err)
 		}

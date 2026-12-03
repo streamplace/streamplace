@@ -519,6 +519,8 @@ func (atsync *ATProtoSynchronizer) handleCommitEventOps(ctx context.Context, evt
 		return
 	}
 	ctx = log.WithLogValues(ctx, "event", "commit", "did", evt.Repo, "rev", evt.Rev, "seq", fmt.Sprintf("%d", evt.Seq), "func", "handleCommitEventOps")
+	// A firehose event says nothing about how close its author is to a root.
+	ctx = withIndexDepth(ctx, unknownDepth)
 
 	if evt.TooBig {
 		log.Warn(ctx, "skipping tooBig events for now")

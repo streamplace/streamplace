@@ -266,6 +266,22 @@ func (r *WebsocketReplicator) startBusSubscribe(ctx context.Context) error {
 	}
 }
 
+// shouldSyndicate covers --syndicate and accounts an admin syndicated at runtime.
+func (r *WebsocketReplicator) shouldSyndicate(ctx context.Context, streamer string) bool {
+	if r.cli.ShouldSyndicate(streamer) {
+		return true
+	}
+	if r.cli.DisableSyndication || r.state == nil {
+		return false
+	}
+	repo, err := r.state.GetRepo(streamer)
+	if err != nil {
+		log.Error(ctx, "could not check syndication", "streamer", streamer, "error", err)
+		return false
+	}
+	return repo != nil && repo.Syndicated
+}
+
 func (r *WebsocketReplicator) handleOriginMessage(ctx context.Context, view *placestream.BroadcastDefs_BroadcastOriginView) error {
 	origin, ok := view.Record.Val.(*placestream.BroadcastOrigin)
 	if !ok {
@@ -276,7 +292,7 @@ func (r *WebsocketReplicator) handleOriginMessage(ctx context.Context, view *pla
 		spmetrics.BroadcastOriginsTotal.WithLabelValues("no_url").Inc()
 		return fmt.Errorf("origin has no websocket URL author=%s", view.Author.Did)
 	}
-	if !r.cli.ShouldSyndicate(origin.Streamer) {
+	if !r.shouldSyndicate(ctx, origin.Streamer) {
 		spmetrics.BroadcastOriginsTotal.WithLabelValues("not_syndicated").Inc()
 		log.Debug(ctx, "not replicating streamer", "streamer", origin.Streamer)
 		return nil

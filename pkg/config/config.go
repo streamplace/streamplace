@@ -207,6 +207,7 @@ type CLI struct {
 	SweepInterval               time.Duration
 	SweepBootDelay              time.Duration
 	DeepenRate                  int
+	IndexDepth                  int
 	FirehoseReplayWindow        time.Duration
 	IndexDBConnections          int
 }
@@ -1024,6 +1025,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       DefaultDeepenRate,
 				Destination: &cli.DeepenRate,
 				Sources:     urfavecli.EnvVars("SP_DEEPEN_RATE"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "index-depth",
+				Usage:       "how many hops out from this node's logged-in, syndicated and own accounts to backfill. Accounts further out are still indexed from the live firehose but never backfilled, swept or deepened; 0 backfills everyone the node meets",
+				Value:       0,
+				Destination: &cli.IndexDepth,
+				Sources:     urfavecli.EnvVars("SP_INDEX_DEPTH"),
 			},
 			&urfavecli.IntFlag{
 				Name:        "index-db-connections",

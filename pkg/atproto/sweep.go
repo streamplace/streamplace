@@ -670,7 +670,7 @@ func (atsync *ATProtoSynchronizer) sweepRepos(ctx context.Context, dids []string
 // it now has history to deepen.
 func (atsync *ATProtoSynchronizer) sweepSync(ctx context.Context, progress *sweepProgress, attempted, failed *atomic.Int64, step sweepStep) bool {
 	attempted.Add(1)
-	repo, err := atsync.SyncBlueskyRepoCached(ctx, step.DID)
+	repo, err := atsync.SyncBlueskyRepoCached(withIndexDepth(ctx, unknownDepth), step.DID)
 	if err != nil {
 		log.Error(ctx, "failed to sync repo", "did", step.DID, "handle", step.Handle, "err", err)
 		failed.Add(1)
@@ -690,7 +690,7 @@ func (atsync *ATProtoSynchronizer) sweepSync(ctx context.Context, progress *swee
 // sweepWindow walks one window of a repo's history and reports whether it wants
 // another.
 func (atsync *ATProtoSynchronizer) sweepWindow(ctx context.Context, progress *sweepProgress, step sweepStep) bool {
-	done, floor, err := atsync.DeepenRepo(ctx, step.DID)
+	done, floor, err := atsync.DeepenRepo(withIndexDepth(ctx, unknownDepth), step.DID)
 	if err != nil {
 		log.Error(ctx, "failed to deepen repo history", "did", step.DID, "handle", step.Handle, "err", err)
 		return false
@@ -734,8 +734,20 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 		return eligible, nil
 	}
 
+	// A JIT node sweeps only its roots and what is within --index-depth of them.
+	var sessions map[string]bool
+	if atsync.jitIndexing() {
+		dids, err := atsync.StatefulDB.IndexingDIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list local OAuth users: %w", err)
+		}
+		sessions = make(map[string]bool, len(dids))
+		for _, did := range dids {
+			sessions[did] = true
+		}
+	}
 	var allDIDs []string
-	skipped := 0
+	skipped, outside := 0, 0
 	offset := 0
 	for {
 		repos, err := atsync.StatefulDB.ListRepos(100, offset)
@@ -750,6 +762,10 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 				skipped++
 				continue
 			}
+			if sessions != nil && !atsync.inIndexDepth(repo, sessions) {
+				outside++
+				continue
+			}
 			allDIDs = append(allDIDs, repo.DID)
 		}
 		offset += len(repos)
@@ -757,6 +773,9 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 
 	if skipped > 0 {
 		log.Log(ctx, "skipping repos with terminal status", "skipped", skipped)
+	}
+	if outside > 0 {
+		log.Log(ctx, "skipping repos past --index-depth", "skipped", outside)
 	}
 	return prioritizeDIDs(allDIDs, atsync.CLI.ServerDID(), atsync.CLI.BroadcasterDID()), nil
 }

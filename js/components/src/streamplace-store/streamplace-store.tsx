@@ -350,6 +350,11 @@ export function useStreamplaceStore<U>(
 export const useUrl = () => useStreamplaceStore((x) => x.url);
 
 export const useDID = () => useStreamplaceStore((x) => x.oauthSession?.did);
+export const useIsAdmin = () =>
+  useStreamplaceStore((x) => {
+    const did = x.oauthSession?.did;
+    return !!did && x.adminDIDs.includes(did);
+  });
 export const useOnNeedsLogin = () => useStreamplaceStore((x) => x.onNeedsLogin);
 
 export const useHandle = () => useStreamplaceStore((x) => x.handle);

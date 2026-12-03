@@ -21,4 +21,5 @@ STREAMPLACE_DEV_VERSION=$(cd -- "$REPO_ROOT" && go run ./pkg/config/git/git.go -
 LD_LIBRARY_PATH="$SCRIPT_DIR/lib" \
 SP_DEV_FRONTEND_PROXY="${SP_DEV_FRONTEND_PROXY-http://127.0.0.1:38081}" \
 SP_DEV_PUBLIC_OAUTH="${SP_DEV_PUBLIC_OAUTH:-true}" \
+SP_INDEX_DEPTH="${SP_INDEX_DEPTH:-1}" \
   exec "$SCRIPT_DIR/libstreamplace" "$@"

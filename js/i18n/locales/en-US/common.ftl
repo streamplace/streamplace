@@ -71,6 +71,9 @@ user-offline-message = { $source ->
 user-offline-no-recommendations =
   Looks like <1>{ $handle } is offline</1> right now.
   Check back later.
+syndicate = Syndicate
+syndicate-status = Syndicated — syncing this account
+syndicate-failed = Couldn’t syndicate this account
 streaming-title = streaming { $title }
 viewer-count = { $count ->
     [0] 0 viewers

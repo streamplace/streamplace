@@ -236,7 +236,7 @@ func TestMigrateSkipsTerminalRepos(t *testing.T) {
 
 	did := "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
 	require.NoError(t, mod.UpdateRepo(&model.Repo{DID: did, PDS: "http://127.0.0.1:1"}))
-	require.NoError(t, atsync.StatefulDB.AddRepo(did))
+	require.NoError(t, atsync.StatefulDB.AddRepo(did, nil))
 
 	// Control: unparked, this DID resolves nowhere, so the sweep fails on it.
 	require.Error(t, atsync.Sweep(ctx), "the only repo in the sweep should have failed")

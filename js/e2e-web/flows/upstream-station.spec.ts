@@ -207,6 +207,21 @@ async function livestreams(
   return (await res.json()).records;
 }
 
+async function actorStatus(
+  request: APIRequestContext,
+): Promise<{ cid: string; status: string; host: string } | null> {
+  const res = await request.get(`${PDS}/xrpc/com.atproto.repo.getRecord`, {
+    params: { repo: DID, collection: "app.bsky.actor.status", rkey: "self" },
+  });
+  if (!res.ok()) return null;
+  const { cid, value } = await res.json();
+  return {
+    cid,
+    status: value.status,
+    host: new URL(value.embed.external.uri).hostname,
+  };
+}
+
 // The account streams pre-live when the harness starts; ending its open
 // livestreams puts it back there (a retry's starting point).
 async function endLivestreams(request: APIRequestContext): Promise<void> {
@@ -354,6 +369,7 @@ test("upstream-station: a pre-live source stays private on the station until the
         new URL(response.url()).pathname ===
         "/xrpc/place.stream.live.startLivestream",
     );
+    const priorStatus = (await actorStatus(request))?.cid;
     await start.click();
     const response = await started;
     expect(response.ok(), `startLivestream returned ${response.status()}`).toBe(
@@ -375,24 +391,13 @@ test("upstream-station: a pre-live source stays private on the station until the
     await expect
       .poll(
         async () => {
-          const res = await request.get(
-            `${PDS}/xrpc/com.atproto.repo.getRecord`,
-            {
-              params: {
-                repo: DID,
-                collection: "app.bsky.actor.status",
-                rkey: "self",
-              },
-            },
-          );
-          if (!res.ok()) return null;
-          const { value } = await res.json();
-          return {
-            status: value.status,
-            host: new URL(value.embed.external.uri).hostname,
-          };
+          const s = await actorStatus(request);
+          // A retry must observe a fresh write, not the previous attempt's status.
+          return s && s.cid !== priorStatus
+            ? { status: s.status, host: s.host }
+            : null;
         },
-        { timeout: 60_000 },
+        { timeout: 90_000 },
       )
       .toEqual({
         status: "app.bsky.actor.status#live",

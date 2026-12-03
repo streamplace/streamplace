@@ -568,6 +568,12 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		}
 		return vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, t.Publish.Record())
 	})
+	state.SetStoryboardGenerator(func(ctx context.Context, cid string) error {
+		if vodStore == nil {
+			return fmt.Errorf("vod-storyboard: no VOD store configured")
+		}
+		return vod.GenerateStoryboard(ctx, vodStore, cid)
+	})
 	// View-count aggregator runs the log → record pipeline for one
 	// window. Same function-pointer pattern as the VOD processor so
 	// statedb stays free of viewlog's transitive deps. The scheduler

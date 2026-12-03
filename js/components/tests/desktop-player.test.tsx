@@ -65,8 +65,7 @@ vi.mock("react-native-gesture-handler", () => ({
     input.tap[numberOfTaps] = onDeactivate;
     return {};
   },
-  useExclusiveGestures: () => ({}),
-  useCompetingGestures: () => ({}),
+  useSimultaneousGestures: () => ({}),
   GestureDetector: ({ children }: any) => children,
 }));
 vi.mock("react-native-safe-area-context", () => ({
@@ -275,17 +274,18 @@ it("does not let ordinary mouse focus keep playback chrome visible forever", asy
   expect(interactive(button("Footer action"))).toBe(true);
 });
 
-it("uses the first hidden mouse click to reveal and a visible VOD click to pause", async () => {
+it("pauses a VOD immediately on mouse click even when controls are hidden", async () => {
   await render();
   await wait(6100);
   await pointer("mouse");
   await tap();
-  expect(video.paused).toBe(false);
+  expect(video.paused).toBe(true);
+  expect(store.getState().status).toBe(PlayerStatus.PAUSE);
   expect(interactive(button("Header action"))).toBe(true);
   await pointer("mouse");
   await tap();
-  expect(video.paused).toBe(true);
-  expect(store.getState().status).toBe(PlayerStatus.PAUSE);
+  expect(video.paused).toBe(false);
+  expect(store.getState().status).toBe(PlayerStatus.PLAYING);
 });
 
 it.each([

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTimeParam } from "./time-param";
+import { formatTimeParam, parseTimeParam } from "./time-param";
 
 describe("parseTimeParam", () => {
   it("parses a bare number of seconds", () => {
@@ -47,5 +47,26 @@ describe("parseTimeParam", () => {
     expect(parseTimeParam(["1"])).toBeNull();
     expect(parseTimeParam({ t: 1 })).toBeNull();
     expect(parseTimeParam(true)).toBeNull();
+  });
+});
+
+describe("formatTimeParam", () => {
+  it("formats seconds into compact h/m/s syntax", () => {
+    expect(formatTimeParam(0)).toBe("0s");
+    expect(formatTimeParam(16)).toBe("16s");
+    expect(formatTimeParam(60)).toBe("1m");
+    expect(formatTimeParam(90.9)).toBe("1m30s");
+    expect(formatTimeParam(3600)).toBe("1h");
+    expect(formatTimeParam(3605)).toBe("1h5s");
+    expect(formatTimeParam(4996)).toBe("1h23m16s");
+  });
+
+  it("clamps invalid or negative inputs to 0s and round-trips through parseTimeParam", () => {
+    expect(formatTimeParam(-10)).toBe("0s");
+    expect(formatTimeParam(NaN)).toBe("0s");
+    expect(formatTimeParam(Infinity)).toBe("0s");
+    for (const s of [0, 1, 59, 60, 150, 3600, 3661, 4996]) {
+      expect(parseTimeParam(formatTimeParam(s))).toBe(s);
+    }
   });
 });

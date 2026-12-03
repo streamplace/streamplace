@@ -65,6 +65,9 @@ type StatefulDB struct {
 	// videoPublisher publishes a finalized livestream VOD's video record
 	// when the finalize task asks for it (SetVideoPublisher).
 	videoPublisher VideoPublisher
+	// storyboardGenerator renders VOD seek-preview storyboards
+	// (SetStoryboardGenerator).
+	storyboardGenerator StoryboardGenerator
 }
 
 // list tables here so we can migrate them

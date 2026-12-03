@@ -246,10 +246,15 @@ export class VodEngine extends EventTarget {
   private seek() {
     const t = this.video.currentTime;
     for (const lane of this.lanes) {
-      let next = this.segmentAt(lane.track, t);
+      const last = lane.track.sizes.length - 1;
+      if (last < 0) continue;
+      // Seeking to/past the end still needs the final segment buffered before
+      // endOfStream(), otherwise MSE truncates duration to the earlier buffer.
+      let next = Math.min(this.segmentAt(lane.track, t), last);
+      const targetStart = this.starts.get(lane.track)![next];
       const b = lane.sb.buffered;
       for (let r = 0; r < b.length; r++) {
-        if (b.start(r) <= t + EPS && t < b.end(r)) {
+        if (b.start(r) <= targetStart + EPS && targetStart < b.end(r)) {
           next = Math.max(next, this.segmentAt(lane.track, b.end(r) - EPS) + 1);
         }
       }
@@ -341,9 +346,14 @@ export class VodEngine extends EventTarget {
   }
 
   private endIfDone() {
-    const done = this.lanes.every(
-      (l) => l.next >= l.track.sizes.length && !l.sb.updating,
-    );
+    const done = this.lanes.every((l) => {
+      if (l.next < l.track.sizes.length || l.sb.updating) return false;
+      const last = l.track.sizes.length - 1;
+      if (last < 0) return true;
+      const b = l.sb.buffered;
+      const lastStart = this.starts.get(l.track)![last];
+      return b.length > 0 && b.end(b.length - 1) > lastStart;
+    });
     if (done && this.ms.readyState === "open") this.ms.endOfStream();
   }
 

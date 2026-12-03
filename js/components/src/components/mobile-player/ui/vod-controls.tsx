@@ -9,16 +9,7 @@ import {
 } from "../../../lib/theme/tokens";
 import { PlayerStatus, usePlayerStore } from "../../../player-store";
 import { IconButton, Text, View } from "../../ui";
-
-function formatTime(seconds: number): string {
-  const s = Math.floor(seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  if (h > 0) return `${h}:${pad(m)}:${pad(sec)}`;
-  return `${m}:${pad(sec)}`;
-}
+import { formatTime } from "./format-time";
 
 export function VodControls({ children }: { children?: ReactNode }) {
   const mode = usePlayerStore((x) => x.mode);

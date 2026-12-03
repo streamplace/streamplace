@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"stream.place/streamplace/pkg/linking"
 	"stream.place/streamplace/pkg/vod"
@@ -23,6 +24,7 @@ type vodParts struct {
 	starterOnce sync.Once
 	starter     *linking.VODStarter
 	starterErr  error
+	storyboard  atomic.Pointer[vod.Storyboard]
 }
 
 type vodPartsCache struct {

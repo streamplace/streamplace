@@ -1,6 +1,7 @@
 import { formatHandle } from "@streamplace/core";
 import { useCallback, useEffect, useMemo } from "react";
 import { place } from "streamplace";
+import { brandDefaults } from "../lib/theme/tokens";
 import storage from "../storage";
 import {
   getStreamplaceStoreFromContext,
@@ -393,13 +394,13 @@ export function useSiteDescription(): string {
 // convenience hook for primary color
 export function usePrimaryColor(): string {
   const asset = useBrandingAsset("primaryColor");
-  return asset?.data || "#6366f1"; // eslint-disable-line streamplace/no-token-literals -- branding config default value
+  return asset?.data || brandDefaults.primary;
 }
 
 // convenience hook for accent color
 export function useAccentColor(): string {
   const asset = useBrandingAsset("accentColor");
-  return asset?.data || "#8b5cf6"; // eslint-disable-line streamplace/no-token-literals -- branding config default value
+  return asset?.data || brandDefaults.secondary;
 }
 
 // convenience hook for default streamer

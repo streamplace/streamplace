@@ -453,7 +453,10 @@ export function computeCiPlan({
     ) {
       // Only Playwright spec files changed: run exactly those specs.
       reason = "web e2e spec files only";
-      const specs = codeFiles.map((f) => f.slice("js/e2e-web/".length)).sort();
+      const specs = codeFiles
+        .map((f) => f.slice("js/e2e-web/".length))
+        .filter((s) => allWebSpecs.includes(s))
+        .sort();
       selectedWebSpecs = specs.filter((s) => !VARIANT_ONLY_WEB_SPECS.has(s));
       runAv1 = specs.includes("flows/av1.spec.ts");
       runFmp4 = specs.includes("flows/audio-stems.spec.ts");
@@ -641,6 +644,16 @@ export function computeCiPlan({
     }
   }
 
+  // Keep Web and Android variant choices independent once overrides apply so
+  // `web=...` never clears Android variants (and `maestro=...` never clears Web).
+  let webAv1 = runAv1;
+  let webFmp4 = runFmp4;
+  let webAltPds = runAltPds;
+  let webUpstream = runUpstream;
+  let androidAv1 = runAv1;
+  let androidAltPds = runAltPds;
+  let androidUpstream = runUpstream;
+
   // Apply spfeat / PR-body focused mode: run modified/added specs + baseline smoke.
   if (directives.focused && !directives.full) {
     reason = "sp-e2e: focused";
@@ -648,7 +661,8 @@ export function computeCiPlan({
       .filter(
         (f) => f.startsWith("js/e2e-web/flows/") && f.endsWith(".spec.ts"),
       )
-      .map((f) => f.slice("js/e2e-web/".length));
+      .map((f) => f.slice("js/e2e-web/".length))
+      .filter((s) => allWebSpecs.includes(s));
     const changedMaestro = changedFiles
       .filter((f) => f.startsWith(".maestro/"))
       .map((f) => f.slice(".maestro/".length).replace(/\.js$/, ".yaml"))
@@ -663,10 +677,10 @@ export function computeCiPlan({
       selectedWebSpecs = [...baseWeb]
         .filter((s) => allWebSpecs.includes(s))
         .sort();
-      runAv1 = changedWebSpecs.includes("flows/av1.spec.ts");
-      runFmp4 = changedWebSpecs.includes("flows/audio-stems.spec.ts");
-      runAltPds = changedWebSpecs.includes("flows/private-space.spec.ts");
-      runUpstream = changedWebSpecs.includes("flows/upstream-station.spec.ts");
+      webAv1 = changedWebSpecs.includes("flows/av1.spec.ts");
+      webFmp4 = changedWebSpecs.includes("flows/audio-stems.spec.ts");
+      webAltPds = changedWebSpecs.includes("flows/private-space.spec.ts");
+      webUpstream = changedWebSpecs.includes("flows/upstream-station.spec.ts");
     }
     if (runAndroidE2e) {
       const baseMaestro = new Set([
@@ -677,12 +691,11 @@ export function computeCiPlan({
       selectedMaestroFlows = [...baseMaestro]
         .filter((fl) => allMaestroFlows.includes(fl))
         .sort();
-      runAv1 = runAv1 || changedMaestro.includes("logged-out/av1.yaml");
-      runAltPds =
-        runAltPds || changedMaestro.includes("logged-in/private-space.yaml");
-      runUpstream =
-        runUpstream ||
-        changedMaestro.includes("logged-in/upstream-station.yaml");
+      androidAv1 = changedMaestro.includes("logged-out/av1.yaml");
+      androidAltPds = changedMaestro.includes("logged-in/private-space.yaml");
+      androidUpstream = changedMaestro.includes(
+        "logged-in/upstream-station.yaml",
+      );
     }
     runLinuxArm64 = false;
     runDarwinAmd64 = false;
@@ -698,16 +711,16 @@ export function computeCiPlan({
       "js/e2e-web/",
     );
     selectedWebSpecs = matched.filter((s) => !VARIANT_ONLY_WEB_SPECS.has(s));
-    runAv1 = matched.includes("flows/av1.spec.ts");
-    runFmp4 = matched.includes("flows/audio-stems.spec.ts");
-    runAltPds = matched.includes("flows/private-space.spec.ts");
-    runUpstream = matched.includes("flows/upstream-station.spec.ts");
+    webAv1 = matched.includes("flows/av1.spec.ts");
+    webFmp4 = matched.includes("flows/audio-stems.spec.ts");
+    webAltPds = matched.includes("flows/private-space.spec.ts");
+    webUpstream = matched.includes("flows/upstream-station.spec.ts");
     runWebE2e =
       selectedWebSpecs.length > 0 ||
-      runAv1 ||
-      runFmp4 ||
-      runAltPds ||
-      runUpstream;
+      webAv1 ||
+      webFmp4 ||
+      webAltPds ||
+      webUpstream;
   }
   if (directives.maestroPatterns) {
     const matched = matchPatterns(
@@ -718,23 +731,43 @@ export function computeCiPlan({
     selectedMaestroFlows = matched.filter(
       (fl) => !VARIANT_ONLY_MAESTRO_FLOWS.has(fl),
     );
-    runAv1 = runAv1 || matched.includes("logged-out/av1.yaml");
-    runAltPds = runAltPds || matched.includes("logged-in/private-space.yaml");
-    runUpstream =
-      runUpstream || matched.includes("logged-in/upstream-station.yaml");
+    androidAv1 = matched.includes("logged-out/av1.yaml");
+    androidAltPds = matched.includes("logged-in/private-space.yaml");
+    androidUpstream = matched.includes("logged-in/upstream-station.yaml");
     runAndroidE2e =
-      selectedMaestroFlows.length > 0 || runAv1 || runAltPds || runUpstream;
+      selectedMaestroFlows.length > 0 ||
+      androidAv1 ||
+      androidAltPds ||
+      androidUpstream;
   }
 
   const f = directives.flags;
-  if (f.has("av1")) runAv1 = true;
-  if (f.has("no-av1")) runAv1 = false;
-  if (f.has("fmp4")) runFmp4 = true;
-  if (f.has("no-fmp4")) runFmp4 = false;
-  if (f.has("alt-pds") || f.has("spaces") || f.has("vlpds")) runAltPds = true;
-  if (f.has("no-alt-pds")) runAltPds = false;
-  if (f.has("upstream")) runUpstream = true;
-  if (f.has("no-upstream")) runUpstream = false;
+  if (f.has("av1")) {
+    webAv1 = true;
+    androidAv1 = true;
+  }
+  if (f.has("no-av1")) {
+    webAv1 = false;
+    androidAv1 = false;
+  }
+  if (f.has("fmp4")) webFmp4 = true;
+  if (f.has("no-fmp4")) webFmp4 = false;
+  if (f.has("alt-pds") || f.has("spaces") || f.has("vlpds")) {
+    webAltPds = true;
+    androidAltPds = true;
+  }
+  if (f.has("no-alt-pds")) {
+    webAltPds = false;
+    androidAltPds = false;
+  }
+  if (f.has("upstream")) {
+    webUpstream = true;
+    androidUpstream = true;
+  }
+  if (f.has("no-upstream")) {
+    webUpstream = false;
+    androidUpstream = false;
+  }
   if (f.has("web")) runWebE2e = true;
   if (f.has("no-web")) runWebE2e = false;
   if (f.has("android")) runAndroidE2e = true;
@@ -801,7 +834,7 @@ export function computeCiPlan({
       });
     }
 
-    if (runFmp4 || runAv1 || runAltPds) {
+    if (webFmp4 || webAv1 || webAltPds) {
       webMatrixItems.push({
         name: "variants",
         slug: "variants",
@@ -809,13 +842,13 @@ export function computeCiPlan({
         specs: "",
         single_station: "true",
         no_peers: "false",
-        run_fmp4: runFmp4 ? "true" : "false",
-        run_av1: runAv1 ? "true" : "false",
-        run_alt_pds: runAltPds ? "true" : "false",
+        run_fmp4: webFmp4 ? "true" : "false",
+        run_av1: webAv1 ? "true" : "false",
+        run_alt_pds: webAltPds ? "true" : "false",
       });
     }
 
-    if (runUpstream) {
+    if (webUpstream) {
       webMatrixItems.push({
         name: "upstream",
         slug: "upstream",
@@ -893,15 +926,15 @@ export function computeCiPlan({
       }
     }
 
-    if (runAltPds || runAv1 || runUpstream) {
+    if (androidAltPds || androidAv1 || androidUpstream) {
       androidMatrixItems.push({
         name: "variants",
         slug: "variants",
         mode: "variants",
         flows: "",
-        run_spaces: runAltPds ? "true" : "false",
-        run_av1: runAv1 ? "true" : "false",
-        run_upstream: runUpstream ? "true" : "false",
+        run_spaces: androidAltPds ? "true" : "false",
+        run_av1: androidAv1 ? "true" : "false",
+        run_upstream: androidUpstream ? "true" : "false",
       });
     }
   }

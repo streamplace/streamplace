@@ -147,3 +147,29 @@ test("explicit web= and maestro= globs in PR body select exact scenarios", () =>
   assert.equal(plan.outputs.run_ios, "false");
   assert.equal(plan.outputs.run_safari_e2e, "false");
 });
+
+test("deleting a web spec file does not schedule a shard with nonexistent paths", () => {
+  const plan = computeCiPlan({
+    eventName: "pull_request",
+    changedFiles: ["js/e2e-web/flows/deleted-does-not-exist.spec.ts"],
+    repoRoot,
+  });
+  assert.equal(plan.outputs.run_web_e2e, "false");
+  assert.equal(plan.webShards.length, 0);
+});
+
+test("web= directive does not clear Android variant coverage from changed Maestro flows", () => {
+  const plan = computeCiPlan({
+    eventName: "pull_request",
+    prBody: "<!-- sp-e2e: web=flows/smoke.spec.ts -->",
+    changedFiles: [".maestro/logged-out/av1.yaml"],
+    repoRoot,
+  });
+  assert.equal(plan.outputs.run_web_e2e, "true");
+  assert.equal(plan.webShards.length, 1);
+  assert.equal(plan.webShards[0].specs, "flows/smoke.spec.ts");
+  assert.equal(plan.outputs.run_android_e2e, "true");
+  assert.equal(plan.androidShards.length, 1);
+  assert.equal(plan.androidShards[0].mode, "variants");
+  assert.equal(plan.androidShards[0].run_av1, "true");
+});

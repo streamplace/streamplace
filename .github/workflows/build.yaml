@@ -45,7 +45,9 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: node hack/ci-select.mjs
+        run: |
+          node --test hack/ci-select.test.mjs
+          node hack/ci-select.mjs
 
   # Build the Linux node + OBS plugin first and upload them immediately so
   # e2e-web, e2e-desktop, android-e2e, and linux-amd64 (Go tests + lint) all
@@ -136,11 +138,20 @@ jobs:
   linux-amd64:
     name: linux-amd64
     needs: [plan, linux-build]
-    if:
-      always() && needs.plan.result == 'success' && (needs.linux-build.result ==
-      'success' || needs.linux-build.result == 'skipped')
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
+      - name: Verify upstream plan and build succeeded
+        run: |
+          if [ "${{ needs.plan.result }}" != "success" ]; then
+            echo "plan failed (${{ needs.plan.result }})" >&2
+            exit 1
+          fi
+          if [ "${{ needs.linux-build.result }}" != "success" ] && [ "${{ needs.linux-build.result }}" != "skipped" ]; then
+            echo "linux-build failed (${{ needs.linux-build.result }})" >&2
+            exit 1
+          fi
+
       - name: Maximize build space
         if: needs.plan.outputs.run_go_tests == 'true'
         run: |

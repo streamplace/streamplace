@@ -18,21 +18,24 @@ appId: ${APP_ID}
     timeout: 30000
 - tapOn:
     id: "vod-clip-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-trimmer-track"
     timeout: 30000
 - takeScreenshot: clip-vod-editor
-# Exercise preset chip, handle drag, and nudge button on the trim timeline.
+# Exercise preset chip, nudge button, and handle drag on the trim timeline.
 - tapOn:
     id: "clip-preset-30s"
-- swipe:
-    from:
-      id: "clip-handle-in"
-    direction: RIGHT
-    duration: 500
+    waitToSettleTimeoutMs: 500
 - tapOn:
     id: "clip-in-plus"
+    waitToSettleTimeoutMs: 500
+- swipe:
+    from:
+      id: "clip-handle-out"
+    direction: RIGHT
+    duration: 500
 # Tap near the right edge so eraseText starts at the end of the prefilled title.
 - scrollUntilVisible:
     element:
@@ -40,6 +43,7 @@ appId: ${APP_ID}
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
+    waitToSettleTimeoutMs: 500
 - eraseText: 100
 - inputText: "Vod clip ${output.clipStamp}"
 - extendedWaitUntil:
@@ -47,6 +51,15 @@ appId: ${APP_ID}
       text: ".*Vod clip ${output.clipStamp}.*"
     timeout: 10000
 - pressKey: Enter
+- runFlow:
+    when:
+      visible:
+        id: "clip-publish-button"
+        enabled: true
+    commands:
+      - tapOn:
+          id: "clip-publish-button"
+          waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"
@@ -54,6 +67,7 @@ appId: ${APP_ID}
 - takeScreenshot: clip-vod-published
 - tapOn:
     id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       text: ".*Vod clip ${output.clipStamp}.*"
@@ -64,6 +78,7 @@ appId: ${APP_ID}
 # --- 2. Re-clip the newly created clip ("other clips") ---
 - tapOn:
     id: "vod-clip-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-trimmer-track"
@@ -72,12 +87,14 @@ appId: ${APP_ID}
     text: "Clip · .*"
 - tapOn:
     id: "clip-in-plus"
+    waitToSettleTimeoutMs: 500
 - scrollUntilVisible:
     element:
       id: "clip-title-input"
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
+    waitToSettleTimeoutMs: 500
 - eraseText: 100
 - inputText: "Subclip ${output.clipStamp}"
 - extendedWaitUntil:
@@ -85,12 +102,22 @@ appId: ${APP_ID}
       text: ".*Subclip ${output.clipStamp}.*"
     timeout: 10000
 - pressKey: Enter
+- runFlow:
+    when:
+      visible:
+        id: "clip-publish-button"
+        enabled: true
+    commands:
+      - tapOn:
+          id: "clip-publish-button"
+          waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"
     timeout: 30000
 - tapOn:
     id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       text: ".*Subclip ${output.clipStamp}.*"
@@ -107,6 +134,7 @@ appId: ${APP_ID}
     timeout: 30000
 - tapOn:
     id: "home-stream-card"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       text: ".*e2e test stream.*"
@@ -117,6 +145,7 @@ appId: ${APP_ID}
     timeout: 30000
 - tapOn:
     id: "live-clip-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-trimmer-track"
@@ -128,6 +157,7 @@ appId: ${APP_ID}
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
+    waitToSettleTimeoutMs: 500
 - eraseText: 100
 - inputText: "Live clip ${output.clipStamp}"
 - extendedWaitUntil:
@@ -135,12 +165,22 @@ appId: ${APP_ID}
       text: ".*Live clip ${output.clipStamp}.*"
     timeout: 10000
 - pressKey: Enter
+- runFlow:
+    when:
+      visible:
+        id: "clip-publish-button"
+        enabled: true
+    commands:
+      - tapOn:
+          id: "clip-publish-button"
+          waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"
     timeout: 60000
 - tapOn:
     id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       text: ".*Live clip ${output.clipStamp}.*"

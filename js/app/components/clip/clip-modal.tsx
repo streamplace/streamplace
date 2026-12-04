@@ -666,10 +666,8 @@ export function ClipModal() {
                 });
               }}
             >
-              <LogIn size={spacing[4]} color={theme.colors.primaryForeground} />
-              <Text style={{ color: theme.colors.primaryForeground }}>
-                {t("clip-login-action", { defaultValue: "Log in" })}
-              </Text>
+              <LogIn size={spacing[4]} color={theme.colors.inverseForeground} />
+              <Text>{t("clip-login-action", { defaultValue: "Log in" })}</Text>
             </Button>
           </DialogFooter>
         </View>
@@ -830,11 +828,9 @@ export function ClipModal() {
             >
               <ExternalLink
                 size={spacing[4]}
-                color={theme.colors.primaryForeground}
+                color={theme.colors.inverseForeground}
               />
-              <Text style={{ color: theme.colors.primaryForeground }}>
-                {t("clip-watch", { defaultValue: "Watch clip" })}
-              </Text>
+              <Text>{t("clip-watch", { defaultValue: "Watch clip" })}</Text>
             </Button>
           </DialogFooter>
         </View>
@@ -1169,9 +1165,9 @@ export function ClipModal() {
               >
                 <Scissors
                   size={spacing[4]}
-                  color={theme.colors.primaryForeground}
+                  color={theme.colors.inverseForeground}
                 />
-                <Text style={{ color: theme.colors.primaryForeground }}>
+                <Text>
                   {isPublishing
                     ? t("clip-publishing", { defaultValue: "Publishing…" })
                     : t("clip-publish", { defaultValue: "Publish clip" })}

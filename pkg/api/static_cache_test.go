@@ -84,6 +84,18 @@ func TestFrontendStreamerHandleWithAssetSuffix(t *testing.T) {
 	handler(rec, httptest.NewRequest("GET", "/"+repo.Handle, nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), record.Title)
+
+	// The worker asks /api/page-head; a missing asset gets 404, not a page.
+	a.headLinker = linking.NewHeadLinker(nil, nil)
+	pageHead := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		a.HandlePageHead(ctx)(rec, httptest.NewRequest("GET", "/api/page-head?url=https%3A%2F%2Fexample.com%2F"+path, nil))
+		return rec
+	}
+	rec = pageHead(repo.Handle)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), record.Title)
+	require.Equal(t, http.StatusNotFound, pageHead("gone.zip").Code)
 }
 
 func TestPageHeadRejectsRelativeURL(t *testing.T) {

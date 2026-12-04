@@ -44,15 +44,6 @@ func (a *StreamplaceAPI) cardHead(ctx context.Context, linker *linking.Linker, r
 	return nil, nil, false
 }
 
-// pageHead builds the head for any page: its own card when it has one, the
-// node's default card otherwise.
-func (a *StreamplaceAPI) pageHead(ctx context.Context, linker *linking.Linker, req *http.Request, u *url.URL) ([]byte, error) {
-	if head, _, ok := a.cardHead(ctx, linker, req, u, false); ok {
-		return head, nil
-	}
-	return linker.GenerateDefaultCard(ctx, u, a.CLI.SentryDSN)
-}
-
 // videoCardHead renders the card for a VOD at /<user>/video/<tid>, false
 // when the video can't be found or rendered.
 func (a *StreamplaceAPI) videoCardHead(ctx context.Context, linker *linking.Linker, req *http.Request, u *url.URL, user, tid string, withVOD bool) (head, vod []byte, ok bool) {
@@ -114,8 +105,8 @@ func (a *StreamplaceAPI) streamerCardHead(ctx context.Context, linker *linking.L
 	return head, true
 }
 
-// HandlePageHead returns the head a page carries, for the edge worker to
-// splice into its own copy of the shell.
+// HandlePageHead returns the head a page carries, and with ?vod a video
+// page's boot data, for the edge worker to splice into its own copy of the shell.
 func (a *StreamplaceAPI) HandlePageHead(ctx context.Context) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		raw := req.URL.Query().Get("url")
@@ -124,14 +115,25 @@ func (a *StreamplaceAPI) HandlePageHead(ctx context.Context) http.HandlerFunc {
 			apierrors.WriteHTTPBadRequest(w, "url must be an absolute http(s) URL", err)
 			return
 		}
-		head, err := a.pageHead(ctx, a.headLinker, req, u)
-		if err != nil {
-			apierrors.WriteHTTPInternalServerError(w, "error generating page head", err)
-			return
+		head, vod, ok := a.cardHead(ctx, a.headLinker, req, u, req.URL.Query().Has("vod"))
+		if !ok {
+			// Like the node's own static handler: no page for a missing asset.
+			if looksLikeAsset(u.Path) {
+				apierrors.WriteHTTPNotFound(w, "file not found", nil)
+				return
+			}
+			if head, err = a.headLinker.GenerateDefaultCard(ctx, u, a.CLI.SentryDSN); err != nil {
+				apierrors.WriteHTTPInternalServerError(w, "error generating page head", err)
+				return
+			}
+		}
+		out := map[string]string{"head": string(head)}
+		if vod != nil {
+			out["vod"] = string(vod)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		if err := json.NewEncoder(w).Encode(map[string]string{"head": string(head)}); err != nil {
+		if err := json.NewEncoder(w).Encode(out); err != nil {
 			log.Error(ctx, "error writing page head", "error", err)
 		}
 	}

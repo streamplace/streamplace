@@ -5,23 +5,36 @@
 // Keep in step with HeadStartMarker/HeadEndMarker in pkg/linking/linking.go.
 export const HEAD_START = "<!-- sp-head -->";
 export const HEAD_END = "<!-- /sp-head -->";
+// Keep in step with bodyTag in pkg/linking/vod.go.
+const BODY_TAG = "<body>";
+// The app build's VOD boot scripts (js/app/scripts/bundle-vod.mjs).
+const VOD_BOOT_PATH = "/_expo/static/js/web/vod-boot.json";
 
-const PROXY_PREFIXES = ["/xrpc/", "/api/", "/oauth/", "/.well-known/", "/dl/"];
+const PROXY_PREFIXES = [
+  "/xrpc/",
+  "/api/",
+  "/oauth/",
+  "/.well-known/",
+  "/dl/",
+  "/app-return/desktop/",
+];
 // Routes the node answers ahead of its static handler (see Handler in
 // pkg/api/api.go), so the bundled copies must not win.
 const PROXY_PATHS: Record<string, true> = {
   "/app-updates": true,
+  "/desktop/obs": true,
   "/linkbanner.png": true,
   "/favicon.ico": true,
   "/favicon.png": true,
   "/notification-icon": true,
 };
-// Playlists carry root-relative segment URLs, so one redirect keeps every
-// later playlist poll and segment on that node.
+// Playlists and the VOD manifest carry root-relative segment URLs, so one
+// redirect keeps every later playlist poll and segment on that node.
 const PLAYBACK_PATHS: Record<string, true> = {
   "/xrpc/place.stream.playback.getLivePlaylist": true,
   "/xrpc/place.stream.playback.getLiveSegment": true,
   "/xrpc/place.stream.playback.getVideoPlaylist": true,
+  "/xrpc/place.stream.playback.getVideoManifest": true,
   "/xrpc/place.stream.playback.getVideoBlob": true,
 };
 // Keep in step with assetExtensions in pkg/api/api.go.
@@ -105,6 +118,7 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
     checkedAt: 0,
   }));
   let template: string | null = null;
+  let vodBoot: Promise<VODBoot | null> | null = null;
 
   function order(): Upstream[] {
     const healthy = shuffle(upstreams.filter((u) => u.downUntil <= now()));
@@ -258,8 +272,27 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
     return template;
   }
 
-  async function fetchHead(url: URL): Promise<string | null> {
-    const path = "/api/page-head?url=" + encodeURIComponent(url.toString());
+  // The app build's VOD boot scripts, null when the build has none.
+  function loadVODBoot(): Promise<VODBoot | null> {
+    vodBoot ??= opts
+      .assets(new Request("https://edge.internal" + VOD_BOOT_PATH))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body) => (isVODBoot(body) ? body : null))
+      .catch(() => null);
+    return vodBoot;
+  }
+
+  async function fetchHead(
+    url: URL,
+    clientIP: string | null | undefined,
+    withVOD: boolean,
+  ): Promise<PageHead | "missing" | null> {
+    let path = "/api/page-head?url=" + encodeURIComponent(url.toString());
+    if (withVOD) path += "&vod=1";
+    // The node rate-limits and logs views by the viewer, not the worker.
+    const headers = new Headers();
+    if (clientIP) headers.set("x-forwarded-for", clientIP);
+    if (opts.proxySecret) headers.set("x-proxy-secret", opts.proxySecret);
     for (const upstream of order()) {
       // The deadline covers reading the body too: a stalled node must not
       // hold the fallback page.
@@ -267,10 +300,16 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
       const timer = setTimeout(() => controller.abort(), headTimeoutMs);
       try {
         const res = await fetch(upstream.origin + path, {
+          headers,
           signal: controller.signal,
         });
+        // An asset-like path that is no streamer's page; any other 404 is a
+        // node without /api/page-head.
+        if (res.status === 404 && looksLikeAsset(url.pathname)) {
+          return "missing";
+        }
         if (res.status !== 200) continue;
-        return headOf(await res.json());
+        return pageHeadOf(await res.json());
       } catch {
         markDown(upstream);
       } finally {
@@ -280,13 +319,19 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
     return null;
   }
 
-  async function serveShell(url: URL): Promise<Response> {
-    const html = await loadTemplate();
+  async function serveShell(
+    url: URL,
+    clientIP: string | null | undefined,
+  ): Promise<Response> {
+    const [html, boot] = await Promise.all([loadTemplate(), loadVODBoot()]);
     if (html === null) {
       return new Response("frontend unavailable", { status: 500 });
     }
-    const head = await fetchHead(url);
-    return new Response(head ? spliceHead(html, head) : html, {
+    const head = await fetchHead(url, clientIP, boot !== null);
+    if (head === "missing") return new Response("Not Found", { status: 404 });
+    let page = head ? spliceHead(html, head.head) : html;
+    if (head?.vod && boot) page = insertVODBoot(page, boot, head.vod);
+    return new Response(page, {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-cache",
@@ -336,7 +381,7 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
 
     const hashed = url.pathname.startsWith("/_expo/static/");
     // A single segment can be a streamer handle that looks like an asset
-    // (alice.zip); the node serves it a card before treating it as a file.
+    // (alice.zip); the node's page head tells a handle from a missing file.
     const handleLike =
       !url.pathname.slice(1).includes("/") && url.pathname !== "/sw.js";
     if (hashed || (looksLikeAsset(url.pathname) && !handleLike)) {
@@ -346,7 +391,7 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
         headers: hashed ? { "cache-control": "no-store" } : {},
       });
     }
-    return serveShell(url);
+    return serveShell(url, clientIP);
   };
 }
 
@@ -357,6 +402,21 @@ export function spliceHead(template: string, head: string): string {
   if (start < 0 || end < start) return template;
   return (
     template.slice(0, start) + head + template.slice(end + HEAD_END.length)
+  );
+}
+
+// Keep in step with InsertVODBoot in pkg/linking/vod.go. The engine path is
+// this build's own esbuild output, so it needs no escaping.
+function insertVODBoot(page: string, boot: VODBoot, data: string): string {
+  const at = page.indexOf(BODY_TAG);
+  if (at < 0) return page;
+  const i = at + BODY_TAG.length;
+  return (
+    page.slice(0, i) +
+    `<div id="sp-vod-boot" data-engine="${boot.engine}"><video playsinline></video></div>` +
+    data +
+    `<script>${boot.boot}</script>` +
+    page.slice(i)
   );
 }
 
@@ -389,11 +449,29 @@ function withCachePolicy(res: Response, pathname: string): Response {
   });
 }
 
-function headOf(body: unknown): string | null {
-  if (body && typeof body === "object" && "head" in body) {
-    return typeof body.head === "string" ? body.head : null;
-  }
-  return null;
+// The node's /api/page-head answer: the head region and, for a video page,
+// its boot data scripts.
+interface PageHead {
+  head: string;
+  vod?: string;
+}
+
+function pageHeadOf(body: unknown): PageHead | null {
+  if (!body || typeof body !== "object") return null;
+  const { head, vod } = body as Record<string, unknown>;
+  if (typeof head !== "string") return null;
+  return typeof vod === "string" ? { head, vod } : { head };
+}
+
+interface VODBoot {
+  boot: string;
+  engine: string;
+}
+
+function isVODBoot(body: unknown): body is VODBoot {
+  if (!body || typeof body !== "object") return false;
+  const { boot, engine } = body as Record<string, unknown>;
+  return typeof boot === "string" && typeof engine === "string";
 }
 
 function shuffle<T>(items: T[]): T[] {

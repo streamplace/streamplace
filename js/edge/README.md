@@ -11,7 +11,7 @@ capability, and nothing in the node requires one.
 
 | Request                                                                                                                                                          | Action                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `GET`/`HEAD` on `/xrpc/place.stream.playback.{getLivePlaylist,getLiveSegment,getVideoPlaylist,getVideoBlob}`                                                     | 307 to the same path on a healthy node  |
+| `GET`/`HEAD` on `/xrpc/place.stream.playback.{getLivePlaylist,getLiveSegment,getVideoPlaylist,getVideoManifest,getVideoBlob}`                                    | 307 to the same path on a healthy node  |
 | Non-`GET`/`HEAD`; `/xrpc/`, `/api/`, `/oauth/`, `/.well-known/`, `/dl/`; `/app-updates`, `/linkbanner.png`, `/favicon.ico`, `/favicon.png`, `/notification-icon` | Reverse-proxy to a healthy node         |
 | An existing static asset                                                                                                                                         | Served with the node's cache policy     |
 | A missing `_expo/static/` file or asset-like path                                                                                                                | 404                                     |
@@ -21,11 +21,13 @@ The head comes from the node's `GET /api/page-head?url=<page>`, which returns
 the same HTML the node would put between `<!-- sp-head -->` and
 `<!-- /sp-head -->` in its own template. When no node answers, the worker
 serves the template untouched: the default tags inside the markers keep the
-page presentable.
+page presentable. A video page (`docs/vod-instant-start.md`) asks with `&vod=1`
+and also gets the node's manifest and first-frame data scripts; the worker puts
+them after `<body>` with the boot script and engine path from its own build.
 
-Playback is redirected rather than proxied because playlists carry
-root-relative segment URLs: after the first redirect every poll and segment
-stays on that node, and media never bills per request at the edge.
+Playback is redirected rather than proxied because playlists and the VOD
+manifest carry root-relative segment URLs: after the first redirect every poll
+and segment stays on that node, and media never bills per request at the edge.
 
 ## Configuration
 

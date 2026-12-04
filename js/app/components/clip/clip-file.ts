@@ -26,7 +26,7 @@ export async function bytesToPlayableUri(
 export async function exportClipMp4(
   bytes: Uint8Array,
   filename: string,
-): Promise<void> {
+): Promise<boolean> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const blob = new Blob([copy], { type: "video/mp4" });
@@ -39,6 +39,7 @@ export async function exportClipMp4(
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    return true;
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   }

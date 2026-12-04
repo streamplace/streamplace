@@ -45,7 +45,7 @@ for (const beta of [false, true]) {
         data: {
           repo: targetDid,
           collection,
-          rkey: "teleport-dashboard",
+          rkey: "3m22222222222",
           record: value,
         },
       });

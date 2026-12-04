@@ -652,7 +652,7 @@ export function ChatBox({
                 StreamNotifications.teleport({
                   targetHandle: "test.bsky.social",
                   targetDID: "did:plc:test",
-                  countdown: 30,
+                  startsAt: Date.now() + 30_000,
                   canCancel: true,
                   onDismiss: (reason) =>
                     console.log("teleport dismissed:", reason),

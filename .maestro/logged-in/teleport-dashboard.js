@@ -22,7 +22,7 @@ if (PRELIVE_ACCOUNT_DID) {
     {
       repo: PRELIVE_ACCOUNT_DID,
       collection,
-      rkey: "teleport-dashboard",
+      rkey: "3m22222222222",
       record: {
         $type: collection,
         title: "Teleport dashboard destination",

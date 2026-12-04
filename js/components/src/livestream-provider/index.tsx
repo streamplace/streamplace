@@ -80,48 +80,34 @@ export function TeleportWatcher({
   useEffect(() => {
     if (!activeTeleport) return;
 
-    const startsAt = new Date(activeTeleport.startsAt);
-    const now = new Date();
-    const countdown = Math.max(
-      0,
-      Math.floor((startsAt.getTime() - now.getTime()) / 1000),
-    );
+    const startsAt = Date.parse(activeTeleport.startsAt);
+    if (!Number.isFinite(startsAt)) return;
 
     const targetHandle = formatHandle({ did: activeTeleport.streamer, handle });
 
-    // check if the current user is the streamer of the current livestream
+    // Only the source streamer can cancel.
     const canCancel = !!userDID && livestreamProfile?.did === userDID;
 
     StreamNotifications.teleport({
       targetHandle,
       targetDID: activeTeleport.streamer,
-      countdown: countdown,
-      canCancel: canCancel,
+      startsAt,
+      canCancel,
       onDismiss: async (reason) => {
-        console.log(
-          "🔍 StreamNotifications.onDismiss called with reason:",
-          reason,
-        );
-        if (reason === "user" && activeTeleportUri && pdsAgent && userDID) {
+        if (
+          reason === "user" &&
+          canCancel &&
+          activeTeleportUri &&
+          pdsAgent &&
+          userDID
+        ) {
           try {
             await deleteTeleport(pdsAgent, userDID, activeTeleportUri);
           } catch (err) {
             console.error("Failed to delete teleport:", err);
           }
-        }
-        if (reason === "auto" && onTeleport) {
-          console.log(
-            "🔍 Calling onTeleport with:",
-            targetHandle,
-            activeTeleport.streamer,
-          );
-          onTeleport(targetHandle, activeTeleport.streamer);
-        } else if (reason === "auto" && !onTeleport) {
-          console.log("🔍 onTeleport is not defined!");
         } else if (reason === "auto") {
-          console.log(
-            "🔍 Reason is auto but teleport function not called for unknown reason",
-          );
+          onTeleport?.(targetHandle, activeTeleport.streamer);
         }
       },
     });

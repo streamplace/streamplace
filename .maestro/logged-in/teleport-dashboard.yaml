@@ -22,7 +22,9 @@ onFlowComplete:
             id: "dashboard-teleport"
           direction: DOWN
           timeout: 30000
+          centerElement: true
       - assertVisible: "End Livestream"
+      - takeScreenshot: teleport-dashboard-controls
       - tapOn:
           id: "dashboard-teleport"
       - assertVisible: "Teleport to another live streamer"

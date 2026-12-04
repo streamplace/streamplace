@@ -15,8 +15,12 @@ onFlowComplete:
     when:
       true: ${PRELIVE_ACCOUNT_DID != ""}
     commands:
-      - stopApp
+      - launchApp:
+          stopApp: false
       - openLink: "${APP_ID}://live"
+      - extendedWaitUntil:
+          visible: "Go to chat"
+          timeout: 30000
       - scrollUntilVisible:
           element:
             id: "dashboard-teleport"
@@ -37,13 +41,15 @@ onFlowComplete:
       - inputText: "no-such-destination"
       - assertVisible: "No matching live streamers found."
       - eraseText
-      - inputText: "@${PRELIVE_ACCOUNT_HANDLE}"
+      - inputText: "@PRELIVE"
       - hideKeyboard
+      - waitForAnimationToEnd
       - tapOn:
-          text: ".*@${PRELIVE_ACCOUNT_HANDLE}.*"
+          text: ".*Teleport dashboard destination.*"
       - takeScreenshot: teleport-dashboard-picker
       - tapOn:
           id: "teleport-submit"
+          enabled: true
       - extendedWaitUntil:
           visible:
             text: "Teleporting to @${PRELIVE_ACCOUNT_HANDLE}"

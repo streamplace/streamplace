@@ -10,8 +10,10 @@ import {
   toast,
   useDID,
   useLivestreamStore,
+  useMuted,
   useNetworkName,
   usePlayerStore,
+  useSetMuted,
   useStreamplaceStore,
   useTheme,
   useTranslation,
@@ -97,6 +99,10 @@ export function ClipModal() {
   const toggleMainPlayPause = usePlayerStore((x) => x.togglePlayPause);
   const fullscreen = usePlayerStore((x) => x.fullscreen);
   const setFullscreen = usePlayerStore((x) => x.setFullscreen);
+  const mainMuted = useMuted();
+  const setMainMuted = useSetMuted();
+  const mainMutedRef = useRef(mainMuted);
+  mainMutedRef.current = mainMuted;
 
   const oauthSession = useStreamplaceStore((x) => x.oauthSession);
   const agent = usePDSAgent();
@@ -203,6 +209,20 @@ export function ClipModal() {
     setActionError(null);
     setPublishedClip(null);
   }, [open]);
+
+  // Mute the underlying live stream while previewing a live clip, then restore.
+  useEffect(() => {
+    if (!open || !isLoggedIn || mode !== "live") return;
+    const shouldRestoreUnmuted = !mainMutedRef.current;
+    if (shouldRestoreUnmuted) {
+      setMainMuted(true);
+    }
+    return () => {
+      if (shouldRestoreUnmuted) {
+        setMainMuted(false);
+      }
+    };
+  }, [open, isLoggedIn, mode, setMainMuted]);
 
   // Load VOD / Clip preview & storyboard.
   useEffect(() => {
@@ -530,11 +550,13 @@ export function ClipModal() {
         .replace(/^-+|-+$/g, "")
         .slice(0, 40);
       const filename = `${slug || "clip"}.mp4`;
-      await exportClipMp4(bytes, filename);
-      toast.show("Clip exported", `Saved ${filename}`, {
-        variant: "success",
-        duration: 3,
-      });
+      const exported = await exportClipMp4(bytes, filename);
+      if (exported) {
+        toast.show("Clip exported", `Saved ${filename}`, {
+          variant: "success",
+          duration: 3,
+        });
+      }
     } catch (err: any) {
       setActionError(err?.message || "Failed to export MP4.");
     } finally {

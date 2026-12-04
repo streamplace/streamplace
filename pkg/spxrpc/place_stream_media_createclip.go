@@ -200,18 +200,25 @@ func (s *Server) activeSigningKey(repoDID string) string {
 	if err != nil {
 		return ""
 	}
-	var best *model.SigningKey
+	var bestActive *model.SigningKey
+	var bestAny *model.SigningKey
 	for i := range keys {
 		k := &keys[i]
+		if bestAny == nil || k.CreatedAt.After(bestAny.CreatedAt) {
+			bestAny = k
+		}
 		if k.RevokedAt != nil {
 			continue
 		}
-		if best == nil || k.CreatedAt.After(best.CreatedAt) {
-			best = k
+		if bestActive == nil || k.CreatedAt.After(bestActive.CreatedAt) {
+			bestActive = k
 		}
 	}
-	if best == nil {
-		return ""
+	if bestActive != nil {
+		return bestActive.DID
 	}
-	return best.DID
+	if bestAny != nil {
+		return bestAny.DID
+	}
+	return ""
 }

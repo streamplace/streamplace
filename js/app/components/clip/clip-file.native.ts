@@ -1,4 +1,4 @@
-import { File, Paths } from "expo-file-system";
+import { Directory, File, Paths } from "expo-file-system";
 import { Platform, Share } from "react-native";
 
 export interface TempPlayableFile {
@@ -27,26 +27,50 @@ export async function bytesToPlayableUri(
   };
 }
 
+function isUserCanceledError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /cancel/i.test(msg);
+}
+
 export async function exportClipMp4(
   bytes: Uint8Array,
   filename: string,
-): Promise<void> {
-  const file = new File(Paths.cache, filename);
-  file.create({ overwrite: true });
-  await file.write(bytes);
+): Promise<boolean> {
   if (Platform.OS === "ios") {
+    const file = new File(Paths.cache, filename);
+    file.create({ overwrite: true });
+    await file.write(bytes);
     try {
-      await Share.share({ url: file.uri });
-      return;
-    } catch {
-      // Fall through to Quick Look preview if share sheet is dismissed.
+      const res = await Share.share({ url: file.uri });
+      return res.action !== Share.dismissedAction;
+    } catch (shareErr) {
+      if (isUserCanceledError(shareErr)) {
+        return false;
+      }
+      if (await file.canPreview({ mimeType: "video/mp4" })) {
+        await file.preview({ mimeType: "video/mp4" });
+        return true;
+      }
+      throw shareErr;
     }
   }
+
   try {
-    if (await file.canPreview()) {
-      await file.preview({ mimeType: "video/mp4" });
+    const dir = await Directory.pickDirectoryAsync();
+    const outFile = dir.createFile(filename, "video/mp4");
+    await outFile.write(bytes);
+    return true;
+  } catch (pickerErr) {
+    if (isUserCanceledError(pickerErr)) {
+      return false;
     }
-  } catch {
-    // Headless emulators without a video viewer still keep the exported file in cache.
+    const file = new File(Paths.cache, filename);
+    file.create({ overwrite: true });
+    await file.write(bytes);
+    if (await file.canPreview({ mimeType: "video/mp4" })) {
+      await file.preview({ mimeType: "video/mp4" });
+      return true;
+    }
+    throw new Error("Unable to save or open MP4 file on this device.");
   }
 }

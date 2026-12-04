@@ -134,15 +134,15 @@ func (m *DBModel) GetRepoByHandle(handle string) (*Repo, error) {
 }
 
 func (m *DBModel) GetRepoBySigningKey(signingKey string) (*Repo, error) {
-	var repoModel Repo
-	res := m.DB.Where("signing_key = ?", signingKey).First(&repoModel)
+	var key SigningKey
+	res := m.DB.Model(SigningKey{}).Where("did = ?", signingKey).Order("created_at desc").First(&key)
 	if errors.Is(res.Error, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if res.Error != nil {
 		return nil, res.Error
 	}
-	return &repoModel, nil
+	return m.GetRepo(key.RepoDID)
 }
 
 func (m *DBModel) GetRepoByHandleOrDID(arg string) (*Repo, error) {

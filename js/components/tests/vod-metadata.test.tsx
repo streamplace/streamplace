@@ -1,6 +1,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  buildParentVideoPath,
+  VodDescription,
+} from "../src/components/vod/vod-description";
 import { VodMobileMetadata } from "../src/components/vod/vod-mobile-metadata";
 
 const fixture = vi.hoisted(() => ({
@@ -8,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   hasAuthor: true,
   branding: undefined as Record<string, { data: string }> | undefined,
   openURL: vi.fn(),
+  record: {} as Record<string, unknown>,
   author: {
     did: "did:plc:creator",
     handle: "creator.example",
@@ -31,9 +36,11 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ width: fixture.width, height: 844 }),
 }));
 vi.mock("lucide-react-native", () => ({
+  ArrowUpRight: () => null,
   Scissors: () => null,
   Share2: () => null,
 }));
+vi.mock("../src/hooks/useViews", () => ({ useViews: () => 42 }));
 vi.mock("../src/hooks/useAuthor", () => ({
   useAuthor: () => (fixture.hasAuthor ? fixture.author : null),
 }));
@@ -56,6 +63,7 @@ vi.mock("../src/video-store/video-store", () => ({
       video: {
         uri: "at://did:plc:creator/place.stream.video/recording-1",
         author: fixture.author,
+        record: fixture.record,
       },
     }),
 }));
@@ -86,6 +94,7 @@ beforeEach(() => {
   root = createRoot(container);
   fixture.hasAuthor = true;
   fixture.branding = undefined;
+  fixture.record = {};
   fixture.openURL.mockClear();
 });
 afterEach(async () => {
@@ -129,4 +138,32 @@ it("opens the configured network profile using the recording's fallback author",
   expect(fixture.openURL).toHaveBeenCalledWith(
     "https://profiles.example/did%3Aplc%3Acreator/creator.example",
   );
+});
+
+it("links valid sourceClip parents and rejects backslash authorities", async () => {
+  expect(
+    buildParentVideoPath(
+      "at://did:plc:creator/place.stream.video/recording-1",
+      12_500,
+    ),
+  ).toBe("/did%3Aplc%3Acreator/video/recording-1?t=12");
+  expect(
+    buildParentVideoPath(
+      "at://\\attacker.example/place.stream.video/recording-1",
+      5000,
+    ),
+  ).toBeNull();
+
+  fixture.record = {
+    source: {
+      $type: "place.stream.media.defs#sourceClip",
+      video: "at://\\attacker.example/place.stream.video/recording-1",
+      start: 5000,
+      end: 15000,
+    },
+  };
+  await act(async () => root.render(<VodDescription />));
+  expect(
+    container.querySelector('[aria-label="Watch original video"]'),
+  ).toBeNull();
 });

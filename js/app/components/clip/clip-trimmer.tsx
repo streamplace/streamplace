@@ -389,6 +389,8 @@ export function ClipTrimmer({
             height: TRACK_HEIGHT + spacing[2],
             justifyContent: "center",
             position: "relative",
+            // Keep handles clear of Android's 24dp left/right system edge-back inset.
+            marginHorizontal: Platform.OS === "web" ? 0 : spacing[3],
           },
           Platform.OS === "web" ? ({ userSelect: "none" } as object) : null,
         ]}

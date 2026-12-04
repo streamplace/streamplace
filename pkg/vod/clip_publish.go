@@ -73,7 +73,7 @@ func PublishVODClip(ctx context.Context, state *statedb.StatefulDB, store blob.S
 
 // PublishLiveClip materializes a livestream Clip into the playback blob store (preserving live C2PA signatures)
 // and publishes media.origin, media.track, and place.stream.video records.
-func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, callerDID, signingKey string, clip *Clip, title, description string) (*PublishClipResult, error) {
+func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, callerDID, streamerDID, signingKey string, clip *Clip, title, description string) (*PublishClipResult, error) {
 	client, err := getUserXRPCClient(ctx, state, callerDID)
 	if err != nil {
 		return nil, fmt.Errorf("get user xrpc client: %w", err)
@@ -139,6 +139,7 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 	}
 	metafile := mb.Finalize(muxlCID, fragSize)
 	metafile.FlatHeaderSize = int64(len(flatHeader))
+	metafile.SourceDID = streamerDID
 	if err := writeMetafile(ctx, store, muxlCID, metafile); err != nil {
 		return nil, fmt.Errorf("write clip metafile: %w", err)
 	}

@@ -75,6 +75,9 @@ type Metafile struct {
 	// the whole blob directly. Zero for legacy [init][segments] blobs whose
 	// offsets are already absolute.
 	FlatHeaderSize int64 `json:"flatHeaderSize,omitempty"`
+	// SourceDID identifies the verified origin streamer account for clips materialized from a livestream.
+	SourceDID        string `json:"sourceDid,omitempty"`
+	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
 }
 
 // MetafileTrack describes one track within a MUXL container.

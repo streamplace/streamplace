@@ -7,9 +7,9 @@ if (!res.ok) {
 }
 const records = json(res.body).records;
 
-const vodTitle = `Vod clip ${output.clipStamp}`;
-const subTitle = `Subclip ${output.clipStamp}`;
-const liveTitle = `Live clip ${output.clipStamp}`;
+const vodTitle = `vod-${output.clipStamp}`;
+const subTitle = `sub-${output.clipStamp}`;
+const liveTitle = `live-${output.clipStamp}`;
 
 const vodClip = records.find((r) => r.value.title === vodTitle);
 if (!vodClip) {

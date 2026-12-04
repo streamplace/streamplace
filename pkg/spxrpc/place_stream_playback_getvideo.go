@@ -125,31 +125,35 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 		} else if banned {
 			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
-		rec, err := t.ToRecord()
+	}
+	if s.playbackStore != nil && len(tracks) > 0 {
+		meta, err := s.cachedMetafile(ctx, cid)
 		if err != nil {
-			log.Error(ctx, "playback: MediaTrack.ToRecord failed", "uri", t.URI, "error", err)
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		if rec.Track.MediaDefs_MuxlTrack == nil || rec.Track.MediaDefs_MuxlTrack.SigningKey == nil {
-			continue
-		}
-		signingKey := *rec.Track.MediaDefs_MuxlTrack.SigningKey
-		if signingKey == "" {
-			continue
-		}
-		keys, err := s.model.GetSigningKeysByDID(signingKey)
-		if err != nil {
-			log.Error(ctx, "playback: GetSigningKeysByDID failed", "signingKey", signingKey, "error", err)
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		for _, k := range keys {
-			if k.RepoDID == "" || k.RepoDID == t.RepoDID {
-				continue
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Code == http.StatusNotFound {
+				return nil
 			}
-			if banned, err := s.accountBanned(k.RepoDID); err != nil {
-				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-			} else if banned {
-				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			return err
+		}
+		if meta != nil && meta.SourceDID != "" {
+			verifiedSource := true
+			if meta.SourceSigningKey != "" {
+				if s.ATSync != nil {
+					_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
+				}
+				hasKey, kerr := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
+				if kerr != nil {
+					log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", kerr)
+					return echo.NewHTTPError(http.StatusInternalServerError, kerr.Error())
+				}
+				verifiedSource = hasKey
+			}
+			if verifiedSource {
+				if banned, err := s.accountBanned(meta.SourceDID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				} else if banned {
+					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+				}
 			}
 		}
 	}

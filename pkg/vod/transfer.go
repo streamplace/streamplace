@@ -18,6 +18,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -367,6 +368,7 @@ func regenerateSidecars(ctx context.Context, store blob.Store, contentCID string
 			meta.Tracks[tid] = tr
 		}
 	}
+	populateMetafileSource(ctx, r, size, meta)
 	if err := writeMetafile(ctx, store, contentCID, meta); err != nil {
 		return nil, nil, err
 	}
@@ -392,4 +394,45 @@ func dedupedInitCIDs(meta *Metafile) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// populateMetafileSource extracts the C2PA-signed creator DID and signing key from
+// the first canonical segment when rebuilding a metafile during transfer.
+func populateMetafileSource(ctx context.Context, r io.ReaderAt, totalSize int64, meta *Metafile) {
+	var first *MetafileTrack
+	var firstID string
+	for tid := range meta.Tracks {
+		tr := meta.Tracks[tid]
+		if len(tr.Segments) == 0 {
+			continue
+		}
+		if firstID == "" || len(tid) < len(firstID) || (len(tid) == len(firstID) && tid < firstID) {
+			firstID = tid
+			first = &tr
+		}
+	}
+	if first == nil {
+		return
+	}
+	segStart := meta.FlatHeaderSize + first.Segments[0].Offset
+	segEnd := totalSize
+	if len(first.Segments) > 1 {
+		segEnd = meta.FlatHeaderSize + first.Segments[1].Offset
+	}
+	const maxInspectBytes = 32 * 1024 * 1024
+	if segStart < 0 || segEnd <= segStart || segEnd > totalSize || segEnd-segStart > maxInspectBytes {
+		return
+	}
+	buf := make([]byte, segEnd-segStart)
+	if _, err := r.ReadAt(buf, segStart); err != nil && !errors.Is(err, io.EOF) {
+		return
+	}
+	valid, err := media.ValidateMP4Media(ctx, buf)
+	if err != nil || valid == nil || valid.Meta == nil || valid.Pub == nil {
+		return
+	}
+	if valid.Meta.Creator != "" && !strings.HasPrefix(valid.Meta.Creator, "did:key:") {
+		meta.SourceDID = valid.Meta.Creator
+		meta.SourceSigningKey = valid.Pub.DIDKey()
+	}
 }

@@ -614,6 +614,27 @@ export function ClipModal() {
   const subtitle = sourceAuthor
     ? `${sourceKindLabel} · ${formatHandleWithAt(sourceAuthor)}`
     : sourceKindLabel;
+  const isMobileKeyboardOpen = Platform.OS !== "web" && keyboardHeight > 0;
+  const publishDisabled =
+    duration <= 0 || Boolean(previewError) || isPublishing || isDownloading;
+  const publishButton = (
+    <Button
+      testID="clip-publish-button"
+      accessibilityLabel="Publish clip"
+      variant="primary"
+      width="min"
+      disabled={publishDisabled}
+      loading={isPublishing}
+      onPress={() => void handlePublish()}
+    >
+      <Scissors size={spacing[4]} color={theme.colors.inverseForeground} />
+      <Text>
+        {isPublishing
+          ? t("clip-publishing", { defaultValue: "Publishing…" })
+          : t("clip-publish", { defaultValue: "Publish clip" })}
+      </Text>
+    </Button>
+  );
 
   return (
     <ResponsiveDialog
@@ -845,16 +866,7 @@ export function ClipModal() {
           </DialogFooter>
         </View>
       ) : (
-        <View
-          testID="clip-editor"
-          style={{
-            gap: spacing[4],
-            paddingBottom:
-              Platform.OS !== "web" && keyboardHeight > 0
-                ? keyboardHeight + spacing[12]
-                : 0,
-          }}
-        >
+        <View testID="clip-editor" style={{ gap: spacing[4] }}>
           {/* Source badge + optional live refresh */}
           <View
             style={{
@@ -1087,36 +1099,42 @@ export function ClipModal() {
             />
           )}
 
-          {/* Title input */}
-          <Input
-            testID="clip-title-input"
-            accessibilityLabel={t("clip-title-label", {
-              defaultValue: "Clip title",
-            })}
-            label={t("clip-title-label", { defaultValue: "Clip title" })}
-            value={title}
-            onChangeText={setTitle}
-            onFocus={() => {
-              if (Platform.OS !== "web") {
-                setPlaying(false);
-              }
+          {/* Title input (with inline publish action while mobile keyboard is open) */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "flex-end",
+              gap: spacing[2],
             }}
-            maxLength={140}
-            returnKeyType="done"
-            onSubmitEditing={(e) => {
-              if (
-                duration > 0 &&
-                !previewError &&
-                !isPublishing &&
-                !isDownloading
-              ) {
-                void handlePublish(e?.nativeEvent?.text);
-              }
-            }}
-            placeholder={t("clip-title-placeholder", {
-              defaultValue: "Name this moment…",
-            })}
-          />
+          >
+            <View style={{ flex: 1 }}>
+              <Input
+                testID="clip-title-input"
+                accessibilityLabel={t("clip-title-label", {
+                  defaultValue: "Clip title",
+                })}
+                label={t("clip-title-label", { defaultValue: "Clip title" })}
+                value={title}
+                onChangeText={setTitle}
+                onFocus={() => {
+                  if (Platform.OS !== "web") {
+                    setPlaying(false);
+                  }
+                }}
+                maxLength={140}
+                returnKeyType="done"
+                onSubmitEditing={(e) => {
+                  if (!publishDisabled) {
+                    void handlePublish(e?.nativeEvent?.text);
+                  }
+                }}
+                placeholder={t("clip-title-placeholder", {
+                  defaultValue: "Name this moment…",
+                })}
+              />
+            </View>
+            {isMobileKeyboardOpen && publishButton}
+          </View>
 
           {actionError && (
             <Text
@@ -1175,30 +1193,7 @@ export function ClipModal() {
               >
                 <Text>Cancel</Text>
               </Button>
-              <Button
-                testID="clip-publish-button"
-                accessibilityLabel="Publish clip"
-                variant="primary"
-                width="min"
-                disabled={
-                  duration <= 0 ||
-                  Boolean(previewError) ||
-                  isPublishing ||
-                  isDownloading
-                }
-                loading={isPublishing}
-                onPress={() => void handlePublish()}
-              >
-                <Scissors
-                  size={spacing[4]}
-                  color={theme.colors.inverseForeground}
-                />
-                <Text>
-                  {isPublishing
-                    ? t("clip-publishing", { defaultValue: "Publishing…" })
-                    : t("clip-publish", { defaultValue: "Publish clip" })}
-                </Text>
-              </Button>
+              {!isMobileKeyboardOpen && publishButton}
             </View>
           </DialogFooter>
         </View>

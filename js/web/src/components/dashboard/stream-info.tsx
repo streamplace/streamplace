@@ -1,13 +1,18 @@
 import { CONTENT_WARNINGS } from "@/lib/content-warnings";
 import { useStore as useGlobalStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import type { LivestreamStore } from "@streamplace/core";
+import {
+  createTeleport,
+  type LivestreamStore,
+  type TeleportErrorData,
+} from "@streamplace/core";
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ImagePlus,
   Loader2,
+  Orbit,
   Radio,
   Square,
   X,
@@ -22,6 +27,7 @@ import {
   useStreamplaceUrl,
   useUserProfile,
 } from "../../lib/store/hooks";
+import { TeleportDialog } from "../stream/teleport-dialog";
 import { Admonition } from "../ui/admonition";
 import { Button } from "../ui/button";
 import {
@@ -87,6 +93,7 @@ export function StreamInfoWidget({ store }: { store: LivestreamStore }) {
   const [idleTimeout, setIdleTimeout] = useState(true);
   const [loading, setLoading] = useState(false);
   const [endingLivestream, setEndingLivestream] = useState(false);
+  const [teleportOpen, setTeleportOpen] = useState(false);
   const initializedRef = useRef(false);
 
   useEffect(() => {
@@ -112,6 +119,28 @@ export function StreamInfoWidget({ store }: { store: LivestreamStore }) {
 
   const canSubmit = title.trim().length > 0 && !loading;
   const canEnd = hasLivestream && !isEnded && !endingLivestream;
+
+  const submitTeleport = async (
+    targetDid: string,
+    seconds: number,
+  ): Promise<TeleportErrorData | undefined> => {
+    const source = store.getState().livestream;
+    if (!source || source.record.endedAt) {
+      return { type: "teleport", code: "not-live" };
+    }
+    if (!agent?.did || agent.did !== source.author.did) {
+      return { type: "teleport", code: "streamer-only" };
+    }
+    const result = await createTeleport(
+      agent,
+      agent.did,
+      targetDid,
+      seconds,
+      source,
+      store.getState().setActiveTeleportUri,
+    );
+    return result.success ? undefined : { type: "teleport", code: "create" };
+  };
 
   const buttonText = useMemo(() => {
     if (loading) return t("loading", { defaultValue: "Loading…" });
@@ -550,27 +579,46 @@ export function StreamInfoWidget({ store }: { store: LivestreamStore }) {
             <Radio className="size-4" />
             {buttonText}
           </button>
-          <button
-            type="button"
-            onClick={handleEnd}
-            disabled={!canEnd}
-            className={cn(
-              "flex h-9 w-full items-center justify-center gap-2 rounded-md text-sm font-medium transition-colors",
-              canEnd
-                ? "border border-red-500/20 bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                : "cursor-not-allowed border border-(--color-border) bg-(--color-bg) text-(--color-fg-muted) opacity-50",
+          <div className="flex items-center gap-2">
+            <Button
+              variant="destructive"
+              size="lg"
+              className="flex-1"
+              onClick={handleEnd}
+              disabled={!canEnd}
+            >
+              {endingLivestream ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <Square />
+              )}
+              {endingLivestream
+                ? t("ending", { defaultValue: "Ending…" })
+                : t("end-livestream", { defaultValue: "End Livestream" })}
+            </Button>
+            {hasLivestream && !isEnded && (
+              <Button
+                variant="outline"
+                size="icon-lg"
+                aria-haspopup="dialog"
+                aria-label={t("teleport-start")}
+                title={t("teleport-start")}
+                disabled={!canEnd}
+                onClick={() => setTeleportOpen(true)}
+              >
+                <Orbit />
+              </Button>
             )}
-          >
-            {endingLivestream ? (
-              <Loader2 className="size-4 animate-spin" />
-            ) : (
-              <Square className="size-4" />
-            )}
-            {endingLivestream
-              ? t("ending", { defaultValue: "Ending…" })
-              : t("end-livestream", { defaultValue: "End Livestream" })}
-          </button>
+          </div>
         </div>
+        {teleportOpen && (
+          <TeleportDialog
+            open
+            onOpenChange={setTeleportOpen}
+            sourceDid={agent?.did}
+            onSubmit={submitTeleport}
+          />
+        )}
       </div>
     </div>
   );

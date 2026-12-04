@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { StreamNotificationProvider } from "../stream/stream-notification-provider";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { useLayout } from "./hooks/use-layout";
@@ -351,7 +352,7 @@ export function ControlPanel({ store, user }: ControlPanelProps) {
         )}
 
         {/* Layout area */}
-        <div className="min-h-0 flex-1 p-1.5">
+        <div className="relative min-h-0 flex-1 p-1.5">
           <DraggableLayoutRenderer
             layout={layout}
             store={store}
@@ -361,6 +362,7 @@ export function ControlPanel({ store, user }: ControlPanelProps) {
             onWidgetRemove={handleWidgetRemove}
             dragState={dragState}
           />
+          <StreamNotificationProvider filter="important" />
         </div>
 
         {/* Theatre-mode exit button: floating top-right inside the control

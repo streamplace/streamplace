@@ -15,6 +15,8 @@ It shows:
 
 The layout adjusts to your screen width. On wide screens all panels are visible at once, and on narrower screens it stacks vertically with a button to open chat in a separate window.
 
+While live, select **Teleport** next to **End Livestream** to search for another live channel by handle or stream title. After you confirm, the dashboard shows the departure countdown and lets you cancel before your viewers are sent to the other channel.
+
 ## Widget popouts
 
 Each dashboard widget is also available as a standalone page, useful for floating browser windows while you stream: for example, keeping stream settings in a small window on a second monitor.

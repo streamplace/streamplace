@@ -13,14 +13,14 @@ import { Button, Text, useTheme, zero } from "../../";
 export function TeleportNotification({
   targetHandle,
   targetDID,
-  countdown,
+  startsAt,
   canCancel,
   startTime,
   onDismiss,
 }: {
   targetHandle?: string;
   targetDID: string;
-  countdown: number;
+  startsAt: number;
   canCancel: boolean;
   startTime?: number;
   onDismiss: (reason?: "user" | "auto") => void;
@@ -28,8 +28,10 @@ export function TeleportNotification({
   const { zero: z } = useTheme();
   const w = useWindowDimensions().width;
 
-  const [start, setStart] = useState(Date.now());
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
+  const [initialSeconds] = useState(() =>
+    Math.max(1, Math.ceil((startsAt - now) / 1000)),
+  );
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
@@ -39,7 +41,7 @@ export function TeleportNotification({
     return () => clearInterval(interval);
   }, []);
 
-  const timeLeft = Math.max(0, countdown - Math.floor((now - start) / 1000));
+  const timeLeft = Math.max(0, Math.ceil((startsAt - now) / 1000));
 
   useEffect(() => {
     if (dismissed) {
@@ -95,12 +97,12 @@ export function TeleportNotification({
     if (showStripes) return;
 
     // animate progress bar
-    const percentage = (timeLeft / countdown) * 100;
+    const percentage = Math.min(100, (timeLeft / initialSeconds) * 100);
     progressWidth.value = withTiming(percentage, {
       duration: 1000,
       easing: Easing.linear,
     });
-  }, [timeLeft, countdown, showStripes]);
+  }, [timeLeft, initialSeconds, showStripes]);
 
   const stripesStyle = useAnimatedStyle(() => ({
     opacity: stripeOpacity.value,
@@ -122,7 +124,7 @@ export function TeleportNotification({
           w > 650 ? zero.py[4] : zero.py[2],
         ]}
       >
-        <Text size={w > 650 ? "xl" : "base"}>
+        <Text size={w > 650 ? "xl" : "base"} style={zero.flex.shrink[1]}>
           Teleporting to{" "}
           {formatHandleWithAt({ did: targetDID, handle: targetHandle })}
         </Text>

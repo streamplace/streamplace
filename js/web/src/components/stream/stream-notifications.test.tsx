@@ -97,7 +97,7 @@ describe("TeleportNotification", () => {
     expect(container.textContent).not.toContain("teleporting-to");
   });
 
-  it("shares important notices with the video while keeping pins in chat", async () => {
+  it("can show the departure over the dashboard without duplicating it in chat", async () => {
     store.setState({
       pinnedComment: pin("pinned message"),
       activeTeleport: teleport(new Date(Date.now() + 1_000).toISOString()),
@@ -106,10 +106,13 @@ describe("TeleportNotification", () => {
       root.render(
         <StreamNotifications store={store}>
           <section id="video">
-            <StreamNotificationProvider importantOnly position="top-right" />
+            <StreamNotificationProvider
+              filter="important"
+              position="top-right"
+            />
           </section>
           <section id="chat">
-            <StreamNotificationProvider />
+            <StreamNotificationProvider filter="regular" />
           </section>
         </StreamNotifications>,
       ),
@@ -124,7 +127,7 @@ describe("TeleportNotification", () => {
     expect(container.querySelector("#chat")?.textContent).toContain(
       "pinned message",
     );
-    expect(container.querySelector("#chat")?.textContent).toContain(
+    expect(container.querySelector("#chat")?.textContent).not.toContain(
       "teleporting-to",
     );
 

@@ -266,7 +266,7 @@ function StreamBody({ store, user }: { store: LivestreamStore; user: string }) {
             overlay={
               (!chatOpen || fullscreen) && (
                 <StreamNotificationProvider
-                  importantOnly
+                  filter="important"
                   position="top-right"
                 />
               )

@@ -35,6 +35,7 @@ import { usePDSAgent } from "@streamplace/components/src/streamplace-store/xrpc"
 import { getSyncedDate } from "@streamplace/components/src/time-sync";
 import { useVideoStoreOptional } from "@streamplace/components/src/video-store/video-store";
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
+import { useKeyboard } from "hooks/useKeyboard";
 import {
   Check,
   Copy,
@@ -88,6 +89,7 @@ interface PublishedClipInfo {
 export function ClipModal() {
   const { t } = useTranslation("common");
   const { theme } = useTheme();
+  const { keyboardHeight } = useKeyboard();
   const navigation = useNavigation<any>();
   const nodeUrl = useUrl();
   const networkName = useNetworkName();
@@ -843,7 +845,16 @@ export function ClipModal() {
           </DialogFooter>
         </View>
       ) : (
-        <View testID="clip-editor" style={{ gap: spacing[4] }}>
+        <View
+          testID="clip-editor"
+          style={{
+            gap: spacing[4],
+            paddingBottom:
+              Platform.OS !== "web" && keyboardHeight > 0
+                ? keyboardHeight + spacing[12]
+                : 0,
+          }}
+        >
           {/* Source badge + optional live refresh */}
           <View
             style={{

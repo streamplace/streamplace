@@ -57,7 +57,7 @@ appId: ${APP_ID}
     element:
       id: "clip-publish-button"
     direction: DOWN
-    timeout: 20000
+    timeout: 30000
 - tapOn:
     id: "clip-publish-button"
     waitToSettleTimeoutMs: 500
@@ -106,7 +106,7 @@ appId: ${APP_ID}
     element:
       id: "clip-publish-button"
     direction: DOWN
-    timeout: 20000
+    timeout: 30000
 - tapOn:
     id: "clip-publish-button"
     waitToSettleTimeoutMs: 500
@@ -167,7 +167,7 @@ appId: ${APP_ID}
     element:
       id: "clip-publish-button"
     direction: DOWN
-    timeout: 20000
+    timeout: 30000
 - tapOn:
     id: "clip-publish-button"
     waitToSettleTimeoutMs: 500

@@ -41,10 +41,9 @@ function DashboardInner() {
   const user = state.session.did;
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <StreamNotifications store={store}>
       <ControlPanel store={store} user={user} />
-      <StreamNotifications store={store} showPinnedComment={false} />
-    </div>
+    </StreamNotifications>
   );
 }
 

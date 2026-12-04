@@ -57,9 +57,11 @@ for (const beta of [false, true]) {
       await expect
         .poll(async () => {
           const result = await request.get(
-            "/xrpc/place.stream.live.getLiveUsers",
+            "/xrpc/place.stream.live.getLiveUsers?limit=50",
           );
-          return (await result.json()).streams?.map(
+          expect(result.ok(), await result.text()).toBe(true);
+          const { streams = [] } = await result.json();
+          return streams.map(
             (stream: { author: { did: string } }) => stream.author.did,
           );
         })

@@ -59,6 +59,10 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
+	if s.mm != nil {
+		s.mm.RetainSegments(did, 10*time.Minute)
+	}
 	header, err := clip.Header(ctx)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())

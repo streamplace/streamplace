@@ -37,14 +37,14 @@ appId: ${APP_ID}
     direction: RIGHT
     duration: 500
 # Tap near the right edge so eraseText starts at the end of the prefilled title.
-- scrollUntilVisible:
-    element:
-      id: "clip-title-input"
+- tapOn:
+    id: "clip-preview-play-toggle"
+    waitToSettleTimeoutMs: 500
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
     waitToSettleTimeoutMs: 500
-- eraseText: 100
+- eraseText: 30
 - inputText: "Vod clip ${output.clipStamp}"
 - extendedWaitUntil:
     visible:
@@ -88,14 +88,14 @@ appId: ${APP_ID}
 - tapOn:
     id: "clip-in-plus"
     waitToSettleTimeoutMs: 500
-- scrollUntilVisible:
-    element:
-      id: "clip-title-input"
+- tapOn:
+    id: "clip-preview-play-toggle"
+    waitToSettleTimeoutMs: 500
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
     waitToSettleTimeoutMs: 500
-- eraseText: 100
+- eraseText: 30
 - inputText: "Subclip ${output.clipStamp}"
 - extendedWaitUntil:
     visible:
@@ -151,14 +151,14 @@ appId: ${APP_ID}
       id: "clip-trimmer-track"
     timeout: 30000
 - takeScreenshot: clip-live-editor
-- scrollUntilVisible:
-    element:
-      id: "clip-title-input"
+- tapOn:
+    id: "clip-preview-play-toggle"
+    waitToSettleTimeoutMs: 500
 - tapOn:
     id: "clip-title-input"
     point: "95%,50%"
     waitToSettleTimeoutMs: 500
-- eraseText: 100
+- eraseText: 30
 - inputText: "Live clip ${output.clipStamp}"
 - extendedWaitUntil:
     visible:

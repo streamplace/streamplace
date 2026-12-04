@@ -34,7 +34,7 @@ export const StreamNotifications = {
   teleport: (params: {
     targetHandle: string;
     targetDID: string;
-    countdown: number;
+    startsAt: number;
     canCancel: boolean;
     onDismiss?: (reason?: "user" | "auto") => void;
   }) => {
@@ -42,9 +42,10 @@ export const StreamNotifications = {
       id: "teleport",
       render: (isExiting, onDismiss, startTime) => {
         return React.createElement(TeleportNotification, {
+          key: `${params.targetDID}/${params.startsAt}`,
           targetHandle: params.targetHandle,
           targetDID: params.targetDID,
-          countdown: params.countdown,
+          startsAt: params.startsAt,
           canCancel: params.canCancel,
           startTime: startTime,
           onDismiss: onDismiss,

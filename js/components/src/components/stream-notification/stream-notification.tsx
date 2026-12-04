@@ -28,7 +28,9 @@ export function StreamNotificationProvider({
   );
 
   useEffect(() => {
-    return streamNotificationManager.subscribe(setNotifications);
+    const unsubscribe = streamNotificationManager.subscribe(setNotifications);
+    setNotifications(streamNotificationManager.getAll());
+    return unsubscribe;
   }, []);
 
   const visible = notificationId

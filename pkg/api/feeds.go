@@ -9,6 +9,7 @@ import (
 	"github.com/julienschmidt/httprouter"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/spxrpc"
 )
 
 func (a *StreamplaceAPI) HandleDidJSON(ctx context.Context) httprouter.Handle {
@@ -18,7 +19,7 @@ func (a *StreamplaceAPI) HandleDidJSON(ctx context.Context) httprouter.Handle {
 		// Multi-node: server PDS on ServerHost, broadcaster PDS on BroadcasterHost.
 		host := a.CLI.ServerHost
 		pubKey := atproto.ServerPubMultibase
-		if a.CLI.ServerHost != a.CLI.BroadcasterHost && req.Host != a.CLI.ServerHost {
+		if a.CLI.ServerHost != a.CLI.BroadcasterHost && spxrpc.PublicHost(req) != a.CLI.ServerHost {
 			host = a.CLI.BroadcasterHost
 			pubKey = atproto.LexiconPubMultibase
 		}
@@ -42,7 +43,7 @@ func (a *StreamplaceAPI) HandleAtprotoDID(ctx context.Context) httprouter.Handle
 		did := a.CLI.AtprotoDID
 		if did == "" {
 			did = a.CLI.ServerDID()
-			if a.CLI.ServerHost != a.CLI.BroadcasterHost && req.Host != a.CLI.ServerHost {
+			if a.CLI.ServerHost != a.CLI.BroadcasterHost && spxrpc.PublicHost(req) != a.CLI.ServerHost {
 				did = a.CLI.BroadcasterDID()
 			}
 		}

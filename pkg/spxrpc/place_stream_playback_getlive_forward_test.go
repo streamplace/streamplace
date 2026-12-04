@@ -81,7 +81,7 @@ func TestPreliveForwardsToOrigin(t *testing.T) {
 	e.GET("/xrpc/place.stream.playback.getLivePlaylist", s.HandleGetLivePlaylist)
 	e.GET("/xrpc/place.stream.playback.getLiveSegment", s.HandleGetLiveSegment)
 	e.GET(liveSegmentPathRoute, s.HandleGetLiveSegmentPath)
-	e.GET("/client", func(c echo.Context) error { return c.String(http.StatusOK, requestClient(c)) })
+	e.GET("/client", func(c echo.Context) error { return c.String(http.StatusOK, s.requestClient(c)) })
 
 	const streamer, client = "did:plc:streamer", "192.0.2.1"
 	const local, unknown = "did:plc:local", "did:plc:unknown"

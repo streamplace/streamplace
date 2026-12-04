@@ -67,7 +67,7 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err := s.gateVideo(uri, did); err != nil {
 		return nil, err
 	}
-	session, err := s.resolveSession(ctx, sid, did, sessionClient(c), redirect)
+	session, err := s.resolveSession(ctx, sid, did, s.sessionClient(c), redirect)
 	if err != nil {
 		return nil, err
 	}

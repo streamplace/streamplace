@@ -1,13 +1,13 @@
 package linking
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"strings"
-
-	"golang.org/x/net/html"
 )
 
 type VODBootPayload struct {
@@ -30,6 +30,9 @@ type VODStarterAudio struct {
 	Track string  `json:"track"`
 	Data  *string `json:"data"`
 }
+
+// bodyTag opens the template's body; a video page's boot player goes right after it.
+const bodyTag = "<body>"
 
 type vodBootScripts struct {
 	Boot   string `json:"boot"`
@@ -54,44 +57,52 @@ func (l *Linker) LoadVODBoot(frontend fs.FS) error {
 	if strings.Contains(strings.ToLower(scripts.Boot), "</script") {
 		return fmt.Errorf("VOD boot script contains closing script tag")
 	}
+	if !bytes.Contains(l.BaseHTML, []byte(bodyTag)) {
+		return fmt.Errorf("frontend template has no %s for the VOD boot player", bodyTag)
+	}
 	l.vodBoot = &scripts
 	return nil
 }
 
 func (l *Linker) HasVODBoot() bool { return l.vodBoot != nil }
 
-func (l *Linker) injectVODBoot(body *html.Node, payload *VODBootPayload) error {
-	if payload == nil || l.vodBoot == nil {
-		return nil
-	}
-	if body == nil {
-		return fmt.Errorf("VOD boot body not found")
-	}
-	anchor := body.FirstChild
-	insert := func(node *html.Node) { body.InsertBefore(node, anchor) }
-	wrapper := &html.Node{Type: html.ElementNode, Data: "div", Attr: []html.Attribute{{Key: "id", Val: "sp-vod-boot"}, {Key: "data-engine", Val: l.vodBoot.Engine}}}
-	wrapper.AppendChild(&html.Node{Type: html.ElementNode, Data: "video", Attr: []html.Attribute{{Key: "playsinline"}}})
-	insert(wrapper)
-	script := func(id, typ, source string) {
-		node := &html.Node{Type: html.ElementNode, Data: "script"}
-		if id != "" {
-			node.Attr = append(node.Attr, html.Attribute{Key: "id", Val: id}, html.Attribute{Key: "type", Val: typ})
-		}
-		node.AppendChild(&html.Node{Type: html.TextNode, Data: source})
-		insert(node)
-	}
+// VODData renders a video's boot payload as the page's JSON data scripts;
+// json.Marshal escapes <, > and & so the data can't close its script.
+func VODData(payload *VODBootPayload) ([]byte, error) {
 	manifest, err := json.Marshal(payload.Manifest)
 	if err != nil {
-		return fmt.Errorf("encoding VOD manifest: %w", err)
+		return nil, fmt.Errorf("encoding VOD manifest: %w", err)
 	}
-	script("sp-vod-manifest", "application/json", string(manifest))
+	var buf bytes.Buffer
+	buf.WriteString(`<script id="sp-vod-manifest" type="application/json">`)
+	buf.Write(manifest)
+	buf.WriteString(`</script>`)
 	if payload.Starter != nil {
 		starter, err := json.Marshal(payload.Starter)
 		if err != nil {
-			return fmt.Errorf("encoding VOD starter: %w", err)
+			return nil, fmt.Errorf("encoding VOD starter: %w", err)
 		}
-		script("sp-vod-starter", "application/json", string(starter))
+		buf.WriteString(`<script id="sp-vod-starter" type="application/json">`)
+		buf.Write(starter)
+		buf.WriteString(`</script>`)
 	}
-	script("", "", l.vodBoot.Boot)
-	return nil
+	return buf.Bytes(), nil
+}
+
+// InsertVODBoot puts the boot player, a video's data scripts and the boot
+// script first in the page's body, outside #root, which React replaces.
+// Keep in step with insertVODBoot in js/edge/src/handler.ts.
+func (l *Linker) InsertVODBoot(page, data []byte) []byte {
+	if l.vodBoot == nil {
+		return page
+	}
+	at := bytes.Index(page, []byte(bodyTag)) + len(bodyTag)
+	var out bytes.Buffer
+	out.Grow(len(page) + len(data) + len(l.vodBoot.Boot) + 128)
+	out.Write(page[:at])
+	out.WriteString(`<div id="sp-vod-boot" data-engine="` + html.EscapeString(l.vodBoot.Engine) + `"><video playsinline></video></div>`)
+	out.Write(data)
+	out.WriteString("<script>" + l.vodBoot.Boot + "</script>")
+	out.Write(page[at:])
+	return out.Bytes()
 }

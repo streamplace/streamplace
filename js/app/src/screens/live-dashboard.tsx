@@ -1,10 +1,16 @@
 import { useRoute } from "@react-navigation/native";
-import { LivestreamProvider, PlayerProvider } from "@streamplace/components";
+import {
+  LivestreamProvider,
+  PlayerProvider,
+  StreamNotificationProvider,
+  useLivestreamStore,
+} from "@streamplace/components";
 import BentoGrid from "components/live-dashboard/bento-grid";
 import Loading from "components/loading/loading";
 import { VideoElementProvider } from "contexts/VideoElementContext";
 import { useLiveUser } from "hooks/useLiveUser";
 import { useCallback, useEffect, useState } from "react";
+import { StyleSheet, View } from "react-native";
 import { useStore } from "store";
 import { useIsReady, useUserProfile } from "store/hooks";
 
@@ -43,8 +49,20 @@ export default function LiveDashboard() {
       <VideoElementProvider videoElement={videoElement}>
         <PlayerProvider>
           <BentoGrid isLive={isLive} videoRef={videoRef} />
+          <DashboardTeleportNotification />
         </PlayerProvider>
       </VideoElementProvider>
     </LivestreamProvider>
+  );
+}
+
+function DashboardTeleportNotification() {
+  const activeTeleport = useLivestreamStore((s) => s.activeTeleport);
+  if (!activeTeleport) return null;
+
+  return (
+    <View style={[StyleSheet.absoluteFill, { pointerEvents: "box-none" }]}>
+      <StreamNotificationProvider notificationId="teleport" />
+    </View>
   );
 }

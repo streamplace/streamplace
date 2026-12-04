@@ -13,7 +13,7 @@ import {
   useLivestreamStore,
   usePinnedComment,
 } from "../livestream-store/use-store";
-import { useDID, usePDSAgent } from "../streamplace-store";
+import { useDID, usePDSAgent, useStreamplaceStore } from "../streamplace-store";
 import { useLivestreamWebsocket } from "./websocket";
 
 export function LivestreamProvider({
@@ -62,13 +62,23 @@ export function TeleportWatcher({
     (state) => state.activeTeleportUri,
   );
   const profile = useAvatars(activeTeleport ? [activeTeleport.streamer] : []);
+  const liveHandle = useStreamplaceStore(
+    (state) =>
+      activeTeleport &&
+      state.liveUsers?.find(
+        (stream) => stream.author.did === activeTeleport.streamer,
+      )?.author.handle,
+  );
+  const handle = activeTeleport
+    ? (profile[activeTeleport.streamer]?.handle ?? liveHandle ?? undefined)
+    : undefined;
   const livestreamProfile = useLivestreamStore((state) => state.profile);
   const pdsAgent = usePDSAgent();
   const userDID = useDID();
   const prevActiveTeleportRef = useRef(activeTeleport);
 
   useEffect(() => {
-    if (!activeTeleport || !profile[activeTeleport.streamer]) return;
+    if (!activeTeleport) return;
 
     const startsAt = new Date(activeTeleport.startsAt);
     const now = new Date();
@@ -77,15 +87,13 @@ export function TeleportWatcher({
       Math.floor((startsAt.getTime() - now.getTime()) / 1000),
     );
 
-    // the route names the target by handle, or by DID without a verified one
-    const target = profile[activeTeleport.streamer];
-    const targetHandle = formatHandle(target);
+    const targetHandle = formatHandle({ did: activeTeleport.streamer, handle });
 
     // check if the current user is the streamer of the current livestream
-    const canCancel = livestreamProfile?.did === userDID;
+    const canCancel = !!userDID && livestreamProfile?.did === userDID;
 
     StreamNotifications.teleport({
-      targetHandle: target.handle,
+      targetHandle,
       targetDID: activeTeleport.streamer,
       countdown: countdown,
       canCancel: canCancel,
@@ -120,10 +128,11 @@ export function TeleportWatcher({
   }, [
     activeTeleport,
     activeTeleportUri,
-    profile,
+    handle,
     onTeleport,
     pdsAgent,
     userDID,
+    livestreamProfile?.did,
   ]);
 
   useEffect(() => {

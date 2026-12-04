@@ -9,10 +9,12 @@ import {
   DropdownMenuTrigger,
   getBlob,
   hexToRgba,
+  IconButton,
   Input,
   resolveDIDDocument,
   ResponsiveDropdownMenuContent,
   SegmentedTabs,
+  TeleportModal,
   Text,
   Textarea,
   Tooltip,
@@ -37,7 +39,14 @@ import {
 } from "@streamplace/components/src/lib/theme/tokens";
 import { formatHandle } from "@streamplace/core";
 import { Image } from "expo-image";
-import { ChevronsUpDown, Globe, ImagePlus, Lock, X } from "lucide-react-native";
+import {
+  ChevronsUpDown,
+  Globe,
+  ImagePlus,
+  Lock,
+  Orbit,
+  X,
+} from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -292,7 +301,9 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
   const endLivestream = useEndLivestream();
   const url = useUrl();
   const [endingLivestream, setEndingLivestream] = useState(false);
+  const [teleportOpen, setTeleportOpen] = useState(false);
   const { t } = useTranslation("settings");
+  const { t: common } = useTranslation("common");
   const agent = useStore((state) => state.pdsAgent);
   const { status: vodBetaStatus } = useBetaStatus("vod");
   const serverSettings = useServerSettings();
@@ -937,17 +948,35 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
             {buttonText}
           </Button>
           {canEndLivestream && (
-            <Button
-              variant="danger"
-              onPress={handleEndLivestream}
-              style={[py[3]]}
-              disabled={endingLivestream}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: theme.spacing[2],
+              }}
             >
-              {endingLivestream ? "Ending..." : "End Livestream"}
-            </Button>
+              <Button
+                variant="danger"
+                onPress={handleEndLivestream}
+                style={[py[3], { flex: 1, width: "auto" }]}
+                disabled={endingLivestream}
+              >
+                {endingLivestream ? "Ending..." : "End Livestream"}
+              </Button>
+              <IconButton
+                variant="secondary"
+                accessibilityLabel={common("teleport-start")}
+                testID="dashboard-teleport"
+                disabled={endingLivestream}
+                onPress={() => setTeleportOpen(true)}
+              >
+                <Orbit size={theme.spacing[4]} color={theme.colors.text1} />
+              </IconButton>
+            </View>
           )}
         </View>
       )}
+      {teleportOpen && <TeleportModal onClose={() => setTeleportOpen(false)} />}
     </View>
   );
 }

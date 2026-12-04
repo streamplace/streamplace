@@ -122,7 +122,7 @@ export function TeleportNotification({
           w > 650 ? zero.py[4] : zero.py[2],
         ]}
       >
-        <Text size={w > 650 ? "xl" : "base"}>
+        <Text size={w > 650 ? "xl" : "base"} style={zero.flex.shrink[1]}>
           Teleporting to{" "}
           {formatHandleWithAt({ did: targetDID, handle: targetHandle })}
         </Text>

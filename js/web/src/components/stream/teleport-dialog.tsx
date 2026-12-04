@@ -22,11 +22,13 @@ export function TeleportDialog({
   open,
   onOpenChange,
   onSubmit,
+  sourceDid,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  sourceDid?: string;
   onSubmit: (
-    handle: string,
+    targetDid: string,
     countdownSeconds: number,
   ) => Promise<TeleportErrorData | undefined>;
 }) {
@@ -36,7 +38,14 @@ export function TeleportDialog({
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const { data: liveUsers = [], isLoading } = useLiveUsers();
+  const { data, isLoading } = useLiveUsers();
+  const liveUsers = useMemo(
+    () =>
+      data?.filter(
+        (stream) => stream.author?.did && stream.author.did !== sourceDid,
+      ) ?? [],
+    [data, sourceDid],
+  );
   const selectedStream = useMemo(
     () => liveUsers.find((stream) => stream.uri === selected),
     [liveUsers, selected],
@@ -53,7 +62,7 @@ export function TeleportDialog({
   );
   const profiles = useAvatars(authorDids);
   const filteredUsers = useMemo(() => {
-    const filter = query.trim().toLowerCase();
+    const filter = query.trim().replace(/^@/, "").toLowerCase();
     if (!filter) return liveUsers;
     return liveUsers.filter(
       (stream) =>
@@ -88,10 +97,7 @@ export function TeleportDialog({
     setSubmitting(true);
     setError(null);
     try {
-      const teleportError = await onSubmit(
-        formatHandle(stream.author),
-        seconds,
-      );
+      const teleportError = await onSubmit(stream.author.did, seconds);
       if (teleportError) {
         setError(
           t(teleportErrorIdentifier(teleportError), teleportError.params),

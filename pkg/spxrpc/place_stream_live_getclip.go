@@ -67,6 +67,9 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	h := c.Response().Header()
 	h.Set("Content-Type", "video/mp4")
 	h.Set("Content-Length", strconv.FormatInt(int64(len(header))+clip.BodySize(), 10))
+	h.Set("X-Clip-Start", time.UnixMilli(clip.StartMs()).UTC().Format(time.RFC3339Nano))
+	h.Set("X-Clip-End", time.UnixMilli(clip.EndMs()).UTC().Format(time.RFC3339Nano))
+	h.Set("Access-Control-Expose-Headers", "X-Clip-Start, X-Clip-End")
 	c.Response().WriteHeader(http.StatusOK)
 	if _, err := c.Response().Write(header); err != nil {
 		return nil

@@ -523,3 +523,21 @@ upload-title-untitled = Untitled
 ## Emoji picker
 emoji-skin-tone = Skin tone
 emoji-search = Search emoji…
+
+## Clipping
+clip-button = Clip
+clip-create = Create clip
+clip-title-label = Clip title
+clip-title-placeholder = Name this moment…
+clip-publish = Publish clip
+clip-publishing = Publishing…
+clip-download = Download MP4
+clip-downloading = Exporting…
+clip-published-heading = Clip published
+clip-copy-link = Copy link
+clip-copied-link = Copied!
+clip-watch = Watch clip
+clip-another = Clip another
+clip-login-prompt = Sign in to clip streams and videos, save highlights to your profile, or export MP4s.
+clip-login-action = Log in
+clip-refresh-live = Refresh live buffer

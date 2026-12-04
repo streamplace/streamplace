@@ -176,6 +176,11 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 // Exactly one of videoMeta / audioMeta should be non-nil; the other
 // is ignored.
 func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*comatproto.RepoStrongRef, error) {
+	ref, _, err := publishTrackWithRecord(ctx, client, did, cid, blobSize, durationMS, trackID, mediaType, signingKey, videoMeta, audioMeta)
+	return ref, err
+}
+
+func publishTrackWithRecord(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*comatproto.RepoStrongRef, *placestream.MediaTrack, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.publishTrack", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("track_id", int64(trackID)),
@@ -195,7 +200,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 			codec, ok = media.VideoCodecForCatalog(videoMeta.Codec)
 		}
 		if !ok {
-			return nil, fmt.Errorf("video codec %q has no place.stream name", videoMeta.Codec)
+			return nil, nil, fmt.Errorf("video codec %q has no place.stream name", videoMeta.Codec)
 		}
 		meta.Video = &placestream.Segment_Video{
 			Codec:  codec.Name,
@@ -217,6 +222,10 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		}
 	}
 
+	var sigKeyPtr *string
+	if signingKey != "" {
+		sigKeyPtr = &signingKey
+	}
 	rec := &placestream.MediaTrack{
 		LexiconTypeID: constants.PLACE_STREAM_MEDIA_TRACK,
 		Track: placestream.MediaTrack_Track{
@@ -226,7 +235,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 				Size:          &blobSize,
 				TrackId:       strconv.FormatUint(uint64(trackID), 10),
 				MediaType:     mediaType,
-				SigningKey:    &signingKey,
+				SigningKey:    sigKeyPtr,
 			},
 		},
 		Metadata: &placestream.MediaTrack_Metadata{
@@ -244,7 +253,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 	out := comatproto.RepoPutRecord_Output{}
 	if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.putRecord", map[string]any{}, inp, &out); err != nil {
 		span.RecordError(err)
-		return nil, fmt.Errorf("putRecord track %s: %w", mediaType, err)
+		return nil, nil, fmt.Errorf("putRecord track %s: %w", mediaType, err)
 	}
 	span.SetAttributes(
 		attribute.String("uri", out.Uri),
@@ -259,7 +268,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		LexiconTypeID: "com.atproto.repo.strongRef",
 		Uri:           out.Uri,
 		Cid:           out.Cid,
-	}, nil
+	}, rec, nil
 }
 
 // getUserXRPCClient resolves the user's stored OAuth session, refreshes

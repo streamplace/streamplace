@@ -40,12 +40,14 @@ import {
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import Gradient from "components/ui/gradient";
 import { Image } from "expo-image";
+import { useLiveStatus } from "hooks/useLiveStatus";
 import {
   ChevronLeft,
   ChevronRight,
   Fullscreen,
   Maximize,
   Minimize,
+  Scissors,
   SwitchCamera,
   Volume2,
   VolumeX,
@@ -154,6 +156,7 @@ export function MobileUi({
   const muted = useMuted();
   const setMuted = useSetMuted();
   const ls = useLivestream();
+  const isLive = useLiveStatus();
   const segment = useLivestreamStore((x) => x.segment);
   const contentWarnings =
     (segment?.contentWarnings?.warnings as string[]) || [];
@@ -198,6 +201,8 @@ export function MobileUi({
     return () => subscription.remove();
   }, []);
   const selectedRendition = usePlayerStore((state) => state.selectedRendition);
+  const clipModalOpen = usePlayerStore((state) => state.clipModalOpen);
+  const setClipModalOpen = usePlayerStore((state) => state.setClipModalOpen);
 
   const hideControls = useCallback(() => {
     clearTimeout(fadeTimeout.current);
@@ -215,6 +220,7 @@ export function MobileUi({
       status === PlayerStatus.PAUSE ||
       hasEnded ||
       settingsOpen ||
+      clipModalOpen ||
       scrubbing ||
       (controlsFocused && (Platform.OS !== "web" || keyboardInput.current)) ||
       screenReaderEnabled
@@ -229,6 +235,7 @@ export function MobileUi({
     status,
     hasEnded,
     settingsOpen,
+    clipModalOpen,
     scrubbing,
     controlsFocused,
     screenReaderEnabled,
@@ -444,6 +451,16 @@ export function MobileUi({
                         mode !== "vod" ? px[2] : px[0],
                       ]}
                     >
+                      {mode !== "vod" && !embed && isLive && (
+                        <IconButton
+                          testID="player-clip-button"
+                          size="sm"
+                          accessibilityLabel="Create clip"
+                          onPress={() => setClipModalOpen(true)}
+                        >
+                          <Scissors color={colors.white} size={20} />
+                        </IconButton>
+                      )}
                       {mode !== "vod" && <ShareSheet />}
                       <PlayerUI.ContextMenu
                         onOpenChange={setSettingsOpen}
@@ -704,6 +721,16 @@ export function MobileUi({
             />
             <PlayerUI.VodControls>
               <View style={{ flex: 1 }} />
+              {!embed && (
+                <IconButton
+                  testID="player-clip-button"
+                  size="sm"
+                  accessibilityLabel="Create clip"
+                  onPress={() => setClipModalOpen(true)}
+                >
+                  <Scissors color={colors.white} size={20} />
+                </IconButton>
+              )}
               <RotateButton />
             </PlayerUI.VodControls>
           </Gradient>

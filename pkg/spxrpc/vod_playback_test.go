@@ -102,6 +102,9 @@ func TestVideoManifestPlayback(t *testing.T) {
 	putLabel(t, m, fixtureURI, atproto.LabelWarn)
 	_, c = request(fixtureURI)
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
+	// A labeled parent VOD also gates clips pointing at it even before the owner account is banned.
+	_, c = request(clipURI)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
 	boot, err = s.VideoBootPayload(httptest.NewRequest(http.MethodGet, "/video", nil), fixtureURI, false)
 	require.Error(t, err)
 	require.Nil(t, boot)

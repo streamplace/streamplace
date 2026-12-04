@@ -28,14 +28,19 @@ export function ClipPreview({
   const player = useVideoPlayer(playerSource, (p) => {
     p.loop = false;
     p.muted = muted;
+    p.audioMixingMode = "mixWithOthers";
   });
 
   const boundsRef = useRef({ inTime, outTime, scrubbingTime, playing });
   boundsRef.current = { inTime, outTime, scrubbingTime, playing };
   const readyReportedRef = useRef(false);
+  const lastDurationRef = useRef(0);
+  const lastTimeRef = useRef(-1);
 
   useEffect(() => {
     readyReportedRef.current = false;
+    lastDurationRef.current = 0;
+    lastTimeRef.current = -1;
   }, [source?.uri]);
 
   useEffect(() => {
@@ -46,7 +51,11 @@ export function ClipPreview({
     if (!source) return;
     const statusSub = player.addListener("statusChange", (ev) => {
       if (ev.status === "readyToPlay") {
-        if (player.duration > 0) {
+        if (
+          player.duration > 0 &&
+          Math.abs(player.duration - lastDurationRef.current) > 0.01
+        ) {
+          lastDurationRef.current = player.duration;
           onDuration(player.duration);
         }
         if (!readyReportedRef.current) {
@@ -65,8 +74,19 @@ export function ClipPreview({
       }
     });
 
+    return () => {
+      statusSub.remove();
+    };
+  }, [player, source?.uri, onDuration, onReady, onError]);
+
+  useEffect(() => {
+    if (!source || !playing || scrubbingTime !== null) return;
     const interval = setInterval(() => {
-      if (player.duration > 0) {
+      if (
+        player.duration > 0 &&
+        Math.abs(player.duration - lastDurationRef.current) > 0.01
+      ) {
+        lastDurationRef.current = player.duration;
         onDuration(player.duration);
       }
       const {
@@ -78,20 +98,23 @@ export function ClipPreview({
       const cur = player.currentTime;
       if (hi > lo && cur >= hi - 0.08) {
         player.currentTime = lo;
+        lastTimeRef.current = lo;
         onTimeUpdate(lo);
         if (boundsRef.current.playing) {
           player.play();
         }
         return;
       }
-      onTimeUpdate(cur);
-    }, 100);
+      if (Math.abs(cur - lastTimeRef.current) > 0.01) {
+        lastTimeRef.current = cur;
+        onTimeUpdate(cur);
+      }
+    }, 250);
 
     return () => {
-      statusSub.remove();
       clearInterval(interval);
     };
-  }, [player, source?.uri]);
+  }, [player, source?.uri, playing, scrubbingTime, onDuration, onTimeUpdate]);
 
   useEffect(() => {
     if (!source) return;

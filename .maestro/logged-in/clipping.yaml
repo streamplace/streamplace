@@ -50,16 +50,14 @@ appId: ${APP_ID}
     visible:
       text: ".*Vod clip ${output.clipStamp}.*"
     timeout: 10000
-- pressKey: Enter
-- runFlow:
-    when:
-      visible:
-        id: "clip-publish-button"
-        enabled: true
-    commands:
-      - tapOn:
-          id: "clip-publish-button"
-          waitToSettleTimeoutMs: 500
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 20000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"
@@ -89,9 +87,6 @@ appId: ${APP_ID}
     id: "clip-in-plus"
     waitToSettleTimeoutMs: 500
 - tapOn:
-    id: "clip-preview-play-toggle"
-    waitToSettleTimeoutMs: 500
-- tapOn:
     id: "clip-title-input"
     point: "95%,50%"
     waitToSettleTimeoutMs: 500
@@ -101,16 +96,14 @@ appId: ${APP_ID}
     visible:
       text: ".*Subclip ${output.clipStamp}.*"
     timeout: 10000
-- pressKey: Enter
-- runFlow:
-    when:
-      visible:
-        id: "clip-publish-button"
-        enabled: true
-    commands:
-      - tapOn:
-          id: "clip-publish-button"
-          waitToSettleTimeoutMs: 500
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 20000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"
@@ -152,9 +145,6 @@ appId: ${APP_ID}
     timeout: 30000
 - takeScreenshot: clip-live-editor
 - tapOn:
-    id: "clip-preview-play-toggle"
-    waitToSettleTimeoutMs: 500
-- tapOn:
     id: "clip-title-input"
     point: "95%,50%"
     waitToSettleTimeoutMs: 500
@@ -164,16 +154,14 @@ appId: ${APP_ID}
     visible:
       text: ".*Live clip ${output.clipStamp}.*"
     timeout: 10000
-- pressKey: Enter
-- runFlow:
-    when:
-      visible:
-        id: "clip-publish-button"
-        enabled: true
-    commands:
-      - tapOn:
-          id: "clip-publish-button"
-          waitToSettleTimeoutMs: 500
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 20000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
       id: "clip-published-view"

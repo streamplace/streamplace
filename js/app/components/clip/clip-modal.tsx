@@ -2,6 +2,8 @@ import { useNavigation } from "@react-navigation/native";
 import {
   Button,
   DialogFooter,
+  getFirstPlayerID,
+  getPlayerStoreById,
   IconButton,
   Input,
   PlayerStatus,
@@ -50,6 +52,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Clipboard,
+  Keyboard,
   Linking,
   Platform,
   Pressable,
@@ -89,11 +92,11 @@ export function ClipModal() {
   const nodeUrl = useUrl();
   const networkName = useNetworkName();
 
+  const playerStore = getPlayerStoreById(getFirstPlayerID());
   const open = usePlayerStore((x) => x.clipModalOpen);
   const setOpen = usePlayerStore((x) => x.setClipModalOpen);
   const mode = usePlayerStore((x) => x.mode);
   const src = usePlayerStore((x) => x.src);
-  const mainPlayTime = usePlayerStore((x) => x.playTime);
   const mainDuration = usePlayerStore((x) => x.duration);
   const mainStatus = usePlayerStore((x) => x.status);
   const toggleMainPlayPause = usePlayerStore((x) => x.togglePlayPause);
@@ -197,11 +200,8 @@ export function ClipModal() {
     if (Platform.OS === "web" && fullscreen) {
       setFullscreen(false);
     }
-    if (mode === "vod" && mainStatus === PlayerStatus.PLAYING) {
-      toggleMainPlayPause();
-    }
 
-    openSnapshotPlayTimeRef.current = mainPlayTime;
+    openSnapshotPlayTimeRef.current = playerStore.getState().playTime;
     boundsInitializedRef.current = false;
     setTitle(defaultTitle);
     setPlaying(true);
@@ -209,6 +209,13 @@ export function ClipModal() {
     setActionError(null);
     setPublishedClip(null);
   }, [open]);
+
+  // Keep main VOD playback paused while editing a clip, including if buffering finishes after opening.
+  useEffect(() => {
+    if (open && mode === "vod" && mainStatus === PlayerStatus.PLAYING) {
+      toggleMainPlayPause();
+    }
+  }, [open, mode, mainStatus, toggleMainPlayPause]);
 
   // Mute the underlying live stream while previewing a live clip, then restore.
   useEffect(() => {
@@ -445,6 +452,7 @@ export function ClipModal() {
   const handlePublish = useCallback(
     async (overrideTitle?: string) => {
       if (!agent || !isLoggedIn || !callerDid || duration <= 0) return;
+      Keyboard.dismiss();
       setIsPublishing(true);
       setActionError(null);
 
@@ -847,6 +855,7 @@ export function ClipModal() {
           >
             <View
               style={{
+                flexShrink: 1,
                 paddingHorizontal: spacing[2],
                 paddingVertical: spacing[1],
                 borderRadius: borderRadius.full,
@@ -859,6 +868,7 @@ export function ClipModal() {
                 testID="clip-source-badge"
                 size="xs"
                 weight="medium"
+                numberOfLines={1}
                 style={{ color: theme.colors.text2 }}
               >
                 {subtitle}
@@ -1075,6 +1085,11 @@ export function ClipModal() {
             label={t("clip-title-label", { defaultValue: "Clip title" })}
             value={title}
             onChangeText={setTitle}
+            onFocus={() => {
+              if (Platform.OS !== "web") {
+                setPlaying(false);
+              }
+            }}
             maxLength={140}
             returnKeyType="done"
             onSubmitEditing={(e) => {

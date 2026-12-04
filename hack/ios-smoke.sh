@@ -49,8 +49,10 @@ cleanup() {
   status=$?
   trap - EXIT
   # best effort: a failed run is why these are wanted
-  xcrun simctl io "$UDID" screenshot "$OUT/final.png" >/dev/null 2>&1 || true
-  xcrun simctl spawn "$UDID" log show --last 15m --style compact >"$OUT/simulator.log" 2>&1 || true
+  if [ "$status" -ne 0 ]; then
+    xcrun simctl io "$UDID" screenshot "$OUT/final.png" >/dev/null 2>&1 || true
+    xcrun simctl spawn "$UDID" log show --last 15m --style compact >"$OUT/simulator.log" 2>&1 || true
+  fi
   xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
   xcrun simctl delete "$UDID" >/dev/null 2>&1 || true
   exit "$status"
@@ -67,7 +69,7 @@ applesimutils --byId "$UDID" --bundle "$APP_ID" --setPermissions notifications=Y
 
 # maestro writes takeScreenshot files to the working directory
 cd "$OUT"
-maestro --device "$UDID" test -e APP_ID="$APP_ID" \
+MAESTRO_CLI_NO_ANALYTICS=1 maestro --device "$UDID" test -e APP_ID="$APP_ID" \
   --test-output-dir "$OUT/report" --debug-output "$OUT/debug" \
   "$REPO/js/app/maestro/home.yaml"
 

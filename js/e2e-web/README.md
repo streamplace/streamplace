@@ -364,6 +364,24 @@ Both back off exponentially. Pull requests use `0.9`.
 Artifacts on failure (traces, screenshots, video) land in `test-results/` and a
 report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
 
+## CI sharding and test selection
+
+`hack/ci-select.mjs` plans pull-request runs from the branch diff and packs
+`flows/*.spec.ts` into duration-balanced parallel shards. Shards and local
+explicit-spec runs (`hack/e2e-web-local.sh flows/foo.spec.ts`) omit the MoQ
+peer/push nodes and pre-live encoder unless a selected spec references
+`SERVER2_URL`, `SERVER3_URL`, or `PRELIVE_ACCOUNT`.
+
+Pull-request descriptions can override selection with an HTML comment:
+
+- `<!-- sp-e2e: focused -->`: run added/modified specs plus `smoke` and `stream`.
+- `<!-- sp-e2e: full -->`: run every platform, shard, and ingest/PDS topology.
+- `<!-- sp-e2e: web=flows/chat-*.spec.ts maestro=logged-in/chat-*.yaml -->`:
+  run explicit spec/flow globs (combine with flags such as `av1`, `fmp4`,
+  `alt-pds`, `upstream`, `no-ios`, `no-safari`, `no-android`, `no-desktop`).
+
+Preview the computed plan locally with `node hack/ci-select.mjs`.
+
 ## iPhone Simulator Safari
 
 The macOS CI build runs one smoke test with Apple’s SafariDriver, not

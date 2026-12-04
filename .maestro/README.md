@@ -65,6 +65,12 @@ The organization and generated config work on both platforms, including macOS's
 stock Bash. No native Go Live scenario exists: native builds hide those controls,
 and `logged-out/tabs.yaml` checks they stay hidden.
 
+In CI, `hack/ci-select.mjs` splits scenarios across parallel emulator shards
+(`logged-out`, balanced `logged-in` shards, and separate variant shards for
+AV1, Spaces, and upstream stations) and skips unaffected topologies on pull
+requests; see
+[CI sharding and test selection](../js/e2e-web/README.md#ci-sharding-and-test-selection).
+
 ## VOD playback coverage
 
 `logged-out/vod.yaml` opens the harness's test VOD (`VIDEO_URI`, the fixture

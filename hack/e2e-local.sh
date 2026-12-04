@@ -150,6 +150,26 @@ fi
 # --- harness ---------------------------------------------------------------
 # the node hands OAuth logins back to the app by its bundle id
 export SP_E2E_APP_BUNDLE_ID="$APP_ID"
+# Mobile flows never use the web-only SERVER2/SERVER3 MoQ replication peers.
+export SP_E2E_NO_PEERS="${SP_E2E_NO_PEERS:-true}"
+if [ -n "${E2E_FLOWS:-}" ] && [ "${SP_E2E_UPSTREAM_STATION:-false}" != true ] &&
+  [ -z "${SP_E2E_SINGLE_STATION:-}" ]; then
+  needs_prelive=false
+  for flow_arg in $E2E_FLOWS; do
+    flow_rel="${flow_arg#"$REPO/"}"
+    flow_rel="${flow_rel#.maestro/}"
+    flow_path="$REPO/.maestro/$flow_rel"
+    js_path="${flow_path%.yaml}.js"
+    if { [ -f "$flow_path" ] && grep -q 'PRELIVE_ACCOUNT' "$flow_path"; } ||
+      { [ -f "$js_path" ] && grep -q 'PRELIVE_ACCOUNT' "$js_path"; }; then
+      needs_prelive=true
+      break
+    fi
+  done
+  if [ "$needs_prelive" = false ]; then
+    export SP_E2E_SINGLE_STATION=true
+  fi
+fi
 # shellcheck source=hack/lib/e2e-harness.sh
 . hack/lib/e2e-harness.sh
 e2e_harness_start

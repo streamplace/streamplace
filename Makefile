@@ -136,12 +136,13 @@ android-release: .build/bundletool.jar android-keystore
 # The release build for the Maestro suite (hack/e2e-local.sh): it trusts
 # user-installed CAs and never takes OTA updates (SP_E2E_BUILD in
 # js/app/app.config.ts). For testing only; never ship it.
+ANDROID_E2E_ARCHS?=$(if $(filter arm64,$(BUILDARCH)),arm64-v8a,x86_64)
 .PHONY: android-e2e
 android-e2e: .build/bundletool.jar android-keystore
 	cd js/app && SP_E2E_BUILD=true pnpm run prebuild
 	export NODE_ENV=production \
 	&& cd ./js/app/android \
-	&& ./gradlew :app:bundleRelease \
+	&& ./gradlew :app:bundleRelease -PreactNativeArchitectures=$(ANDROID_E2E_ARCHS) -x lintVitalRelease \
 	&& cd - \
 	&& mv ./js/app/android/app/build/outputs/bundle/release/app-release.aab ./bin/streamplace-$(VERSION)-android-e2e.aab \
 	&& cd bin \
@@ -174,6 +175,7 @@ ios: app
 		-scheme "$$scheme" \
 		-archivePath ./bin/streamplace-$(VERSION)-ios-release.xcarchive \
 		CODE_SIGNING_ALLOWED=NO \
+		COMPILATION_CACHE_ENABLE_CACHING=YES \
 		clean archive \
 	&& cd bin \
 	&& tar -czvf streamplace-$(VERSION)-ios-release.xcarchive.tar.gz streamplace-$(VERSION)-ios-release.xcarchive'
@@ -203,6 +205,7 @@ ios-simulator: install
 		ARCHS="$$(uname -m)" \
 		ONLY_ACTIVE_ARCH=YES \
 		CODE_SIGNING_ALLOWED=NO \
+		COMPILATION_CACHE_ENABLE_CACHING=YES \
 		SKIP_BUNDLING= \
 		build'
 
@@ -506,9 +509,15 @@ fix:
 
 .PHONY: golangci-lint
 golangci-lint:
-	@PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
-	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
-	$(NATIVE_ENV) go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint run -c ./.golangci.yaml
+	@if [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] && [ ! -e /streamplace ] \
+		&& [ -f $(BUILDDIR)/meson-private/coredata.dat ] && grep -aq "/streamplace" $(BUILDDIR)/meson-private/coredata.dat; then \
+		CONTAINER="$$(bash hack/container.sh name)"; \
+		docker exec -w /streamplace "$$CONTAINER" $(MAKE) golangci-lint; \
+	else \
+		PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
+		CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+		$(NATIVE_ENV) go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint run -c ./.golangci.yaml; \
+	fi
 
 #   _      ________   _______ _____ ____  _   _  _____
 #  | |    |  ____\ \ / /_   _/ ____/ __ \| \ | |/ ____|

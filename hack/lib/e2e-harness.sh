@@ -32,6 +32,7 @@
 # SP_E2E_INGEST (whip, fmp4, none) and SP_E2E_VIDEO (h264, av1) pick how and
 # what the harness streams; see `streamplace e2e --help`.
 # SP_E2E_SINGLE_STATION omits the pull/push peers and the pre-live stream.
+# SP_E2E_NO_PEERS omits only the pull/push peers, keeping the pre-live stream.
 #
 # HTTPS mode (for the OAuth flows) is on by default and needs permission to
 # bind 127.0.0.1:443 (root, as in the build container). The harness serves the

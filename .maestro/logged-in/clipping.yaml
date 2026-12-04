@@ -5,7 +5,7 @@ appId: ${APP_ID}
 # 2. Re-clipping that published clip ("other clips") -> flattened onto root VOD
 # 3. Clipping a live stream -> materialized playable clip
 # 4. Verifying all three published place.stream.video records in the PDS.
-- evalScript: ${output.clipStamp = Date.now()}
+- evalScript: ${output.clipStamp = Date.now().toString(36)}
 - evalScript:
     ${output.watchPath = ACCOUNT_HANDLE + "/video/" + VIDEO_URI.split("/")[4]}
 
@@ -40,16 +40,19 @@ appId: ${APP_ID}
 - tapOn:
     id: "clip-preview-play-toggle"
     waitToSettleTimeoutMs: 500
-- tapOn:
-    id: "clip-title-input"
-    point: "95%,50%"
-    waitToSettleTimeoutMs: 500
-- eraseText: 30
-- inputText: "Vod clip ${output.clipStamp}"
-- extendedWaitUntil:
-    visible:
-      text: ".*Vod clip ${output.clipStamp}.*"
-    timeout: 10000
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "vod-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*vod-${output.clipStamp}.*"
+          timeout: 5000
 - scrollUntilVisible:
     element:
       id: "clip-publish-button"
@@ -68,7 +71,7 @@ appId: ${APP_ID}
     waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
-      text: ".*Vod clip ${output.clipStamp}.*"
+      text: ".*vod-${output.clipStamp}.*"
     timeout: 30000
 - assertVisible:
     id: "clip-source-link"
@@ -86,16 +89,19 @@ appId: ${APP_ID}
 - tapOn:
     id: "clip-in-plus"
     waitToSettleTimeoutMs: 500
-- tapOn:
-    id: "clip-title-input"
-    point: "95%,50%"
-    waitToSettleTimeoutMs: 500
-- eraseText: 30
-- inputText: "Subclip ${output.clipStamp}"
-- extendedWaitUntil:
-    visible:
-      text: ".*Subclip ${output.clipStamp}.*"
-    timeout: 10000
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "sub-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*sub-${output.clipStamp}.*"
+          timeout: 5000
 - scrollUntilVisible:
     element:
       id: "clip-publish-button"
@@ -113,7 +119,7 @@ appId: ${APP_ID}
     waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
-      text: ".*Subclip ${output.clipStamp}.*"
+      text: ".*sub-${output.clipStamp}.*"
     timeout: 30000
 - assertVisible:
     id: "clip-source-link"
@@ -144,16 +150,19 @@ appId: ${APP_ID}
       id: "clip-trimmer-track"
     timeout: 30000
 - takeScreenshot: clip-live-editor
-- tapOn:
-    id: "clip-title-input"
-    point: "95%,50%"
-    waitToSettleTimeoutMs: 500
-- eraseText: 30
-- inputText: "Live clip ${output.clipStamp}"
-- extendedWaitUntil:
-    visible:
-      text: ".*Live clip ${output.clipStamp}.*"
-    timeout: 10000
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "live-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*live-${output.clipStamp}.*"
+          timeout: 5000
 - scrollUntilVisible:
     element:
       id: "clip-publish-button"
@@ -171,7 +180,7 @@ appId: ${APP_ID}
     waitToSettleTimeoutMs: 500
 - extendedWaitUntil:
     visible:
-      text: ".*Live clip ${output.clipStamp}.*"
+      text: ".*live-${output.clipStamp}.*"
     timeout: 30000
 - takeScreenshot: clip-live-watch
 

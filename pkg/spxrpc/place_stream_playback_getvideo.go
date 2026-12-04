@@ -126,6 +126,37 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
 	}
+	if s.playbackStore != nil && len(tracks) > 0 {
+		meta, err := s.cachedMetafile(ctx, cid)
+		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Code == http.StatusNotFound {
+				return nil
+			}
+			return err
+		}
+		if meta != nil && meta.SourceDID != "" {
+			verifiedSource := true
+			if meta.SourceSigningKey != "" {
+				if s.ATSync != nil {
+					_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
+				}
+				hasKey, kerr := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
+				if kerr != nil {
+					log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", kerr)
+					return echo.NewHTTPError(http.StatusInternalServerError, kerr.Error())
+				}
+				verifiedSource = hasKey
+			}
+			if verifiedSource {
+				if banned, err := s.accountBanned(meta.SourceDID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				} else if banned {
+					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -345,6 +376,11 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 		}
 		if clip.Start < 0 || clip.End <= clip.Start {
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceClip bounds must be 0 <= start < end")
+		}
+		if parentATURI, err := syntax.ParseATURI(clip.Video); err == nil {
+			if err := s.gateVideo(parentATURI.String(), parentATURI.Authority().String()); err != nil {
+				return nil, err
+			}
 		}
 		parentRec, err := s.loadVideoRecord(ctx, clip.Video)
 		if err != nil {

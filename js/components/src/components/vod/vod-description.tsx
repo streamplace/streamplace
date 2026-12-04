@@ -1,11 +1,38 @@
+import { ArrowUpRight, Scissors } from "lucide-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Linking, Platform, Pressable, View } from "react-native";
 import type { place } from "streamplace";
 import { useViews } from "../../hooks/useViews";
-import { spacing } from "../../lib/theme/tokens";
+import { spacing, tabularNums } from "../../lib/theme/tokens";
+import { useUrl } from "../../streamplace-store";
 import { useTheme } from "../../ui";
 import { useVideoStore } from "../../video-store/video-store";
+import { formatTime } from "../mobile-player/ui/format-time";
 import { Text } from "../ui/text";
+
+const VALID_AUTHORITY_RE =
+  /^(?:did:[a-z]+:[a-zA-Z0-9._:%-]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+)$/;
+const VALID_RKEY_RE = /^[a-zA-Z0-9._~-]+$/;
+
+export function buildParentVideoPath(
+  videoUri: string,
+  startMs: number,
+): string | null {
+  if (!videoUri.startsWith("at://")) return null;
+  const parts = videoUri.slice("at://".length).split("/");
+  if (parts.length !== 3 || parts[1] !== "place.stream.video") return null;
+  const [authority, , rkey] = parts;
+  if (
+    !VALID_AUTHORITY_RE.test(authority) ||
+    !VALID_RKEY_RE.test(rkey) ||
+    rkey === "." ||
+    rkey === ".."
+  ) {
+    return null;
+  }
+  const startSec = Math.max(0, Math.floor(startMs / 1000));
+  return `/${encodeURIComponent(authority)}/video/${encodeURIComponent(rkey)}${startSec > 0 ? `?t=${startSec}` : ""}`;
+}
 
 // 11400 -> "11K views", 6300 -> "6.3K views", 942 -> "942 views"
 function formatViews(n: number): string {
@@ -46,6 +73,7 @@ function timeAgo(iso?: string): string | null {
 export function VodDescription() {
   const video = useVideoStore((x) => x.video);
   const views = useViews();
+  const baseUrl = useUrl();
   const [expanded, setExpanded] = useState(false);
   const { theme } = useTheme();
 
@@ -54,6 +82,16 @@ export function VodDescription() {
   const description = record.description?.trim();
   const tags = (record.tags as string[] | undefined) ?? [];
   const posted = timeAgo(record.createdAt as string | undefined);
+  const sourceClip =
+    record.source &&
+    "$type" in record.source &&
+    record.source.$type === "place.stream.media.defs#sourceClip"
+      ? (record.source as { video: string; start: number; end: number })
+      : null;
+
+  const parentVideoPath = sourceClip?.video
+    ? buildParentVideoPath(sourceClip.video, sourceClip.start)
+    : null;
 
   const meta = [views != null ? formatViews(views) : null, posted]
     .filter(Boolean)
@@ -71,6 +109,45 @@ export function VodDescription() {
 
   const body = (
     <>
+      {parentVideoPath && sourceClip ? (
+        <Pressable
+          testID="clip-source-link"
+          accessibilityRole="link"
+          accessibilityLabel="Watch original video"
+          onPress={() => {
+            if (Platform.OS === "web" && typeof window !== "undefined") {
+              const target = new URL(parentVideoPath, window.location.origin);
+              if (target.origin === window.location.origin) {
+                window.location.assign(target.href);
+              }
+            } else {
+              Linking.openURL(`${baseUrl}${parentVideoPath}`);
+            }
+          }}
+          style={{
+            alignSelf: "flex-start",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: spacing[2],
+            paddingHorizontal: spacing[2],
+            paddingVertical: spacing[1],
+            borderRadius: theme.borderRadius.full,
+            backgroundColor: theme.colors.surface2,
+            borderWidth: 1,
+            borderColor: theme.colors.borderSubtle,
+          }}
+        >
+          <Scissors size={spacing[3]} color={theme.colors.text2} />
+          <Text size="xs" weight="medium" style={{ color: theme.colors.text2 }}>
+            Clipped from video ·{" "}
+            <Text size="xs" weight="medium" style={tabularNums}>
+              {formatTime(sourceClip.start / 1000)}
+            </Text>
+          </Text>
+          <ArrowUpRight size={spacing[3]} color={theme.colors.text3} />
+        </Pressable>
+      ) : null}
+
       {meta ? (
         <Text size="sm" weight="semibold">
           {meta}

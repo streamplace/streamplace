@@ -215,6 +215,7 @@ vi.mock("lucide-react-native", () => ({
   Minimize: View,
   Fullscreen: View,
   PictureInPicture2: View,
+  Scissors: View,
   Volume2: View,
   VolumeX: View,
 }));
@@ -222,6 +223,7 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ canGoBack: () => true, goBack: fixture.goBack }),
 }));
 vi.mock("hooks/useLiveUser", () => ({ useLiveUser: () => false }));
+vi.mock("hooks/useLiveStatus", () => ({ useLiveStatus: () => true }));
 vi.mock("hooks/useSidebarControl", () => ({
   useSidebarControl: () => ({ contentMargin: 0, isActive: false }),
 }));

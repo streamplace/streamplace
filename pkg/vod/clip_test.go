@@ -184,3 +184,40 @@ func TestFindClipOpenRecording(t *testing.T) {
 	require.NoError(t, clip(moved, ago(5), ago(2)))
 	require.ErrorIs(t, clip(moved, ago(5), now), ErrClipUnavailable)
 }
+
+func TestReadVODClip(t *testing.T) {
+	ctx := context.Background()
+	segs := liveSegments(t)
+	require.Len(t, segs, 2)
+
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	stagingKey := "staging-test.mp4"
+	require.NoError(t, writeBlob(ctx, store, stagingKey, bytes.Join(segs, nil)))
+
+	header, err := synthFlatHeaderForObjects(ctx, store, []string{stagingKey})
+	require.NoError(t, err)
+	cid, _, meta, err := hashAndBuildFragmentMetafile(ctx, store, []string{stagingKey})
+	require.NoError(t, err)
+	meta.FlatHeaderSize = int64(len(header))
+	require.NoError(t, assembleContentBlob(ctx, store, header, []string{stagingKey}, BlobsPrefix+cid+".mp4"))
+
+	// Slice just the second segment out of the flat VOD blob and verify it matches muxl's flat MP4 of segs[1:].
+	vodClip, err := NewVODClip(ctx, store, cid, meta, 1, 1)
+	require.NoError(t, err)
+	var clipOut bytes.Buffer
+	require.NoError(t, vodClip.WriteMP4(ctx, &clipOut))
+	require.Equal(t, flatOracle(t, segs[1:]), clipOut.Bytes())
+
+	// Verify segmentIndexAtMS targets the requested timestamp rather than always picking the midpoint.
+	var videoTrack MetafileTrack
+	for _, tr := range meta.Tracks {
+		if tr.Type == "video" {
+			videoTrack = tr
+			break
+		}
+	}
+	require.Equal(t, 0, segmentIndexAtMS(&videoTrack, 100))
+	require.Equal(t, 1, segmentIndexAtMS(&videoTrack, 50000))
+}

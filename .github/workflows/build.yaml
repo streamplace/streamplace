@@ -218,8 +218,8 @@ jobs:
       - name: Run Go tests, lint, and lexicon checks
         if: needs.plan.outputs.run_go_tests == 'true'
         run:
-          bash hack/ci-in-container.sh "make install && make static-test && make
-          check && make ci-lexicons"
+          bash hack/ci-in-container.sh "make install static-test check
+          ci-lexicons"
 
       - name: Publish Test Report
         if:

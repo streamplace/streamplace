@@ -16,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
@@ -130,5 +131,51 @@ func TestVideoManifestPlayback(t *testing.T) {
 		boot, err := s.VideoBootPayload(httptest.NewRequest(http.MethodGet, "/video", nil), otherClipURI, false)
 		require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
 		require.Nil(t, boot)
+	})
+
+	t.Run("live clip signed by banned streamer", func(t *testing.T) {
+		const clipperDID = "did:plc:clipper"
+		const signerDID = "did:key:zQ3shLiveSignerTest"
+		const liveBlobCID = "bafyliveclipblob"
+		const liveTrackURI = "at://" + clipperDID + "/place.stream.media.track/livetrack"
+		const liveClipURI = "at://" + clipperDID + "/place.stream.video/liveclip"
+
+		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			DID:       signerDID,
+			RepoDID:   fixtureDID,
+			RKey:      "key1",
+			CreatedAt: time.Now(),
+		}))
+		signingKey := signerDID
+		require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+			Track: placestream.MediaTrack_Track{
+				MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{
+					Blob:       liveBlobCID,
+					TrackId:    "1",
+					MediaType:  "video",
+					SigningKey: &signingKey,
+				},
+			},
+		}, parse(liveTrackURI)))
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+			Title: "live clip",
+			Source: placestream.Video_Source{
+				MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+					Tracks: []comatproto.RepoStrongRef{{Uri: liveTrackURI, Cid: "bafyref"}},
+				},
+			},
+		}, parse(liveClipURI)))
+		liveMeta := fixtureMetafile()
+		liveMeta.BlobCID = liveBlobCID
+		liveMetaBytes, err := json.Marshal(liveMeta)
+		require.NoError(t, err)
+		put(vod.BlobsPrefix+liveBlobCID+".json", liveMetaBytes)
+		put(vod.BlobsPrefix+liveBlobCID+".mp4", make([]byte, 8192))
+
+		_, c := request(liveClipURI)
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
+		blobReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?cid="+liveBlobCID+"&did="+url.QueryEscape(clipperDID), nil)
+		blobRec := httptest.NewRecorder()
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq, blobRec))).Code)
 	})
 }

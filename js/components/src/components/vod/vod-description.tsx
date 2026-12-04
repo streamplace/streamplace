@@ -10,6 +10,30 @@ import { useVideoStore } from "../../video-store/video-store";
 import { formatTime } from "../mobile-player/ui/format-time";
 import { Text } from "../ui/text";
 
+const VALID_AUTHORITY_RE =
+  /^(?:did:[a-z]+:[a-zA-Z0-9._:%-]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+)$/;
+const VALID_RKEY_RE = /^[a-zA-Z0-9._~-]+$/;
+
+export function buildParentVideoPath(
+  videoUri: string,
+  startMs: number,
+): string | null {
+  if (!videoUri.startsWith("at://")) return null;
+  const parts = videoUri.slice("at://".length).split("/");
+  if (parts.length !== 3 || parts[1] !== "place.stream.video") return null;
+  const [authority, , rkey] = parts;
+  if (
+    !VALID_AUTHORITY_RE.test(authority) ||
+    !VALID_RKEY_RE.test(rkey) ||
+    rkey === "." ||
+    rkey === ".."
+  ) {
+    return null;
+  }
+  const startSec = Math.max(0, Math.floor(startMs / 1000));
+  return `/${encodeURIComponent(authority)}/video/${encodeURIComponent(rkey)}${startSec > 0 ? `?t=${startSec}` : ""}`;
+}
+
 // 11400 -> "11K views", 6300 -> "6.3K views", 942 -> "942 views"
 function formatViews(n: number): string {
   const s =
@@ -65,16 +89,9 @@ export function VodDescription() {
       ? (record.source as { video: string; start: number; end: number })
       : null;
 
-  let parentVideoPath: string | null = null;
-  if (sourceClip?.video) {
-    const m = sourceClip.video.match(
-      /^at:\/\/([^/]+)\/place\.stream\.video\/([^/]+)$/,
-    );
-    if (m) {
-      const startSec = Math.max(0, Math.floor(sourceClip.start / 1000));
-      parentVideoPath = `/${m[1]}/video/${m[2]}${startSec > 0 ? `?t=${startSec}` : ""}`;
-    }
-  }
+  const parentVideoPath = sourceClip?.video
+    ? buildParentVideoPath(sourceClip.video, sourceClip.start)
+    : null;
 
   const meta = [views != null ? formatViews(views) : null, posted]
     .filter(Boolean)
@@ -99,7 +116,10 @@ export function VodDescription() {
           accessibilityLabel="Watch original video"
           onPress={() => {
             if (Platform.OS === "web" && typeof window !== "undefined") {
-              window.location.assign(parentVideoPath);
+              const target = new URL(parentVideoPath, window.location.origin);
+              if (target.origin === window.location.origin) {
+                window.location.assign(target.href);
+              }
             } else {
               Linking.openURL(`${baseUrl}${parentVideoPath}`);
             }

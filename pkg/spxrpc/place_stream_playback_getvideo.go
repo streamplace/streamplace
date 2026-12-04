@@ -125,13 +125,31 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 		} else if banned {
 			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
-		if rec, err := t.ToRecord(); err == nil && rec.Track.MediaDefs_MuxlTrack != nil && rec.Track.MediaDefs_MuxlTrack.SigningKey != nil {
-			if signerRepo, err := s.model.GetRepoBySigningKey(*rec.Track.MediaDefs_MuxlTrack.SigningKey); err == nil && signerRepo != nil && signerRepo.DID != t.RepoDID {
-				if banned, err := s.accountBanned(signerRepo.DID); err != nil {
-					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-				} else if banned {
-					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-				}
+		rec, err := t.ToRecord()
+		if err != nil {
+			log.Error(ctx, "playback: MediaTrack.ToRecord failed", "uri", t.URI, "error", err)
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if rec.Track.MediaDefs_MuxlTrack == nil || rec.Track.MediaDefs_MuxlTrack.SigningKey == nil {
+			continue
+		}
+		signingKey := *rec.Track.MediaDefs_MuxlTrack.SigningKey
+		if signingKey == "" {
+			continue
+		}
+		keys, err := s.model.GetSigningKeysByDID(signingKey)
+		if err != nil {
+			log.Error(ctx, "playback: GetSigningKeysByDID failed", "signingKey", signingKey, "error", err)
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		for _, k := range keys {
+			if k.RepoDID == "" || k.RepoDID == t.RepoDID {
+				continue
+			}
+			if banned, err := s.accountBanned(k.RepoDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 			}
 		}
 	}

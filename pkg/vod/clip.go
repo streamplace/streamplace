@@ -149,6 +149,22 @@ func (c *Clip) BodySize() int64 {
 	return n
 }
 
+// StartMs is the start timestamp (Unix ms) of the first segment in the clip.
+func (c *Clip) StartMs() int64 {
+	if len(c.parts) == 0 {
+		return 0
+	}
+	return c.parts[0].startMs
+}
+
+// EndMs is the start timestamp (Unix ms) of the last segment in the clip.
+func (c *Clip) EndMs() int64 {
+	if len(c.parts) == 0 {
+		return 0
+	}
+	return c.parts[len(c.parts)-1].startMs
+}
+
 // WriteSegments writes the clip's segments, the body of its MP4.
 func (c *Clip) WriteSegments(ctx context.Context, w io.Writer) error {
 	r, closeParts, err := c.open(ctx)

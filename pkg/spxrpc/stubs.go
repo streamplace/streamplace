@@ -468,6 +468,7 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.local.deleteRecord", s.HandlePlaceStreamLocalDeleteRecord)
 	e.GET("/xrpc/place.stream.local.listRecords", s.HandlePlaceStreamLocalListRecords)
 	e.POST("/xrpc/place.stream.local.putRecord", s.HandlePlaceStreamLocalPutRecord)
+	e.POST("/xrpc/place.stream.media.createClip", s.HandlePlaceStreamMediaCreateClip)
 	e.POST("/xrpc/place.stream.media.createUpload", s.HandlePlaceStreamMediaCreateUpload)
 	e.POST("/xrpc/place.stream.media.deleteVideo", s.HandlePlaceStreamMediaDeleteVideo)
 	e.POST("/xrpc/place.stream.media.finalizeLivestream", s.HandlePlaceStreamMediaFinalizeLivestream)
@@ -495,6 +496,7 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.GET("/xrpc/place.stream.playback.getPlaybackServer", s.HandlePlaceStreamPlaybackGetPlaybackServer)
 	e.GET("/xrpc/place.stream.playback.getPlaybackSession", s.HandlePlaceStreamPlaybackGetPlaybackSession)
 	e.GET("/xrpc/place.stream.playback.getVideoBlob", s.HandlePlaceStreamPlaybackGetVideoBlob)
+	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandlePlaceStreamPlaybackGetVideoClip)
 	e.GET("/xrpc/place.stream.playback.getVideoManifest", s.HandlePlaceStreamPlaybackGetVideoManifest)
 	e.GET("/xrpc/place.stream.playback.getVideoPlaylist", s.HandlePlaceStreamPlaybackGetVideoPlaylist)
 	e.GET("/xrpc/place.stream.playback.getVideoStoryboard", s.HandlePlaceStreamPlaybackGetVideoStoryboard)
@@ -1029,6 +1031,23 @@ func (s *Server) HandlePlaceStreamLocalPutRecord(c echo.Context) error {
 	return c.JSON(200, out)
 }
 
+func (s *Server) HandlePlaceStreamMediaCreateClip(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamMediaCreateClip")
+	defer span.End()
+	var body placestream.MediaCreateClip_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.MediaCreateClip_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamMediaCreateClip(ctx context.Context,body *placestream.MediaCreateClip_Input) (*placestream.MediaCreateClip_Output, error)
+	out, handleErr = s.handlePlaceStreamMediaCreateClip(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
 func (s *Server) HandlePlaceStreamMediaCreateUpload(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamMediaCreateUpload")
 	defer span.End()
@@ -1475,6 +1494,36 @@ func (s *Server) HandlePlaceStreamPlaybackGetVideoBlob(c echo.Context) error {
 	var handleErr error
 	// func (s *Server) handlePlaceStreamPlaybackGetVideoBlob(ctx context.Context,cid string,did string,sid string) (io.Reader, error)
 	out, handleErr = s.handlePlaceStreamPlaybackGetVideoBlob(ctx, cid, did, sid)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.Stream(200, "video/mp4", out)
+}
+
+func (s *Server) HandlePlaceStreamPlaybackGetVideoClip(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoClip")
+	defer span.End()
+	end := 0
+	if p := c.QueryParam("end"); p != "" {
+		var err error
+		end, err = strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+	}
+	start := 0
+	if p := c.QueryParam("start"); p != "" {
+		var err error
+		start, err = strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+	}
+	uri := c.QueryParam("uri")
+	var out io.Reader
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoClip(ctx context.Context,end int,start int,uri string) (io.Reader, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoClip(ctx, end, start, uri)
 	if handleErr != nil {
 		return handleErr
 	}

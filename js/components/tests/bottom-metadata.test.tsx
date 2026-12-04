@@ -92,6 +92,7 @@ vi.mock("lucide-react-native", () => ({
   ChevronUp: () => null,
   ChevronLeft: () => null,
   ChevronRight: () => null,
+  Scissors: () => null,
 }));
 vi.mock("@streamplace/core", () => import("../../core/src/lib/format-handle"));
 vi.mock("../src/lib/theme/theme", async () => {
@@ -120,6 +121,7 @@ vi.mock("@streamplace/components", async () => {
     zero: atoms,
     layout: atoms.layout,
     Avatar: (await import("../src/components/ui/avatar")).Avatar,
+    Button: Pressable,
     Text: View,
     IconButton: Pressable,
     LiveBadge: () => <span>LIVE badge</span>,
@@ -148,7 +150,8 @@ vi.mock("@streamplace/components", async () => {
       useStore(fixture.store!, (state) => state.livestream?.record.title),
     useViews: () => useStore(fixture.store!, (state) => state.viewers),
     useLivestreamStore: (select: any) => useStore(fixture.store!, select),
-    usePlayerStore: (select: any) => select({ mode: fixture.mode }),
+    usePlayerStore: (select: any) =>
+      select({ mode: fixture.mode, setClipModalOpen: () => {} }),
   };
 });
 vi.mock("components/aqlink", () => ({ default: View }));

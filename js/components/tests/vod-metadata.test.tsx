@@ -30,7 +30,10 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   useWindowDimensions: () => ({ width: fixture.width, height: 844 }),
 }));
-vi.mock("lucide-react-native", () => ({ Share2: () => null }));
+vi.mock("lucide-react-native", () => ({
+  Scissors: () => null,
+  Share2: () => null,
+}));
 vi.mock("../src/hooks/useAuthor", () => ({
   useAuthor: () => (fixture.hasAuthor ? fixture.author : null),
 }));

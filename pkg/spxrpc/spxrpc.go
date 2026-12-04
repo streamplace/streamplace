@@ -169,6 +169,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	e.GET(liveSegmentPathRoute, s.HandleGetLiveSegmentPath)
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
+	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandleGetVideoClip)
 	// glex code-generated these but we want them just passed upstream
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleWildcard)
 	e.POST("/xrpc/com.atproto.repo.putRecord", s.HandleWildcard)

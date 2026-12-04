@@ -125,6 +125,15 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 		} else if banned {
 			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
+		if rec, err := t.ToRecord(); err == nil && rec.Track.MediaDefs_MuxlTrack != nil && rec.Track.MediaDefs_MuxlTrack.SigningKey != nil {
+			if signerRepo, err := s.model.GetRepoBySigningKey(*rec.Track.MediaDefs_MuxlTrack.SigningKey); err == nil && signerRepo != nil && signerRepo.DID != t.RepoDID {
+				if banned, err := s.accountBanned(signerRepo.DID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				} else if banned {
+					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -345,6 +354,11 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 		}
 		if clip.Start < 0 || clip.End <= clip.Start {
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceClip bounds must be 0 <= start < end")
+		}
+		if parentATURI, err := syntax.ParseATURI(clip.Video); err == nil {
+			if err := s.gateVideo(parentATURI.String(), parentATURI.Authority().String()); err != nil {
+				return nil, err
+			}
 		}
 		parentRec, err := s.loadVideoRecord(ctx, clip.Video)
 		if err != nil {

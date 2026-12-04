@@ -185,7 +185,7 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, signingKey, clip, title, deref(body.Description))
+	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, clip, title, deref(body.Description))
 	if err != nil {
 		if errors.Is(err, vod.ErrClipNotFound) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")

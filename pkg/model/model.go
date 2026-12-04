@@ -49,7 +49,7 @@ type Model interface {
 	UpdateSigningKey(key *SigningKey) error
 	GetSigningKey(ctx context.Context, did, repoDID string) (*SigningKey, error)
 	GetSigningKeyByRKey(ctx context.Context, rkey string) (*SigningKey, error)
-	GetSigningKeysByDID(did string) ([]SigningKey, error)
+	HasRepoSigningKey(did, repoDID string) (bool, error)
 	GetSigningKeysForRepo(repoDID string) ([]SigningKey, error)
 
 	CreateFollow(ctx context.Context, userDID, rev string, follow appbsky.GraphFollow) error

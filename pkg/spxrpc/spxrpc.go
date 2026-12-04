@@ -193,10 +193,9 @@ func (s *Server) isLocalPDS(ctx context.Context, repo string) (bool, string, err
 	return false, svc, nil
 }
 
-// publicHost is the host the client used: an edge proxy's X-Forwarded-Host,
+// PublicHost is the host the client used: an edge proxy's X-Forwarded-Host,
 // else the request's Host.
-func publicHost(ec echo.Context) string {
-	req := ec.Request()
+func PublicHost(req *http.Request) string {
 	if h := req.Header.Get("X-Forwarded-Host"); h != "" {
 		return h
 	}
@@ -214,7 +213,7 @@ func (s *Server) isServerPDS(ctx context.Context) bool {
 	if !ok {
 		return false
 	}
-	return publicHost(ec) == s.cli.ServerHost
+	return PublicHost(ec.Request()) == s.cli.ServerHost
 }
 
 const repoProxyHeader = "X-Streamplace-Repo-Proxy"

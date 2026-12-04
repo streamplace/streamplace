@@ -28,6 +28,7 @@ it("serves the shell with the node's head", async () => {
     const url = new URL(urlOf(input));
     expect(url.pathname).toBe("/api/page-head");
     expect(url.searchParams.get("url")).toBe("https://edge.test/ada");
+    expect(url.searchParams.has("vod")).toBe(false);
     return new Response(JSON.stringify({ head: "<title>Spliced</title>" }), {
       headers: { "content-type": "application/json" },
     });
@@ -45,6 +46,46 @@ it("serves the shell with the node's head", async () => {
   const body = await res.text();
   expect(body).toContain("<title>Spliced</title>");
   expect(body).not.toContain("Default");
+});
+
+it("boots a video page with the node's data and the worker's scripts", async () => {
+  const data =
+    '<script id="sp-vod-manifest" type="application/json">{}</script>';
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(urlOf(input));
+      expect(url.searchParams.get("vod")).toBe("1");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-forwarded-for")).toBe("203.0.113.9");
+      expect(headers.get("x-proxy-secret")).toBe("s3cret");
+      return new Response(
+        JSON.stringify({ head: "<title>Clip</title>", vod: data }),
+      );
+    },
+  );
+  vi.stubGlobal("fetch", fetchMock);
+
+  const edge = createEdge({
+    upstreams: ["https://node.test"],
+    proxySecret: "s3cret",
+    assets: assets({
+      "/index.html": TEMPLATE,
+      "/_expo/static/js/web/vod-boot.json": JSON.stringify({
+        boot: "window.booted=1",
+        engine: "/_expo/static/js/web/vod-engine-x.js",
+      }),
+    }),
+  });
+  const res = await edge(
+    new Request("https://edge.test/ada.test/video/3abc"),
+    "203.0.113.9",
+  );
+
+  expect(await res.text()).toContain(
+    '<body><div id="sp-vod-boot" data-engine="/_expo/static/js/web/vod-engine-x.js"><video playsinline></video></div>' +
+      data +
+      "<script>window.booted=1</script></body>",
+  );
 });
 
 it("serves the template when no node answers", async () => {
@@ -246,6 +287,23 @@ it("serves a handle that looks like an asset as a page", async () => {
 
   expect(res.status).toBe(200);
   expect(await res.text()).toContain("<title>Default</title>");
+});
+
+it("404s a root asset the node has no page for", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("file not found", { status: 404 })),
+  );
+  const edge = createEdge({
+    upstreams: ["https://node.test"],
+    assets: assets({ "/index.html": TEMPLATE }),
+  });
+
+  expect((await edge(new Request("https://edge.test/gone.png"))).status).toBe(
+    404,
+  );
+  // A node without /api/page-head still gets pages served.
+  expect((await edge(new Request("https://edge.test/ada"))).status).toBe(200);
 });
 
 it("overwrites client-supplied proxy headers", async () => {

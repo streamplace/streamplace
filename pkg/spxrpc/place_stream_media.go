@@ -156,9 +156,5 @@ func (s *Server) requestBaseURL(ctx context.Context) (string, error) {
 	if fwd := req.Header.Get("X-Forwarded-Proto"); fwd != "" {
 		scheme = fwd
 	}
-	host := req.Host
-	if fwd := req.Header.Get("X-Forwarded-Host"); fwd != "" {
-		host = fwd
-	}
-	return scheme + "://" + host, nil
+	return scheme + "://" + PublicHost(req), nil
 }

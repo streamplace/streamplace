@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -32,13 +34,39 @@ test("push to next runs the full matrix across sharded E2E jobs", () => {
     plan.androidShards.map((shard) => shard.mode),
     ["main", "main", "main", "spaces", "av1", "upstream"],
   );
-  // Specs that need peers or pre-live share one shard; the rest boot a single station.
-  const mainShards = plan.webShards.filter((s) => s.mode === "main");
-  assert.equal(mainShards.length, 4);
-  assert.equal(
-    mainShards.filter((s) => s.single_station === "false").length,
-    1,
-  );
+});
+
+function webShardsFor(peerSpecs, totalSpecs) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ci-select-"));
+  const flows = path.join(root, "js/e2e-web/flows");
+  fs.mkdirSync(flows, { recursive: true });
+  for (let i = 0; i < totalSpecs; i++) {
+    const body = i < peerSpecs ? "process.env.SERVER2_URL;\n" : "";
+    fs.writeFileSync(path.join(flows, `fixture-${i}.spec.ts`), body);
+  }
+  const plan = computeCiPlan({
+    eventName: "push",
+    changedFiles: [],
+    repoRoot: root,
+  });
+  fs.rmSync(root, { recursive: true });
+  return plan.webShards.filter((s) => s.mode === "main");
+}
+
+test("specs needing peers share one shard while they fit an average shard", () => {
+  const shards = webShardsFor(3, 32);
+  assert.equal(shards.length, 4);
+  assert.equal(shards.filter((s) => s.single_station === "false").length, 1);
+  const specs = shards.flatMap((s) => s.specs.split(" "));
+  assert.equal(new Set(specs).size, 32);
+});
+
+test("specs needing peers spread across shards when they outweigh one", () => {
+  const shards = webShardsFor(12, 32);
+  assert.equal(shards.length, 4);
+  assert.ok(shards.filter((s) => s.single_station === "false").length > 1);
+  const specs = shards.flatMap((s) => s.specs.split(" "));
+  assert.equal(new Set(specs).size, 32);
 });
 
 test("docs-only PR skips heavy builds and E2E while keeping fast linux-amd64 check", () => {

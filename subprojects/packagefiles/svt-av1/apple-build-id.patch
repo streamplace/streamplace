@@ -1,0 +1,14 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -294,7 +294,10 @@
+ endif()
+ 
+ if(EXCLUDE_HASH)
+-    add_link_options(-Wl,--build-id=none)
++    # Apple's linker has no --build-id; this option breaks every Darwin link.
++    if(UNIX AND NOT APPLE)
++        add_link_options(-Wl,--build-id=none)
++    endif()
+     add_definitions(-DEXCLUDE_HASH=1)
+ else()
+     add_definitions(-DEXCLUDE_HASH=0)

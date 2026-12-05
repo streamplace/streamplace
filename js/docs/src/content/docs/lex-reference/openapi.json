@@ -3534,6 +3534,116 @@
         }
       }
     },
+    "/xrpc/place.stream.media.createClip": {
+      "post": {
+        "summary": "Publish a clip as a place.stream.video record in the authenticated user's repository. Accepts either a VOD/clip source (`video` + `startMs` + `endMs`, creating a zero-copy `sourceClip` record and flattening clips of clips to the root `sourceTracks` video) or a livestream source (`streamer` + `start` + `end`, assembling the published MUXL segments in range with their C2PA signatures intact).",
+        "operationId": "place.stream.media.createClip",
+        "tags": ["place.stream.media"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "uri": {
+                      "type": "string",
+                      "description": "AT-URI of the created place.stream.video clip record.",
+                      "format": "uri"
+                    },
+                    "cid": {
+                      "type": "string",
+                      "description": "CID of the created place.stream.video clip record.",
+                      "format": "cid"
+                    }
+                  },
+                  "required": ["uri", "cid"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "ClipNotFound"
+                        },
+                        {
+                          "const": "ClipUnavailable"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "video": {
+                    "type": "string",
+                    "description": "AT-URI of a place.stream.video record (VOD or existing clip) to clip from.",
+                    "format": "uri"
+                  },
+                  "startMs": {
+                    "type": "integer",
+                    "description": "Clip start offset in milliseconds within `video`'s timeline.",
+                    "minimum": 0
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "description": "Clip end offset in milliseconds within `video`'s timeline. Must be greater than `startMs`, by at most one hour.",
+                    "minimum": 1
+                  },
+                  "streamer": {
+                    "type": "string",
+                    "description": "The livestreamer (DID or handle) when clipping a live stream."
+                  },
+                  "start": {
+                    "type": "string",
+                    "description": "Wall-clock start time when clipping a live stream.",
+                    "format": "date-time"
+                  },
+                  "end": {
+                    "type": "string",
+                    "description": "Wall-clock end time when clipping a live stream. Must be after `start`, at most one hour later.",
+                    "format": "date-time"
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "Title for the published clip. Defaults to the source stream or video title when omitted.",
+                    "maxLength": 1400
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Optional description for the published clip.",
+                    "maxLength": 10000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/xrpc/place.stream.media.createUpload": {
       "post": {
         "summary": "Start a resumable upload of arbitrary media content. Returns a TUS upload URL and a short-lived bearer token used to authenticate subsequent chunk requests (no DPoP required on chunks). The DID of the authenticated user is recorded against the upload; on completion a VOD processing task is enqueued.",
@@ -5599,6 +5709,82 @@
             "schema": {
               "type": "string",
               "description": "Opaque playback session identifier, propagated unmodified from the media playlist that referenced this blob. Logged for view-count correlation; not used for access control."
+            }
+          }
+        ]
+      }
+    },
+    "/xrpc/place.stream.playback.getVideoClip": {
+      "get": {
+        "summary": "Export a time range of a place.stream.video record (VOD or clip) as a standalone faststart MP4, cut on MUXL segment boundaries with C2PA signatures preserved. Bounds are in the referenced video's playback timeline (0 == clip start when `uri` is itself a `sourceClip`). Requires a signed-in caller.",
+        "operationId": "place.stream.playback.getVideoClip",
+        "tags": ["place.stream.playback"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "video/mp4": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "ClipNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uri",
+            "in": "query",
+            "required": true,
+            "description": "AT-URI of the place.stream.video record to export.",
+            "schema": {
+              "type": "string",
+              "description": "AT-URI of the place.stream.video record to export.",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "description": "Start offset in milliseconds within the video's timeline. Defaults to 0.",
+            "schema": {
+              "type": "integer",
+              "description": "Start offset in milliseconds within the video's timeline. Defaults to 0.",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "description": "End offset in milliseconds within the video's timeline. Defaults to the end of the video, at most one hour after `start`.",
+            "schema": {
+              "type": "integer",
+              "description": "End offset in milliseconds within the video's timeline. Defaults to the end of the video, at most one hour after `start`.",
+              "minimum": 1
             }
           }
         ]

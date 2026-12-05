@@ -61,6 +61,15 @@ func (m *DBModel) GetSigningKeyByRKey(ctx context.Context, rkey string) (*Signin
 	return &key, nil
 }
 
+func (m *DBModel) HasRepoSigningKey(did, repoDID string) (bool, error) {
+	var count int64
+	res := m.DB.Model(SigningKey{}).Where("did = ?", did).Where("repo_did = ?", repoDID).Count(&count)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return count > 0, nil
+}
+
 func (m *DBModel) GetSigningKeysForRepo(repoDID string) ([]SigningKey, error) {
 	var keys []SigningKey
 	res := m.DB.Model(SigningKey{}).Where("repo_did = ?", repoDID).Find(&keys)

@@ -14,12 +14,14 @@ import {
   spacing,
   touchTargets,
 } from "@streamplace/components/src/lib/theme/tokens";
+import { useLiveStatus } from "hooks/useLiveStatus";
 import {
   ChevronLeft,
   ChevronRight,
   Fullscreen,
   Minimize,
   PictureInPicture2,
+  Scissors,
 } from "lucide-react-native";
 import type { ReactNode } from "react";
 import { Platform } from "react-native";
@@ -87,6 +89,24 @@ function DanmuButton() {
         color={colors.white}
         style={{ opacity: danmuEnabled ? 1 : 0.5 }}
       />
+    </IconButton>
+  );
+}
+
+function ClipButton() {
+  const mode = usePlayerStore((x) => x.mode);
+  const embedded = usePlayerStore((x) => x.embedded);
+  const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const isLive = useLiveStatus();
+  if (embedded || (mode !== "vod" && !isLive)) return null;
+  return (
+    <IconButton
+      testID="player-clip-button"
+      accessibilityLabel="Create clip"
+      onPress={() => setClipModalOpen(true)}
+      style={controlTarget}
+    >
+      <Scissors size={spacing[6]} color={colors.white} />
     </IconButton>
   );
 }
@@ -197,6 +217,7 @@ export function BottomControlBar({
             <PipButton pipActive={pipActive} onHandlePip={onHandlePip} />
           )}
           <DanmuButton />
+          {ingest === null && <ClipButton />}
           {ingest === null && showContextMenu && (
             <ContextMenuButton
               dropdownPortalContainer={dropdownPortalContainer}

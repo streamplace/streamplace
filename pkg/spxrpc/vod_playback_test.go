@@ -16,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
@@ -102,6 +103,9 @@ func TestVideoManifestPlayback(t *testing.T) {
 	putLabel(t, m, fixtureURI, atproto.LabelWarn)
 	_, c = request(fixtureURI)
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
+	// A labeled parent VOD also gates clips pointing at it even before the owner account is banned.
+	_, c = request(clipURI)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
 	boot, err = s.VideoBootPayload(httptest.NewRequest(http.MethodGet, "/video", nil), fixtureURI, false)
 	require.Error(t, err)
 	require.Nil(t, boot)
@@ -127,5 +131,108 @@ func TestVideoManifestPlayback(t *testing.T) {
 		boot, err := s.VideoBootPayload(httptest.NewRequest(http.MethodGet, "/video", nil), otherClipURI, false)
 		require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
 		require.Nil(t, boot)
+	})
+
+	t.Run("live clip signed by banned streamer", func(t *testing.T) {
+		const clipperDID = "did:plc:clipper"
+		const signerDID = "did:key:zQ3shLiveSignerTest"
+		const liveBlobCID = "bafyliveclipblob"
+		const liveTrackURI = "at://" + clipperDID + "/place.stream.media.track/livetrack"
+		const liveClipURI = "at://" + clipperDID + "/place.stream.video/liveclip"
+
+		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			DID:       signerDID,
+			RepoDID:   fixtureDID,
+			RKey:      "key1",
+			CreatedAt: time.Now(),
+		}))
+		signingKey := signerDID
+		require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+			Track: placestream.MediaTrack_Track{
+				MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{
+					Blob:       liveBlobCID,
+					TrackId:    "1",
+					MediaType:  "video",
+					SigningKey: &signingKey,
+				},
+			},
+		}, parse(liveTrackURI)))
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+			Title: "live clip",
+			Source: placestream.Video_Source{
+				MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+					Tracks: []comatproto.RepoStrongRef{{Uri: liveTrackURI, Cid: "bafyref"}},
+				},
+			},
+		}, parse(liveClipURI)))
+		liveMeta := fixtureMetafile()
+		liveMeta.BlobCID = liveBlobCID
+		liveMeta.SourceDID = fixtureDID
+		liveMeta.SourceSigningKey = signerDID
+		liveMetaBytes, err := json.Marshal(liveMeta)
+		require.NoError(t, err)
+		put(vod.BlobsPrefix+liveBlobCID+".json", liveMetaBytes)
+		put(vod.BlobsPrefix+liveBlobCID+".mp4", make([]byte, 8192))
+
+		_, c := request(liveClipURI)
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoManifest(c)).Code)
+		blobReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?cid="+liveBlobCID+"&did="+url.QueryEscape(clipperDID), nil)
+		blobRec := httptest.NewRecorder()
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq, blobRec))).Code)
+	})
+
+	t.Run("copied signing key from banned impostor does not block honest streamer", func(t *testing.T) {
+		const honestDID = "did:plc:honest"
+		const bannedImpostorDID = "did:plc:impostor"
+		const honestKeyDID = "did:key:zQ3shHonestStreamerKey"
+		const honestBlobCID = "bafyhonestblob"
+		const honestTrackURI = "at://" + honestDID + "/place.stream.media.track/track1"
+		const honestVideoURI = "at://" + honestDID + "/place.stream.video/vid1"
+
+		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			DID:       honestKeyDID,
+			RepoDID:   honestDID,
+			RKey:      "key1",
+			CreatedAt: time.Now(),
+		}))
+		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			DID:       honestKeyDID,
+			RepoDID:   bannedImpostorDID,
+			RKey:      "copiedkey",
+			CreatedAt: time.Now(),
+		}))
+		putLabel(t, m, bannedImpostorDID, atproto.LabelTakedown)
+
+		signingKey := honestKeyDID
+		require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+			Track: placestream.MediaTrack_Track{
+				MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{
+					Blob:       honestBlobCID,
+					TrackId:    "1",
+					MediaType:  "video",
+					SigningKey: &signingKey,
+				},
+			},
+		}, parse(honestTrackURI)))
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+			Title: "honest video",
+			Source: placestream.Video_Source{
+				MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+					Tracks: []comatproto.RepoStrongRef{{Uri: honestTrackURI, Cid: "bafyref"}},
+				},
+			},
+		}, parse(honestVideoURI)))
+		honestMeta := fixtureMetafile()
+		honestMeta.BlobCID = honestBlobCID
+		honestMeta.SourceDID = honestDID
+		honestMeta.SourceSigningKey = honestKeyDID
+		honestMetaBytes, err := json.Marshal(honestMeta)
+		require.NoError(t, err)
+		put(vod.BlobsPrefix+honestBlobCID+".json", honestMetaBytes)
+		put(vod.BlobsPrefix+honestBlobCID+".mp4", make([]byte, 8192))
+
+		rec, c := request(honestVideoURI)
+		require.NoError(t, s.HandleGetVideoManifest(c))
+		require.Equal(t, http.StatusOK, rec.Code)
 	})
 }

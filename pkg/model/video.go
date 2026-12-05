@@ -120,8 +120,22 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 	}
 
 	tracks := []placestream.MediaTrack_TrackView{}
-	if rec.Source.MediaDefs_SourceTracks != nil {
-		for _, track := range rec.Source.MediaDefs_SourceTracks.Tracks {
+	sourceTracks := rec.Source.MediaDefs_SourceTracks
+	trackAuthor := author
+	if sourceTracks == nil && rec.Source.MediaDefs_SourceClip != nil {
+		if parentRec, err := m.GetVideoByURI(ctx, rec.Source.MediaDefs_SourceClip.Video); err == nil && parentRec != nil {
+			sourceTracks = parentRec.Source.MediaDefs_SourceTracks
+			if parentURI, perr := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video); perr == nil {
+				parentDID := parentURI.Authority().String()
+				trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: parentDID}
+				if parentRepo, rerr := m.GetRepo(parentDID); rerr == nil && parentRepo != nil {
+					trackAuthor.Handle = parentRepo.Handle
+				}
+			}
+		}
+	}
+	if sourceTracks != nil {
+		for _, track := range sourceTracks.Tracks {
 			t, err := m.GetMediaTrackByURI(ctx, track.Uri)
 			if err != nil {
 				return nil, fmt.Errorf("get media track by uri: %w", err)
@@ -137,7 +151,7 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 				Record: &glex.LexiconTypeDecoder{Val: t},
 				Uri:    track.Uri,
 				Cid:    cid.String(),
-				Author: author,
+				Author: trackAuthor,
 			})
 		}
 	}

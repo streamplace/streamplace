@@ -143,11 +143,15 @@ func sourceTracksFromUpload(upload *statedb.Upload) ([]comatproto.RepoStrongRef,
 // blob (via the same path as vod-test) and uploads it to the user's PDS,
 // returning the resulting blob ref.
 func generateAndUploadThumbnail(ctx context.Context, client XRPCClient, store blob.Store, contentCID string) (*glex.Blob, error) {
+	return generateAndUploadThumbnailAt(ctx, client, store, contentCID, -1)
+}
+
+func generateAndUploadThumbnailAt(ctx context.Context, client XRPCClient, store blob.Store, contentCID string, targetMS int64) (*glex.Blob, error) {
 	metafile, err := readMetafile(ctx, store, contentCID)
 	if err != nil {
 		return nil, fmt.Errorf("read metafile: %w", err)
 	}
-	thumb, err := generateThumbnail(ctx, store, contentCID, metafile)
+	thumb, err := generateThumbnailAt(ctx, store, contentCID, metafile, targetMS)
 	if err != nil {
 		return nil, fmt.Errorf("generate thumbnail: %w", err)
 	}

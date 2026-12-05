@@ -247,6 +247,12 @@ export interface PlayerState {
   setReportSubject: (
     subject: ComAtprotoModerationCreateReport.InputSchema["subject"] | null,
   ) => void;
+
+  /** Is the clip editor modal open? */
+  clipModalOpen: boolean;
+
+  /** Function to set the clip editor modal open state */
+  setClipModalOpen: (clipModalOpen: boolean) => void;
 }
 
 export type PlayerEvent = {

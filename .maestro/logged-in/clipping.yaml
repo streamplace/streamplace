@@ -1,0 +1,188 @@
+appId: ${APP_ID}
+---
+# Cross-platform mobile E2E (iOS & Android) for clipping:
+# 1. Clipping a VOD with dragged/nudged in & out bounds -> watching the published clip
+# 2. Re-clipping that published clip ("other clips") -> flattened onto root VOD
+# 3. Clipping a live stream -> materialized playable clip
+# 4. Verifying all three published place.stream.video records in the PDS.
+- evalScript: ${output.clipStamp = Date.now().toString(36)}
+- evalScript:
+    ${output.watchPath = ACCOUNT_HANDLE + "/video/" + VIDEO_URI.split("/")[4]}
+
+# --- 1. Clip the test VOD ---
+- stopApp
+- openLink: ${APP_ID}://${output.watchPath}
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test video.*"
+    timeout: 30000
+- tapOn:
+    id: "vod-clip-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-trimmer-track"
+    timeout: 30000
+- takeScreenshot: clip-vod-editor
+# Exercise preset chip, nudge button, and handle drag on the trim timeline.
+- tapOn:
+    id: "clip-preset-30s"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    id: "clip-in-plus"
+    waitToSettleTimeoutMs: 500
+- swipe:
+    from:
+      id: "clip-handle-out"
+    direction: RIGHT
+    duration: 500
+# Tap near the right edge so eraseText starts at the end of the prefilled title.
+- tapOn:
+    id: "clip-preview-play-toggle"
+    waitToSettleTimeoutMs: 500
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "vod-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*vod-${output.clipStamp}.*"
+          timeout: 5000
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-published-view"
+    timeout: 30000
+- takeScreenshot: clip-vod-published
+- tapOn:
+    id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      text: ".*vod-${output.clipStamp}.*"
+    timeout: 30000
+- assertVisible:
+    id: "clip-source-link"
+
+# --- 2. Re-clip the newly created clip ("other clips") ---
+- tapOn:
+    id: "vod-clip-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-trimmer-track"
+    timeout: 30000
+- assertVisible:
+    text: "Clip · .*"
+- tapOn:
+    id: "clip-in-plus"
+    waitToSettleTimeoutMs: 500
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "sub-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*sub-${output.clipStamp}.*"
+          timeout: 5000
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-published-view"
+    timeout: 30000
+- tapOn:
+    id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      text: ".*sub-${output.clipStamp}.*"
+    timeout: 30000
+- assertVisible:
+    id: "clip-source-link"
+- takeScreenshot: clip-reclipped-watch
+
+# --- 3. Clip the active livestream ---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 30000
+- tapOn:
+    id: "home-stream-card"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test stream.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "live-clip-button"
+    timeout: 30000
+- tapOn:
+    id: "live-clip-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-trimmer-track"
+    timeout: 30000
+- takeScreenshot: clip-live-editor
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "clip-title-input"
+          point: "95%,50%"
+          waitToSettleTimeoutMs: 500
+      - eraseText: 30
+      - inputText: "live-${output.clipStamp}"
+      - extendedWaitUntil:
+          visible:
+            text: ".*live-${output.clipStamp}.*"
+          timeout: 5000
+- scrollUntilVisible:
+    element:
+      id: "clip-publish-button"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "clip-publish-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-published-view"
+    timeout: 60000
+- tapOn:
+    id: "clip-watch-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      text: ".*live-${output.clipStamp}.*"
+    timeout: 30000
+- takeScreenshot: clip-live-watch
+
+# --- 4. Verify all three clip records stored in the PDS ---
+- runScript: clipping.js

@@ -3,6 +3,7 @@ import {
   useDashboardStore,
   useIsDashboardStoreReady,
 } from "@/components/dashboard/dashboard-store-context";
+import { StreamNotifications } from "@/components/stream/stream-notifications";
 import { useSession } from "@/lib/session";
 import { createFileRoute } from "@tanstack/react-router";
 import { Loader } from "lucide-react";
@@ -39,7 +40,11 @@ function DashboardInner() {
 
   const user = state.session.did;
 
-  return <ControlPanel store={store} user={user} />;
+  return (
+    <StreamNotifications store={store}>
+      <ControlPanel store={store} user={user} />
+    </StreamNotifications>
+  );
 }
 
 function DashboardLoadingSkeleton() {

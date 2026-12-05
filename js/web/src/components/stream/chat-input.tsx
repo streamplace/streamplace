@@ -525,11 +525,11 @@ export function ChatInput({
 
   const submitTeleport = useCallback(
     async (
-      handle: string,
+      targetDid: string,
       countdownSeconds: number,
     ): Promise<TeleportErrorData | undefined> => {
       const result = await handleSlashCommand(
-        `/teleport ${handle} ${countdownSeconds}`,
+        `/teleport ${targetDid} ${countdownSeconds}`,
         commands,
       );
       if (!result.handled || result.error) {
@@ -655,6 +655,7 @@ export function ChatInput({
         <TeleportDialog
           open={teleportOpen}
           onOpenChange={setTeleportOpen}
+          sourceDid={did ?? undefined}
           onSubmit={submitTeleport}
         />
       )}

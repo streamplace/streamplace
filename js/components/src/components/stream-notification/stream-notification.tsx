@@ -17,22 +17,30 @@ import {
 export function StreamNotificationProvider({
   children = <></>,
   position = "top",
+  notificationId,
 }: {
   children?: React.ReactNode;
   position?: "top" | "bottom";
+  notificationId?: string;
 }) {
   const [notifications, setNotifications] = useState(
     streamNotificationManager.getAll(),
   );
 
   useEffect(() => {
-    return streamNotificationManager.subscribe(setNotifications);
+    const unsubscribe = streamNotificationManager.subscribe(setNotifications);
+    setNotifications(streamNotificationManager.getAll());
+    return unsubscribe;
   }, []);
+
+  const visible = notificationId
+    ? notifications.filter((notification) => notification.id === notificationId)
+    : notifications;
 
   return (
     <View style={styles.container}>
       {children}
-      {notifications.map((notification, index) => (
+      {visible.map((notification, index) => (
         <NotificationItem
           key={notification.id}
           notification={notification}

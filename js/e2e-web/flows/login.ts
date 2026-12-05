@@ -45,11 +45,12 @@ export async function loginThroughPds(
   // dangling request promise that hides the original error during teardown.
   await Promise.all([
     stationAuthorization,
-    (async () => {
-      await page.getByTestId("login-submit").click();
-      // The handle travels as login_hint; only the password is asked for.
-      await page.waitForURL((u) => u.origin === pdsOrigin, { timeout: 60_000 });
-    })(),
+    // The password locator handles the PDS page loading after the redirect.
+    page.waitForURL((u) => u.origin === pdsOrigin, {
+      timeout: 60_000,
+      waitUntil: "commit",
+    }),
+    page.getByTestId("login-submit").click(),
   ]);
   await completePdsSignIn(page, appOrigin, password);
 

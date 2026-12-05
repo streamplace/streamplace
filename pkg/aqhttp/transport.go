@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // TrustedTransport is a basic transport that adds User-Agent headers.
@@ -26,6 +28,7 @@ func NewTrustedTransport() *TrustedTransport {
 			MaxIdleConns:        100,
 			IdleConnTimeout:     90 * time.Second,
 			TLSHandshakeTimeout: 10 * time.Second,
+			TLSClientConfig:     sptls.ClientConfig(nil),
 		},
 	}
 }
@@ -92,6 +95,7 @@ func NewUntrustedTransport() *UntrustedTransport {
 		MaxIdleConns:        100,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
+		TLSClientConfig:     sptls.ClientConfig(nil),
 	}
 
 	return &UntrustedTransport{

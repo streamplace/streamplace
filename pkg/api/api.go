@@ -50,6 +50,7 @@ import (
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/replication/websocketrep"
 	"stream.place/streamplace/pkg/rtmps"
+	"stream.place/streamplace/pkg/sptls"
 	"stream.place/streamplace/pkg/spxrpc"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
@@ -1118,6 +1119,7 @@ func (a *StreamplaceAPI) ServeHTTPS(ctx context.Context) error {
 			)
 			return s.ServeTLS(ln, "", "")
 		}
+		s.TLSConfig = sptls.ServerConfig(s.TLSConfig)
 		log.Log(ctx, "https server starting",
 			"addr", ln.Addr(),
 			"certPath", a.CLI.TLSCertPath,

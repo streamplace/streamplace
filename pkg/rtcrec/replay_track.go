@@ -6,7 +6,7 @@ import (
 	"io"
 
 	"github.com/pion/interceptor"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 type ReplayTrackRemote struct {

@@ -1,7 +1,10 @@
 package moq
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"os"
@@ -45,8 +48,13 @@ func TestManagedTLSFilesFollowRotation(t *testing.T) {
 	keyInfo, err := os.Stat(files.KeyPath)
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), keyInfo.Mode().Perm())
-	_, err = tls.LoadX509KeyPair(files.CertPath, files.KeyPath)
+	parsed, err := tls.LoadX509KeyPair(files.CertPath, files.KeyPath)
 	require.NoError(t, err)
+	leafCert, err := x509.ParseCertificate(parsed.Certificate[0])
+	require.NoError(t, err)
+	ecPub, ok := leafCert.PublicKey.(*ecdsa.PublicKey)
+	require.True(t, ok, "moq self-signed cert should use ECDSA, got %T", leafCert.PublicKey)
+	require.Equal(t, elliptic.P384(), ecPub.Curve)
 
 	// Age the certificate past the rotation point. Reading the advertised
 	// hash alone must not rotate an identity the listener has not prepared.

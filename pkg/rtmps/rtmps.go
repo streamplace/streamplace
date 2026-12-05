@@ -11,6 +11,7 @@ import (
 
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // passthrough RTMPS TLS terminator to external RTMP server
@@ -26,10 +27,11 @@ func ServeRTMPSAddon(ctx context.Context, cli *config.CLI, tlsConfig *tls.Config
 		if err != nil {
 			return fmt.Errorf("failed to load TLS certificate: %w", err)
 		}
-		tlsConfig = &tls.Config{
+		tlsConfig = sptls.ServerConfig(&tls.Config{
 			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		}
+		})
+	} else {
+		tlsConfig = sptls.ServerConfig(tlsConfig)
 	}
 
 	listener, err := tls.Listen("tcp", cli.RTMPSAddonAddr, tlsConfig)

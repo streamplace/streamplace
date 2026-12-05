@@ -3,7 +3,7 @@ package media
 import (
 	"context"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/rtcrec"
 )
@@ -34,7 +34,11 @@ func (mm *MediaManager) NewPeerConnection(ctx context.Context, user string, offe
 	if err != nil {
 		return nil, err
 	}
-	pionpc, err := mm.webrtcAPIs[ingestVideoCodec(offer).MimeType].NewPeerConnection(mm.webrtcConfig)
+	cfg, err := NewWebRTCConfig(mm.webrtcConfig)
+	if err != nil {
+		return nil, err
+	}
+	pionpc, err := mm.webrtcAPIs[ingestVideoCodec(offer).MimeType].NewPeerConnection(cfg)
 	if err != nil {
 		return nil, err
 	}

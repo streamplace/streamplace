@@ -13,9 +13,9 @@ import (
 	"github.com/abema/go-mp4"
 	"github.com/go-gst/go-gst/pkg/gst"
 	app "github.com/go-gst/go-gst/pkg/gstapp"
-	pionmedia "github.com/pion/webrtc/v4/pkg/media"
+	pionmedia "github.com/pion/webrtc/v5/pkg/media"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"

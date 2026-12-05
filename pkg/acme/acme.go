@@ -2,6 +2,9 @@ package acme
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"fmt"
 	"net"
@@ -9,10 +12,12 @@ import (
 	"strings"
 
 	"github.com/caddyserver/certmagic"
+	acmezacme "github.com/mholt/acmez/v3/acme"
 	"go.uber.org/zap"
 
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/sptls"
 	"stream.place/streamplace/pkg/statedb"
 )
 
@@ -68,8 +73,25 @@ func Domains(cli *config.CLI) []string {
 	return out
 }
 
+// ResolveKeyType parses --acme-key-type into a certmagic.KeyType, defaulting
+// to ECDSA P-384.
+func ResolveKeyType(keyType string) (certmagic.KeyType, error) {
+	switch strings.ToLower(strings.TrimSpace(keyType)) {
+	case "", "p384":
+		return certmagic.P384, nil
+	case "rsa4096":
+		return certmagic.RSA4096, nil
+	default:
+		return "", fmt.Errorf("acme: unsupported key type %q (supported: p384, rsa4096)", keyType)
+	}
+}
+
 // New builds the manager. It does not talk to the CA; call Manage for that.
 func New(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB) (*Manager, error) {
+	keyType, err := ResolveKeyType(cli.ACMEKeyType)
+	if err != nil {
+		return nil, err
+	}
 	domains := Domains(cli)
 	if len(domains) == 0 {
 		return nil, fmt.Errorf("acme: no domains to manage; set --broadcaster-host")
@@ -97,12 +119,22 @@ func New(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB) (*Mana
 		Storage:           storage,
 		Logger:            logger,
 		DefaultServerName: domains[0],
+		KeySource:         certmagic.StandardKeyGenerator{KeyType: keyType},
 	})
 	m.issuer = certmagic.NewACMEIssuer(m.cfg, certmagic.ACMEIssuer{
 		CA:     ResolveCA(cli.ACMECA),
 		Email:  cli.ACMEEmail,
 		Agreed: true,
 		Logger: logger,
+		// Certmagic hardcodes P-256 in newAccount; upgrade new ACME account keys to P-384.
+		NewAccountFunc: func(_ context.Context, _ *certmagic.ACMEIssuer, acct acmezacme.Account) (acmezacme.Account, error) {
+			key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+			if err != nil {
+				return acct, fmt.Errorf("acme: generate P-384 account key: %w", err)
+			}
+			acct.PrivateKey = key
+			return acct, nil
+		},
 	})
 	m.cfg.Issuers = []certmagic.Issuer{m.issuer}
 	return m, nil
@@ -129,9 +161,7 @@ func (m *Manager) Manage(ctx context.Context) error {
 // TLSConfig serves the managed certificates and answers the TLS-ALPN-01
 // challenge. Callers append their own application protocols.
 func (m *Manager) TLSConfig() *tls.Config {
-	cfg := m.cfg.TLSConfig()
-	cfg.MinVersion = tls.VersionTLS12
-	return cfg
+	return sptls.ServerConfig(m.cfg.TLSConfig())
 }
 
 // HTTPChallengeHandler answers HTTP-01 challenges (for this node or any node

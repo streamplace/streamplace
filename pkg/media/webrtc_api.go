@@ -1,13 +1,44 @@
 package media
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"strings"
 
+	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/intervalpli"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
+
+// NewWebRTCSettingEngine returns a SettingEngine configured to negotiate
+// post-quantum DTLS 1.3 (X25519MLKEM768) first, falling back to P-384
+// rather than bare 256-bit curves.
+func NewWebRTCSettingEngine() webrtc.SettingEngine {
+	s := webrtc.SettingEngine{}
+	s.SetDTLSEllipticCurves(dtlsElliptic.X25519MLKEM768, dtlsElliptic.P384)
+	return s
+}
+
+// NewWebRTCConfig returns a copy of base with a fresh ECDSA P-384 DTLS
+// certificate attached when none is set, avoiding Pion's default P-256 cert.
+func NewWebRTCConfig(base webrtc.Configuration) (webrtc.Configuration, error) {
+	if len(base.Certificates) > 0 {
+		return base, nil
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		return webrtc.Configuration{}, fmt.Errorf("generating P-384 WebRTC DTLS key: %w", err)
+	}
+	cert, err := webrtc.GenerateCertificate(key)
+	if err != nil {
+		return webrtc.Configuration{}, fmt.Errorf("generating P-384 WebRTC DTLS certificate: %w", err)
+	}
+	base.Certificates = []webrtc.Certificate{*cert}
+	return base, nil
+}
 
 // newWebRTCAPI builds the pion API + configuration Streamplace uses for WebRTC
 // sessions in one video codec, video (H.264 or AV1), with Opus audio, default
@@ -49,7 +80,11 @@ func newWebRTCAPI(video VideoCodec) (*webrtc.API, webrtc.Configuration, error) {
 		return nil, webrtc.Configuration{}, fmt.Errorf("failed to register default interceptors: %w", err)
 	}
 
-	api := webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(i))
+	api := webrtc.NewAPI(
+		webrtc.WithSettingEngine(NewWebRTCSettingEngine()),
+		webrtc.WithMediaEngine(m),
+		webrtc.WithInterceptorRegistry(i),
+	)
 	config := webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{
 			{URLs: []string{"stun:stun.l.google.com:19302"}},

@@ -3,6 +3,7 @@ package atproto
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"time"
@@ -14,6 +15,7 @@ import (
 	atmoq "github.com/streamplace/atmoq/go"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/spmetrics"
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // moqResumeProbeTimeout bounds how long a resumed subscription may stay silent
@@ -38,7 +40,9 @@ func (atsync *ATProtoSynchronizer) connectRelayMoq(ctx context.Context, relay, t
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	sess, err := atmoq.Dial(streamCtx, relay, &atmoq.Options{})
+	sess, err := atmoq.Dial(streamCtx, relay, &atmoq.Options{
+		TLSConfig: sptls.ClientConfig(&tls.Config{MinVersion: tls.VersionTLS13}),
+	})
 	if err != nil {
 		return fmt.Errorf("dialing moq relay: %w", err)
 	}

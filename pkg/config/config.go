@@ -95,6 +95,7 @@ type CLI struct {
 	ACMEEmail                   string
 	ACMECA                      string
 	ACMEDomains                 []string
+	ACMEKeyType                 string
 	PKCS11ModulePath            string
 	PKCS11Pin                   string
 	PKCS11TokenSlot             string
@@ -414,6 +415,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_ACME_DOMAINS"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "acme-key-type",
+				Usage:       `Private key type for ACME certificates: "p384" or "rsa4096" (default: p384)`,
+				Value:       "p384",
+				Destination: &cli.ACMEKeyType,
+				Sources:     urfavecli.EnvVars("SP_ACME_KEY_TYPE"),
 			},
 			&urfavecli.StringFlag{
 				Name:        "signing-key",
@@ -1477,9 +1485,16 @@ func (cli *CLI) ParseSigningKey() (*rsa.PrivateKey, error) {
 	if block == nil {
 		return nil, fmt.Errorf("no RSA key found in signing key")
 	}
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
 		return nil, err
+	}
+	key, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("expected RSA signing key, got %T", parsed)
 	}
 	return key, nil
 }

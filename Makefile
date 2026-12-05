@@ -509,9 +509,8 @@ fix:
 
 .PHONY: golangci-lint
 golangci-lint:
-	@if [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ] && [ ! -e /streamplace ] \
-		&& [ -f $(BUILDDIR)/meson-private/coredata.dat ] && grep -aq "/streamplace" $(BUILDDIR)/meson-private/coredata.dat; then \
-		CONTAINER="$$(bash hack/container.sh name)"; \
+	@CONTAINER="$$(bash hack/container.sh name 2>/dev/null || true)"; \
+	if [ -n "$$CONTAINER" ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then \
 		docker exec -w /streamplace "$$CONTAINER" $(MAKE) golangci-lint; \
 	else \
 		PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \

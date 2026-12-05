@@ -45,9 +45,20 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          node --test hack/ci-select.test.mjs
-          node hack/ci-select.mjs
+        run: node hack/ci-select.mjs
+
+  # Kept out of `plan` so a planner test failure can't skip every build.
+  plan-tests:
+    name: plan tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Test CI planner
+        run: node --test hack/ci-select.test.mjs
 
   # Build the Linux node + OBS plugin first and upload them immediately so
   # e2e-web, e2e-desktop, android-e2e, and linux-amd64 (Go tests + lint) all

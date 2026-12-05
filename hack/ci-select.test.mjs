@@ -32,11 +32,13 @@ test("push to next runs the full matrix across sharded E2E jobs", () => {
     plan.androidShards.map((shard) => shard.mode),
     ["main", "main", "main", "spaces", "av1", "upstream"],
   );
-  // Shards that do not touch SERVER2/SERVER3 or PRELIVE_ACCOUNT enable single-station mode.
-  const singleStationShards = plan.webShards.filter(
-    (s) => s.mode === "main" && s.single_station === "true",
+  // Specs that need peers or pre-live share one shard; the rest boot a single station.
+  const mainShards = plan.webShards.filter((s) => s.mode === "main");
+  assert.equal(mainShards.length, 4);
+  assert.equal(
+    mainShards.filter((s) => s.single_station === "false").length,
+    1,
   );
-  assert.ok(singleStationShards.length >= 1);
 });
 
 test("docs-only PR skips heavy builds and E2E while keeping fast linux-amd64 check", () => {

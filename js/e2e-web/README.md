@@ -370,7 +370,9 @@ report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
 `flows/*.spec.ts` into duration-balanced parallel shards. Shards and local
 explicit-spec runs (`hack/e2e-web-local.sh flows/foo.spec.ts`) omit the MoQ
 peer/push nodes and pre-live encoder unless a selected spec references
-`SERVER2_URL`, `SERVER3_URL`, or `PRELIVE_ACCOUNT`.
+`SERVER2_URL`, `SERVER3_URL`, or `PRELIVE_ACCOUNT`. Specs that reference them
+share one shard when they fit within an average shard, so the other shards
+start a single station.
 
 Pull-request descriptions can override selection with an HTML comment:
 

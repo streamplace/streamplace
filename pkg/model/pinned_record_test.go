@@ -360,3 +360,128 @@ func TestGetActivePinnedRecord_OtherStreamerLivestreamIgnored(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, pin, "pin scoped to another streamer's livestream must not be active")
 }
+
+func putLivestreamAt(t *testing.T, m Model, uri, repoDID string, createdAt time.Time, lastSeenAt, endedAt *string, idleTimeoutSeconds *int64) {
+	t.Helper()
+	rec := placestream.Livestream{
+		LexiconTypeID:      "place.stream.livestream",
+		CreatedAt:          createdAt.UTC().Format(time.RFC3339),
+		LastSeenAt:         lastSeenAt,
+		EndedAt:            endedAt,
+		IdleTimeoutSeconds: idleTimeoutSeconds,
+		Title:              "test stream",
+	}
+	var buf bytes.Buffer
+	require.NoError(t, rec.MarshalCBOR(&buf))
+	cid := "bafytest-" + uri
+	if endedAt != nil {
+		cid += "-ended-" + *endedAt
+	}
+	require.NoError(t, m.CreateLivestream(context.Background(), &Livestream{
+		URI:        uri,
+		CID:        cid,
+		CreatedAt:  createdAt.UTC(),
+		Livestream: ptrTo(buf.Bytes()),
+		RepoDID:    repoDID,
+	}))
+}
+
+func TestGetActivePinnedRecord_TitleChangeKeepsPinActive(t *testing.T) {
+	m, err := MakeDB(":memory:")
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	const streamer = "did:plc:streamer"
+	t0 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	ls1LastSeen := t0.Add(2 * time.Minute).Format(time.RFC3339)
+	ls1URI := "at://" + streamer + "/place.stream.livestream/ls1"
+	ls2URI := "at://" + streamer + "/place.stream.livestream/ls2"
+	timeout := int64(300)
+
+	// ls1 was finalized via idle timeout (endedAt == lastSeenAt) after ls2 superseded it.
+	putLivestreamAt(t, m, ls1URI, streamer, t0, &ls1LastSeen, &ls1LastSeen, &timeout)
+	putLivestreamAt(t, m, ls2URI, streamer, t0.Add(2*time.Minute+20*time.Second), nil, nil, &timeout)
+
+	putPinnedRecord(t, m, "at://"+streamer+"/place.stream.chat.pinnedRecord/p1", streamer, t0.Add(time.Minute), ls1URI, nil)
+
+	pin, err := m.GetActivePinnedRecord(ctx, streamer)
+	require.NoError(t, err)
+	require.NotNil(t, pin, "pin tied to ls1 must remain active across title-change chapter marker ls2")
+}
+
+func TestGetActivePinnedRecord_MultipleTitleChangesAndFinalEnd(t *testing.T) {
+	m, err := MakeDB(":memory:")
+	require.NoError(t, err)
+	ctx := context.Background()
+
+	const streamer = "did:plc:streamer"
+	t0 := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Second)
+	timeout := int64(300)
+
+	ls1LastSeen := t0.Add(2 * time.Minute).Format(time.RFC3339)
+	ls2LastSeen := t0.Add(5 * time.Minute).Format(time.RFC3339)
+	ls1URI := "at://" + streamer + "/place.stream.livestream/ls1"
+	ls2URI := "at://" + streamer + "/place.stream.livestream/ls2"
+	ls3URI := "at://" + streamer + "/place.stream.livestream/ls3"
+
+	putLivestreamAt(t, m, ls1URI, streamer, t0, &ls1LastSeen, &ls1LastSeen, &timeout)
+	putLivestreamAt(t, m, ls2URI, streamer, t0.Add(2*time.Minute+15*time.Second), &ls2LastSeen, &ls2LastSeen, &timeout)
+	putLivestreamAt(t, m, ls3URI, streamer, t0.Add(5*time.Minute+15*time.Second), nil, nil, &timeout)
+
+	putPinnedRecord(t, m, "at://"+streamer+"/place.stream.chat.pinnedRecord/p1", streamer, t0.Add(time.Minute), ls1URI, nil)
+
+	pin, err := m.GetActivePinnedRecord(ctx, streamer)
+	require.NoError(t, err)
+	require.NotNil(t, pin, "pin must remain active across multiple title changes while ls3 is live")
+
+	// When the broadcast finally ends on ls3, the pin must deactivate.
+	ls3Ended := t0.Add(10 * time.Minute).Format(time.RFC3339)
+	putLivestreamAt(t, m, ls3URI, streamer, t0.Add(5*time.Minute+15*time.Second), &ls3Ended, &ls3Ended, &timeout)
+
+	pin, err = m.GetActivePinnedRecord(ctx, streamer)
+	require.NoError(t, err)
+	require.Nil(t, pin, "pin must deactivate once the latest chapter record ends")
+}
+
+func TestGetActivePinnedRecord_NewStreamAfterEndedStreamDoesNotResurrectPin(t *testing.T) {
+	ctx := context.Background()
+	const streamer = "did:plc:streamer"
+	t0 := time.Now().UTC().Add(-20 * time.Minute).Truncate(time.Second)
+	timeout := int64(300)
+
+	t.Run("explicit stop before new stream", func(t *testing.T) {
+		m, err := MakeDB(":memory:")
+		require.NoError(t, err)
+
+		ls1LastSeen := t0.Add(2 * time.Minute).Format(time.RFC3339)
+		ls1Ended := t0.Add(2*time.Minute + 15*time.Second).Format(time.RFC3339)
+		ls1URI := "at://" + streamer + "/place.stream.livestream/ls1"
+		ls2URI := "at://" + streamer + "/place.stream.livestream/ls2"
+
+		putLivestreamAt(t, m, ls1URI, streamer, t0, &ls1LastSeen, &ls1Ended, &timeout)
+		putLivestreamAt(t, m, ls2URI, streamer, t0.Add(2*time.Minute+30*time.Second), nil, nil, &timeout)
+		putPinnedRecord(t, m, "at://"+streamer+"/place.stream.chat.pinnedRecord/p1", streamer, t0.Add(time.Minute), ls1URI, nil)
+
+		pin, err := m.GetActivePinnedRecord(ctx, streamer)
+		require.NoError(t, err)
+		require.Nil(t, pin, "explicitly stopped stream must not resurrect pin when a new stream starts")
+	})
+
+	t.Run("idle timeout before later stream", func(t *testing.T) {
+		m, err := MakeDB(":memory:")
+		require.NoError(t, err)
+
+		ls1LastSeen := t0.Add(2 * time.Minute).Format(time.RFC3339)
+		ls1URI := "at://" + streamer + "/place.stream.livestream/ls1"
+		ls2URI := "at://" + streamer + "/place.stream.livestream/ls2"
+
+		putLivestreamAt(t, m, ls1URI, streamer, t0, &ls1LastSeen, &ls1LastSeen, &timeout)
+		// New stream started 10m after ls1 was last seen (> 300s idle timeout).
+		putLivestreamAt(t, m, ls2URI, streamer, t0.Add(12*time.Minute), nil, nil, &timeout)
+		putPinnedRecord(t, m, "at://"+streamer+"/place.stream.chat.pinnedRecord/p1", streamer, t0.Add(time.Minute), ls1URI, nil)
+
+		pin, err := m.GetActivePinnedRecord(ctx, streamer)
+		require.NoError(t, err)
+		require.Nil(t, pin, "stream that timed out before the next stream started must not resurrect pin")
+	})
+}

@@ -130,7 +130,7 @@ func (m *DBModel) isPinActive(pin *PinnedRecord) (bool, error) {
 		if ls.Livestream != nil {
 			var rec placestream.Livestream
 			if err := glex.DecodeCBOR(*ls.Livestream, &rec); err == nil && rec.EndedAt != nil {
-				return false, nil
+				return m.hasActiveContinuation(pin.RepoDID, ls, &rec)
 			}
 		}
 		return true, nil
@@ -140,4 +140,63 @@ func (m *DBModel) isPinActive(pin *PinnedRecord) (bool, error) {
 		return false, nil
 	}
 	return true, nil
+}
+
+// hasActiveContinuation reports whether an ended livestream record was only
+// closed as a superseded chapter marker (e.g. from a moderator title update)
+// and leads uninterrupted into an un-ended livestream for the same repo.
+func (m *DBModel) hasActiveContinuation(repoDID string, ls *Livestream, rec *placestream.Livestream) (bool, error) {
+	var subsequent []Livestream
+	err := m.DB.
+		Where("repo_did = ? AND (created_at > ? OR (created_at = ? AND uri > ?))", repoDID, ls.CreatedAt, ls.CreatedAt, ls.URI).
+		Order("created_at ASC, uri ASC").
+		Find(&subsequent).Error
+	if err != nil {
+		return false, err
+	}
+	if len(subsequent) == 0 {
+		return false, nil
+	}
+	latest := subsequent[len(subsequent)-1]
+	if latest.Livestream == nil {
+		return false, nil
+	}
+	var latestRec placestream.Livestream
+	if err := glex.DecodeCBOR(*latest.Livestream, &latestRec); err != nil || latestRec.EndedAt != nil {
+		return false, nil
+	}
+	prevRec := rec
+	for i := range subsequent {
+		next := &subsequent[i]
+		if !isSupersededChapter(prevRec, next.CreatedAt) {
+			return false, nil
+		}
+		if next.Livestream == nil {
+			return false, nil
+		}
+		var nextRec placestream.Livestream
+		if err := glex.DecodeCBOR(*next.Livestream, &nextRec); err != nil {
+			return false, nil
+		}
+		prevRec = &nextRec
+	}
+	return true, nil
+}
+
+func isSupersededChapter(prevRec *placestream.Livestream, nextCreatedAt time.Time) bool {
+	if prevRec.EndedAt == nil {
+		return true
+	}
+	if prevRec.LastSeenAt == nil || *prevRec.EndedAt != *prevRec.LastSeenAt {
+		return false
+	}
+	if prevRec.IdleTimeoutSeconds == nil || *prevRec.IdleTimeoutSeconds <= 0 {
+		return false
+	}
+	endedAt, err := time.Parse(time.RFC3339, *prevRec.EndedAt)
+	if err != nil {
+		return false
+	}
+	window := time.Duration(*prevRec.IdleTimeoutSeconds) * time.Second
+	return !nextCreatedAt.After(endedAt.Add(window))
 }

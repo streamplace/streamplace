@@ -407,7 +407,13 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			}
 			pinnedView.PinnedBy = &profileView
 		}
-		go atsync.Bus.Publish(userDID, pinnedView)
+		activePin, err := atsync.Model.GetActivePinnedRecord(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to check active pinned record: %w", err)
+		}
+		if activePin != nil && activePin.Uri == pin.Uri {
+			go atsync.Bus.Publish(userDID, pinnedView)
+		}
 
 	case *placestream.ChatProfile:
 		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
@@ -563,6 +569,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		// version it had indexed, if any, had not ended. Read before indexing
 		// replaces it.
 		seenEnding := false
+		var activeStreamPin *model.PinnedRecord
 		if rec.EndedAt != nil && !isFirstSync {
 			prev, err := atsync.Model.GetLivestream(aturi.String())
 			if err != nil {
@@ -576,6 +583,15 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 				}
 				prevRec, ok := prevView.Record.Val.(*placestream.Livestream)
 				seenEnding = ok && prevRec.EndedAt == nil
+			}
+			if seenEnding {
+				activePin, err := atsync.Model.GetActivePinnedRecord(ctx, userDID)
+				if err != nil {
+					return fmt.Errorf("failed to get active pinned record: %w", err)
+				}
+				if activePin != nil && activePin.LivestreamURI != "" {
+					activeStreamPin = activePin
+				}
 			}
 		}
 		err = atsync.Model.CreateLivestream(ctx, ls)
@@ -597,6 +613,24 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		atsync.DecorateAuthorProfile(ctx, &lsv.Author)
 		go atsync.Bus.Publish(userDID, lsv)
+
+		if activeStreamPin != nil {
+			stillActive, err := atsync.Model.GetActivePinnedRecord(ctx, userDID)
+			if err != nil {
+				return fmt.Errorf("failed to recheck active pinned record: %w", err)
+			}
+			if stillActive == nil {
+				deletedPin := map[string]any{
+					"$type":   constants.PLACE_STREAM_CHAT_PINNED_RECORD,
+					"uri":     activeStreamPin.Uri,
+					"deleted": true,
+				}
+				if pinURI, parseErr := syntax.ParseATURI(activeStreamPin.Uri); parseErr == nil {
+					deletedPin["rkey"] = pinURI.RecordKey().String()
+				}
+				go atsync.Bus.Publish(userDID, deletedPin)
+			}
+		}
 
 		if !isFirstSync {
 			if atsync.CLI.StreamIsAllowed(userDID) != nil {

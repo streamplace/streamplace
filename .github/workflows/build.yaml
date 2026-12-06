@@ -110,8 +110,8 @@ jobs:
 
       - name: Build linux-amd64 node and OBS plugin
         run:
-          bash hack/ci-in-container.sh "make linux-amd64 && make
-          obs-plugin-linux-amd64 && make test-vod"
+          bash hack/ci-in-container.sh "bash hack/test-meson-ownership.sh &&
+          make linux-amd64 && make obs-plugin-linux-amd64 && make test-vod"
 
       - name: Upload streamplace binary
         uses: actions/upload-artifact@v7.0.2

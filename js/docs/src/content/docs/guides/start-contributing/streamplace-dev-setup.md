@@ -49,6 +49,14 @@ make dev && ./build-linux-amd64/streamplace
 
 The node will be accessible at [http://127.0.0.1:38080](http://127.0.0.1:38080).
 
+If an earlier rootless Podman build left a downloaded directory under
+`subprojects/` that you can't delete, run this on the host as the same user who
+ran Podman. Replace `opus-1.6.1` with the affected directory:
+
+```shell
+podman unshare chown -hR 0:0 -- subprojects/opus-1.6.1
+```
+
 By default, the `make dev` Streamplace node will proxy incoming requests
 front-end requests — basically every endpoint that's not at `/api` or `/xrpc` —
 through to the Streamplace app dev server. While that dev server is still

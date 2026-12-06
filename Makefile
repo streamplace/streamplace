@@ -327,19 +327,22 @@ meson:
 	$(MAKE) meson-compile
 
 MESON_SETUP_OPTS?=
+
+# Keep archive UIDs/GIDs out of the checkout, including under rootless Podman.
+MESON = PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(CURDIR)/hack/meson$${PYTHONPATH:+:$$PYTHONPATH}" meson
 .PHONY: meson-setup
 meson-setup:
-	@meson setup $(BUILDDIR) $(MESON_SETUP_OPTS)
-	@meson configure $(BUILDDIR) $(OPTS)
+	@$(MESON) setup $(BUILDDIR) $(MESON_SETUP_OPTS)
+	@$(MESON) configure $(BUILDDIR) $(OPTS)
 
 .PHONY: meson-setup-static
 meson-setup-static:
-	@meson setup $(BUILDDIR) $(MESON_SETUP_OPTS) $(STATIC_OPTS)
-	@meson configure $(BUILDDIR) $(STATIC_OPTS)
+	@$(MESON) setup $(BUILDDIR) $(MESON_SETUP_OPTS) $(STATIC_OPTS)
+	@$(MESON) configure $(BUILDDIR) $(STATIC_OPTS)
 
 .PHONY: meson-compile
 meson-compile:
-	meson install -C $(BUILDDIR)
+	$(MESON) install -C $(BUILDDIR)
 
 # Source bootstrap is independent of Meson configuration and is a no-op once
 # the pinned checkout exists, so repeated/offline native builds do not fetch.
@@ -348,11 +351,11 @@ meson-compile:
 # to `meson setup`, and `make link-gstreamer` symlinks to your own tree.
 .PHONY: native-source
 native-source:
-	meson subprojects download --sourcedir . moq
+	$(MESON) subprojects download --sourcedir . moq
 	@for p in moq gstreamer-full; do \
 		[ ! -d subprojects/$$p ] || [ -L subprojects/$$p ] || \
 		[ "$$(cat subprojects/$$p/.meson-subproject-wrap-hash.txt 2>/dev/null)" = "$$(shasum -a 256 < subprojects/$$p.wrap | cut -d ' ' -f 1)" ] || \
-		meson subprojects update --reset --sourcedir . $$p || exit 1; \
+		$(MESON) subprojects update --reset --sourcedir . $$p || exit 1; \
 	done
 
 
@@ -453,12 +456,12 @@ dev-setup-meson:
 
 .PHONY: dev-setup-meson-configure
 dev-setup-meson-configure:
-	meson setup --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
-	meson configure --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
+	$(MESON) setup --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
+	$(MESON) configure --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
 
 .PHONY: dev-rust
 dev-rust: native-source .build/bin/uniffi-bindgen-go-forked
-	meson compile -C $(BUILDDIR) streamplace-native
+	$(MESON) compile -C $(BUILDDIR) streamplace-native
 	$(MAKE) $(IROH_GO_BINDINGS)
 	mkdir -p $(BUILDDIR)/lib/
 	ln -f "$(NATIVE_LIBDIR)/libstreamplace_native.$(NATIVE_DYLIB_EXT)" $(BUILDDIR)/lib/
@@ -683,8 +686,8 @@ ci-desktop-darwin: version install
 
 .PHONY: ci-test
 ci-test: app
-	meson setup $(BUILDDIR) $(OPTS)
-	meson test -C $(BUILDDIR) go-tests
+	$(MESON) setup $(BUILDDIR) $(OPTS)
+	$(MESON) test -C $(BUILDDIR) go-tests
 
 .PHONY: ci-npm-release
 ci-npm-release: install
@@ -727,8 +730,8 @@ selftest-macos:
 
 .PHONY: node-all-platforms
 node-all-platforms: app
-	meson setup build-linux-amd64 $(OPTS) --buildtype debugoptimized
-	meson compile -C build-linux-amd64 archive
+	$(MESON) setup build-linux-amd64 $(OPTS) --buildtype debugoptimized
+	$(MESON) compile -C build-linux-amd64 archive
 	$(MAKE) link-test-linux
 	$(MAKE) linux-arm64
 	$(MAKE) windows-amd64
@@ -768,11 +771,11 @@ desktop-windows-amd64:
 
 .PHONY: streamplace
 streamplace: app-cached meson-setup-static
-	meson compile -C $(BUILDDIR) streamplace
+	$(MESON) compile -C $(BUILDDIR) streamplace
 
 .PHONY: archive
 archive: app-cached meson-setup-static godeps
-	meson compile -C $(BUILDDIR) archive
+	$(MESON) compile -C $(BUILDDIR) archive
 
 .PHONY: linux-amd64
 linux-amd64:
@@ -857,16 +860,16 @@ OBS_PLUGIN_CROSS_FILE_darwin-arm64=--cross-file ../util/osxcross-darwin-arm64.in
 .PHONY: $(addprefix obs-plugin-,$(OBS_PLUGIN_TARGETS))
 $(addprefix obs-plugin-,$(OBS_PLUGIN_TARGETS)): obs-plugin-%:
 	cd obs-plugin \
-	&& meson setup --reconfigure build-$* $(OBS_PLUGIN_CROSS_FILE_$*) -Dplugin_version=$(VERSION) \
-	&& meson compile -C build-$*
+	&& $(MESON) setup --reconfigure build-$* $(OBS_PLUGIN_CROSS_FILE_$*) -Dplugin_version=$(VERSION) \
+	&& $(MESON) compile -C build-$*
 	./obs-plugin/package.sh $* $(VERSION) $(OUT_DIR)
 
 # local obs plugin build for whatever you're on
 .PHONY: obs-plugin
 obs-plugin:
 	cd obs-plugin \
-	&& meson setup --reconfigure build-$(BUILDOS)-$(BUILDARCH) -Dplugin_version=$(VERSION) \
-	&& meson compile -C build-$(BUILDOS)-$(BUILDARCH)
+	&& $(MESON) setup --reconfigure build-$(BUILDOS)-$(BUILDARCH) -Dplugin_version=$(VERSION) \
+	&& $(MESON) compile -C build-$(BUILDOS)-$(BUILDARCH)
 	./obs-plugin/package.sh $(BUILDOS)-$(BUILDARCH) $(VERSION) $(OUT_DIR)
 
 # unbuffer here is a workaround for wine trying to pop up a terminal window and failing

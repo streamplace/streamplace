@@ -47,6 +47,9 @@ func TestGenerateLinkCard(t *testing.T) {
 	u, err := url.Parse("https://stream.place/iame.li")
 	require.NoError(t, err)
 	sp := "https://stream.place"
+	thumbCID := "bafkreiaxufaozkxk63s7feoh2utmqwowmd52conp32yaejzul7rmb4e2tm"
+	c, err := cid.Decode(thumbCID)
+	require.NoError(t, err)
 	ls := &placestream.Livestream{
 		CreatedAt: "2025-03-25T00:39:49.121Z",
 		Post: &comatproto.RepoStrongRef{
@@ -55,6 +58,7 @@ func TestGenerateLinkCard(t *testing.T) {
 		},
 		Title: "Back up! Once again water in the firehose. Link cards if this stays stable",
 		Url:   &sp,
+		Thumb: &glex.Blob{Ref: glex.Link(c), MimeType: "image/jpeg"},
 	}
 	lsv := &placestream.Livestream_LivestreamView{
 		Author: appbsky.ActorDefs_ProfileViewBasic{
@@ -80,6 +84,15 @@ func TestGenerateLinkCard(t *testing.T) {
 		"should identify the streamer as the page author")
 	require.NotContains(t, linkStr, `at:me`,
 		"at:me should be omitted when the linker has no CLI/broadcaster host")
+	require.Contains(t, linkStr, `<meta property="og:image" content="https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:2zmxikig2sj7gqaezl5gntae/`+thumbCID+`@jpeg"/>`,
+		"a live stream's card shows its thumbnail")
+
+	ended := "2025-03-25T02:00:00.000Z"
+	ls.EndedAt = &ended
+	linkCard, err = linker.GenerateStreamerCard(context.Background(), u, lsv, "")
+	require.NoError(t, err)
+	require.Contains(t, string(linkCard), `<meta property="og:image" content="https://stream.place/xrpc/place.stream.live.getProfileCard?id=did:plc:2zmxikig2sj7gqaezl5gntae"/>`,
+		"an ended stream's card falls back to the profile card")
 }
 
 func TestGenerateVideoCard(t *testing.T) {

@@ -11,12 +11,12 @@ import (
 	"regexp"
 	"strings"
 
-	"stream.place/streamplace/pkg/log"
-
+	glex "github.com/streamplace/glex/runtime"
 	"golang.org/x/net/html"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/branding"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
@@ -292,9 +292,19 @@ func cardTags(u *url.URL, ogType, title, description, image, site string) []Meta
 	return tags
 }
 
+// cardImage is a record's thumbnail through the Bluesky image CDN (which
+// fetches the blob from the author's PDS), else the author's generated profile card.
+func cardImage(u *url.URL, did string, thumb *glex.Blob) string {
+	if thumb != nil && did != "" {
+		return fmt.Sprintf("https://cdn.bsky.app/img/feed_thumbnail/plain/%s/%s@jpeg", did, thumb.Ref.String())
+	}
+	card := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/xrpc/place.stream.live.getProfileCard", RawQuery: "id=" + did}
+	return card.String()
+}
+
 // GenerateStreamerCard is the card for a stream page: "<name> is live on
-// <site>" (cardLiveTitle) over the stream's post text, with the streamer's
-// profile card as the image.
+// <site>" (cardLiveTitle) over the stream's post text, with the live stream's
+// thumbnail as the image (the profile card once it has ended).
 func (l *Linker) GenerateStreamerCard(ctx context.Context, u *url.URL, lsv *placestream.Livestream_LivestreamView, sentryDSN string) ([]byte, error) {
 	if u == nil {
 		return nil, errors.New("url is nil")
@@ -307,13 +317,14 @@ func (l *Linker) GenerateStreamerCard(ctx context.Context, u *url.URL, lsv *plac
 		return nil, errors.New("livestream view is not a livestream")
 	}
 
-	thumbURL, _ := url.Parse(u.String())
-	thumbURL.Path = "/xrpc/place.stream.live.getProfileCard"
-	thumbURL.RawQuery = fmt.Sprintf("id=%s", lsv.Author.Did)
+	var thumb *glex.Blob
+	if ls.EndedAt == nil {
+		thumb = ls.Thumb
+	}
 
 	brandMetas, values := l.brandMetas(ctx)
 	title := expandCard(cardText(values, "cardLiveTitle"), values, &lsv.Author)
-	metaTags := cardTags(u, "website", title, ls.Title, thumbURL.String(), siteTitle(values))
+	metaTags := cardTags(u, "website", title, ls.Title, cardImage(u, lsv.Author.Did, thumb), siteTitle(values))
 	metaTags = append(metaTags, brandMetas...)
 
 	// at-tags: this page canonically maps to the livestream record, authored
@@ -344,22 +355,7 @@ func (l *Linker) GenerateVideoCard(ctx context.Context, u *url.URL, vv *placestr
 
 	authorDid := vv.Author.Did
 
-	// og:image is the VOD's own thumbnail, served through the Bluesky image
-	// CDN (which fetches the blob from the author's PDS — the same trick used
-	// for game cover art). When the video has no thumbnail we fall back to the
-	// author's generated profile card so the link still carries an image.
-	var imageURL string
-	if video.Thumb != nil && authorDid != "" {
-		imageURL = fmt.Sprintf(
-			"https://cdn.bsky.app/img/feed_thumbnail/plain/%s/%s@jpeg",
-			authorDid, video.Thumb.Ref.String(),
-		)
-	} else {
-		cardURL, _ := url.Parse(u.String())
-		cardURL.Path = "/xrpc/place.stream.live.getProfileCard"
-		cardURL.RawQuery = fmt.Sprintf("id=%s", authorDid)
-		imageURL = cardURL.String()
-	}
+	imageURL := cardImage(u, authorDid, video.Thumb)
 
 	brandMetas, values := l.brandMetas(ctx)
 	title := expandCard(cardText(values, "cardVideoTitle"), values, &vv.Author)

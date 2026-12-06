@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -629,11 +632,21 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 	// leaves the main account pre-live: its scenarios publish it themselves.
 	now := time.Now().UTC().Format(util.ISO8601)
 	if !upstream {
+		// startLivestream uploads a frame as the record's thumb; link cards show it.
+		var jpg bytes.Buffer
+		if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 16, 9)), nil); err != nil {
+			return fmt.Errorf("encode livestream thumb: %w", err)
+		}
+		var thumb spcomatproto.RepoUploadBlob_Output
+		if err := xrpcc.Do(ctx, xrpc.Procedure, "image/jpeg", "com.atproto.repo.uploadBlob", nil, &jpg, &thumb); err != nil {
+			return fmt.Errorf("upload livestream thumb: %w", err)
+		}
 		livestream := placestream.Livestream{
 			LexiconTypeID: "place.stream.livestream",
 			CreatedAt:     now,
 			LastSeenAt:    &now,
 			Title:         "e2e test stream",
+			Thumb:         &thumb.Blob,
 		}
 		if _, err := createRecord(ctx, xrpcc, "place.stream.livestream", out.Did, &livestream); err != nil {
 			return fmt.Errorf("create livestream record: %w", err)

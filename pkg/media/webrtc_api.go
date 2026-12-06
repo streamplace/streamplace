@@ -14,11 +14,13 @@ import (
 )
 
 // NewWebRTCSettingEngine returns a SettingEngine configured to negotiate
-// post-quantum DTLS 1.3 (X25519MLKEM768) first, falling back to P-384
-// rather than bare 256-bit curves.
+// post-quantum DTLS 1.3 (X25519MLKEM768) first, falling back to P-384 rather
+// than bare 256-bit curves. Answering as DTLS server lets DTLS 1.2 peers with
+// P-256 certificates complete ECDHE over P-384 without RFC 4492/8422 rejection.
 func NewWebRTCSettingEngine() webrtc.SettingEngine {
 	s := webrtc.SettingEngine{}
 	s.SetDTLSEllipticCurves(dtlsElliptic.X25519MLKEM768, dtlsElliptic.P384)
+	_ = s.SetAnsweringDTLSRole(webrtc.DTLSRoleServer)
 	return s
 }
 

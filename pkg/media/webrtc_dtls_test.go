@@ -97,8 +97,9 @@ func TestWebRTCUsesP384CertificateAndPostQuantumDTLS(t *testing.T) {
 		clientCfg, err := NewWebRTCConfig(webrtc.Configuration{})
 		require.NoError(t, err)
 
-		client, _, err := connectPeers(t, clientAPI, serverAPI, clientCfg, serverCfg)
+		client, server, err := connectPeers(t, clientAPI, serverAPI, clientCfg, serverCfg)
 		require.NoError(t, err)
+		require.Contains(t, server.LocalDescription().SDP, "a=setup:passive")
 
 		// Verify the server certificate observed by the client is ECDSA P-384.
 		rawCert := client.SCTP().Transport().GetRemoteCertificate()

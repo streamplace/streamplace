@@ -29,6 +29,7 @@ import { srcToUrl } from "./shared";
 import useWebRTC, { useWebRTCIngest } from "./use-webrtc";
 import type { VodEngine, VodGlobals } from "./vod-engine/engine";
 import { mediaSourceClass } from "./vod-engine/mse";
+import { vodLevelsFromHls } from "./vod-levels";
 import {
   logWebRTCDiagnostics,
   useWebRTCDiagnostics,
@@ -99,6 +100,7 @@ export default function WebVideo(props?: {
   const src = usePlayerStore((x) => x.src);
   const setPlayerWidth = usePlayerStore((x) => x.setPlayerWidth);
   const setPlayerHeight = usePlayerStore((x) => x.setPlayerHeight);
+  const playbackRate = usePlayerStore((x) => x.playbackRate);
   const { url, protocol } = srcToUrl({ src: src, selectedRendition }, inProto);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -110,6 +112,10 @@ export default function WebVideo(props?: {
       setPlayerHeight(dimensions.height);
     }
   }, [dimensions, setPlayerWidth, setPlayerHeight]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+  }, [playbackRate, protocol, url]);
 
   const playerProps = {
     url,
@@ -182,7 +188,7 @@ function useVideoBehavior(
     console.log("Sending", evType, "status to", url);
     playerEvent(url, now.toISOString(), evType, {});
   };
-  const [firstAttempt, setFirstAttempt] = useState(true);
+  const firstAttempt = useRef(true);
   const setAutoplayFailed = usePlayerStore((x) => x.setAutoplayFailed);
 
   // setPipAction comes from Zustand store
@@ -209,49 +215,67 @@ function useVideoBehavior(
     };
   }, []);
 
+  const attemptInitialPlayback = () => {
+    const video = localVideoRef.current;
+    if (!firstAttempt.current || !video) return;
+
+    firstAttempt.current = false;
+    console.log("Attempting to play video");
+    video.play().catch((err) => {
+      console.log("error playing video", err.name);
+      if (err.name === "NotAllowedError") {
+        if (mode === "vod") {
+          setAutoplayFailed(true);
+        } else if (localVideoRef.current) {
+          console.log("Setting muted and retrying");
+          setMuted(true);
+          localVideoRef.current.muted = true;
+          localVideoRef.current
+            .play()
+            .then(() => {
+              console.log("Muted play succeeded");
+              setMuteWasForced(true);
+            })
+            .catch((err) => {
+              console.error("Muted play also failed", err);
+              setAutoplayFailed(true);
+            });
+        }
+      } else {
+        // For other errors (not NotAllowedError), also show play button
+        setAutoplayFailed(true);
+      }
+    });
+  };
+
+  const canPlay = () => {
+    if (localVideoRef.current && !localVideoRef.current.paused) {
+      setStatus(PlayerStatus.PLAYING);
+    }
+    event("canplay")();
+    attemptInitialPlayback();
+  };
+
   const canPlayThrough = () => {
     console.log("canPlayThrough called", {
-      firstAttempt,
+      firstAttempt: firstAttempt.current,
       videoRef: !!localVideoRef.current,
     });
     if (!localVideoRef.current?.paused) {
       setStatus(PlayerStatus.PLAYING);
     }
     event("canplaythrough")();
-    if (firstAttempt && localVideoRef.current) {
-      setFirstAttempt(false);
-      console.log("Attempting to play video");
-      localVideoRef.current.play().catch((err) => {
-        console.log("error playing video", err.name);
-        if (err.name === "NotAllowedError") {
-          if (mode === "vod") {
-            setAutoplayFailed(true);
-          } else if (localVideoRef.current) {
-            console.log("Setting muted and retrying");
-            setMuted(true);
-            localVideoRef.current.muted = true;
-            localVideoRef.current
-              .play()
-              .then(() => {
-                console.log("Muted play succeeded");
-                setMuteWasForced(true);
-              })
-              .catch((err) => {
-                console.error("Muted play also failed", err);
-                setAutoplayFailed(true);
-              });
-          }
-        } else {
-          // For other errors (not NotAllowedError), also show play button
-          setAutoplayFailed(true);
-        }
-      });
-    }
+    attemptInitialPlayback();
   };
 
   const handlePlaying = () => {
     setAutoplayFailed(false);
     event("playing")();
+  };
+
+  const handlePause = () => {
+    firstAttempt.current = false;
+    event("pause")();
   };
 
   useEffect(() => {
@@ -276,6 +300,7 @@ function useVideoBehavior(
     mousemove: setUserInteraction,
     click: setUserInteraction,
     abort: event("abort"),
+    canplay: canPlay,
     canplaythrough: canPlayThrough,
     emptied: event("emptied"),
     encrypted: event("encrypted"),
@@ -284,7 +309,7 @@ function useVideoBehavior(
     loadeddata: event("loadeddata"),
     loadedmetadata: event("loadedmetadata"),
     loadstart: event("loadstart"),
-    pause: event("pause"),
+    pause: handlePause,
     play: event("play"),
     playing: handlePlaying,
     ratechange: event("ratechange"),
@@ -351,6 +376,7 @@ const VideoElement = forwardRef<
       onMouseMove={on.mousemove}
       onClick={on.click}
       onAbort={on.abort}
+      onCanPlay={on.canplay}
       onCanPlayThrough={on.canplaythrough}
       onEmptied={on.emptied}
       onEncrypted={on.encrypted}
@@ -461,21 +487,11 @@ export function HLSPlayer(props: VideoProps) {
         if (!localRef.current) {
           return;
         }
-        localRef.current.play();
         const pinned = levelFor(hls, selectedRenditionRef.current);
         if (pinned !== -1) {
           hls.currentLevel = pinned;
         }
-        if (mode === "vod" && hls.levels.length > 1) {
-          setVodLevels(
-            hls.levels.map((l) => ({
-              name:
-                l.height > 0
-                  ? `${l.height}p`
-                  : `${Math.round(l.bitrate / 1000)}k`,
-            })),
-          );
-        }
+        setVodLevels(vodLevelsFromHls(mode, hls.levels));
       });
       hls.on(HlsClass.Events.LEVEL_SWITCHED, (_, data) => {
         const l = hls.levels[data.level];
@@ -527,9 +543,6 @@ export function HLSPlayer(props: VideoProps) {
           ? Math.min(startTime, Math.max(0, video.duration - 0.1))
           : startTime;
       };
-      const onCanPlay = () => {
-        video.play();
-      };
       let retry: ReturnType<typeof setTimeout> | null = null;
       const onError = () => {
         if (retry) clearTimeout(retry);
@@ -540,12 +553,10 @@ export function HLSPlayer(props: VideoProps) {
         }, 2000);
       };
       video.addEventListener("loadedmetadata", onLoadedMetadata);
-      video.addEventListener("canplay", onCanPlay);
       video.addEventListener("error", onError);
       return () => {
         if (retry) clearTimeout(retry);
         video.removeEventListener("loadedmetadata", onLoadedMetadata);
-        video.removeEventListener("canplay", onCanPlay);
         video.removeEventListener("error", onError);
       };
     };
@@ -713,6 +724,7 @@ function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
     (x) => x.setPlayingVODRendition,
   );
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const playbackRate = usePlayerStore((x) => x.playbackRate);
 
   // Moved before paint, in one task, so a playing boot video keeps playing.
   useLayoutEffect(() => {
@@ -746,6 +758,10 @@ function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
     engine.video.muted = muted;
   }, [engine, muted]);
 
+  useEffect(() => {
+    engine.video.playbackRate = playbackRate;
+  }, [engine, playbackRate]);
+
   // Listen, then catch up on what the element did before it was adopted.
   useEffect(() => {
     const { video } = engine;
@@ -766,7 +782,7 @@ function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
   }, [engine]);
 
   useEffect(() => {
-    if (engine.levels.length > 1) setVodLevels(engine.levels);
+    if (engine.levels.length > 0) setVodLevels(engine.levels);
     const onLevel = () =>
       setPlayingVODRendition(engine.levels[engine.level]?.name ?? null);
     onLevel();

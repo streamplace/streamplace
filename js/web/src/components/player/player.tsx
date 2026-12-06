@@ -77,6 +77,8 @@ export type QualityOption = {
   index: number;
   /** Human-readable label, e.g. "Auto", "1080p", "720p". */
   label: string;
+  /** Frames per second advertised by the HLS rendition. */
+  frameRate?: number;
 };
 
 /**
@@ -352,6 +354,7 @@ export function Player({
   return (
     <div
       ref={containerRef}
+      data-player-shortcuts=""
       className="group relative h-full w-full bg-black"
       onMouseMove={bumpControls}
       onMouseLeave={() => {

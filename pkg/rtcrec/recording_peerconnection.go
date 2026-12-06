@@ -4,23 +4,25 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/rtcp"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
 )
 
 type RecordingPeerConnection struct {
-	enabled   bool
-	pionpc    *webrtc.PeerConnection
-	file      config.DebugRecordingFile
-	stream    *RecorderStream
-	logCtx    context.Context // for finishRecording's logs (it outlives the session)
-	closeOnce sync.Once
-	recDone   chan struct{} // closed once the finalize ATTEMPT is over — check the logs for commit failures
+	enabled           bool
+	pionpc            *webrtc.PeerConnection
+	file              config.DebugRecordingFile
+	stream            *RecorderStream
+	logCtx            context.Context // for finishRecording's logs (it outlives the session)
+	closeOnce         sync.Once
+	recDone           chan struct{} // closed once the finalize ATTEMPT is over — check the logs for commit failures
+	nextSyntheticSSRC atomic.Uint32
 }
 
 func NewRecordingPeerConnection(ctx context.Context, cli config.CLI, user string, pionpc *webrtc.PeerConnection, enabled bool) (PeerConnection, error) {
@@ -208,10 +210,14 @@ func (pc *RecordingPeerConnection) OnConnectionStateChange(f func(webrtc.PeerCon
 func (pc *RecordingPeerConnection) OnTrack(f func(TrackRemote, RTPReceiver)) {
 	pc.pionpc.OnTrack(func(track *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
 		now := time.Now()
-		wrappedTrack := &RecordingTrackRemote{track: track, stream: pc.stream, pc: pc}
+		ssrc := track.SSRC()
+		recordSSRC := ssrc
+		if recordSSRC == 0 {
+			recordSSRC = webrtc.SSRC(pc.nextSyntheticSSRC.Add(1))
+		}
+		wrappedTrack := &RecordingTrackRemote{track: track, stream: pc.stream, pc: pc, recordSSRC: recordSSRC}
 		id := track.ID()
 		kind := track.Kind()
-		ssrc := track.SSRC()
 		payloadType := track.PayloadType()
 		streamID := track.StreamID()
 		msid := track.Msid()
@@ -221,7 +227,7 @@ func (pc *RecordingPeerConnection) OnTrack(f func(TrackRemote, RTPReceiver)) {
 				Track: &Track{
 					ID:          id,
 					Kind:        kind,
-					SSRC:        ssrc,
+					SSRC:        recordSSRC,
 					PayloadType: payloadType,
 					StreamID:    streamID,
 					Msid:        msid,

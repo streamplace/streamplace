@@ -3,7 +3,6 @@ package atproto
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -34,6 +33,7 @@ import (
 	"stream.place/streamplace/pkg/model"
 	notificationpkg "stream.place/streamplace/pkg/notifications"
 	"stream.place/streamplace/pkg/spmetrics"
+	"stream.place/streamplace/pkg/sptls"
 	"stream.place/streamplace/pkg/statedb"
 
 	"slices"
@@ -315,14 +315,14 @@ func (atsync *ATProtoSynchronizer) connectRelay(ctx context.Context, relay strin
 		header.Set("Host", atsync.CLI.ServerHost)
 	}
 
-	dialer := websocket.DefaultDialer
+	d := *websocket.DefaultDialer
+	d.TLSClientConfig = sptls.ClientConfig(nil)
 	if isSelf && u.Scheme == "wss" {
 		// The cert is issued for ServerHost, not the loopback IP we dial. The
 		// peer is this same process, so skipping verification trusts nothing.
-		d := *websocket.DefaultDialer
-		d.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-		dialer = &d
+		d.TLSClientConfig.InsecureSkipVerify = true
 	}
+	dialer := &d
 	con, _, err := dialer.Dial(u.String(), header)
 	if err != nil {
 		return fmt.Errorf("subscribing to firehose failed (dialing): %w", err)

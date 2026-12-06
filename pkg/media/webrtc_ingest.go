@@ -13,8 +13,8 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media/samplebuilder"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media/samplebuilder"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/rtcrec"
 )
@@ -233,7 +233,11 @@ func (mm *MediaManager) webRTCIngestPipeline(ctx context.Context, cancel context
 						case <-ctx.Done():
 							return
 						case <-ticker.C:
-							rtcpSendErr := peerConnection.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(track.SSRC())}})
+							ssrc := track.SSRC()
+							if ssrc == 0 {
+								continue
+							}
+							rtcpSendErr := peerConnection.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: uint32(ssrc)}})
 							if rtcpSendErr != nil {
 								log.Log(ctx, "failed to send rtcp packet", "error", rtcpSendErr)
 								cancel()
@@ -243,10 +247,13 @@ func (mm *MediaManager) webRTCIngestPipeline(ctx context.Context, cancel context
 					}
 				}()
 
-				codecName := strings.Split(track.Codec().MimeType, "/")[1]
+				codecName := videoCodec.Name
+				if _, sub, ok := strings.Cut(track.Codec().MimeType, "/"); ok {
+					codecName = sub
+				}
 				log.Log(ctx, "Track has started", "payloadType", track.PayloadType(), "codecName", codecName)
 
-				if strings.EqualFold(track.Codec().MimeType, VideoAV1.MimeType) {
+				if videoCodec.Name == VideoAV1.Name || strings.EqualFold(track.Codec().MimeType, VideoAV1.MimeType) {
 					pushAV1(ctx, cancel, track, videoSrc)
 					return
 				}
@@ -288,8 +295,10 @@ func (mm *MediaManager) webRTCIngestPipeline(ctx context.Context, cancel context
 				}
 			}
 			if track.Kind() == webrtc.RTPCodecTypeAudio {
-
-				codecName := strings.Split(track.Codec().MimeType, "/")[1]
+				codecName := "opus"
+				if _, sub, ok := strings.Cut(track.Codec().MimeType, "/"); ok {
+					codecName = sub
+				}
 				log.Log(ctx, "Track has started", "payloadType", track.PayloadType(), "codecName", codecName)
 
 				buf := make([]byte, 1400)

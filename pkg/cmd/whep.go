@@ -9,9 +9,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 )
 
 func WHEP(ctx context.Context, count int, duration time.Duration, endpoint string) error {
@@ -55,11 +56,14 @@ type TrackStats struct {
 
 func (w *WHEPClient) StartWHEPConnection(ctx context.Context, stats map[string]*TrackStats) (*WHEPConnection, error) {
 
-	// Prepare the configuration
-	config := webrtc.Configuration{}
+	config, err := media.NewWebRTCConfig(webrtc.Configuration{})
+	if err != nil {
+		return nil, err
+	}
 
 	// Create a new RTCPeerConnection
-	peerConnection, err := webrtc.NewPeerConnection(config)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(media.NewWebRTCSettingEngine()))
+	peerConnection, err := api.NewPeerConnection(config)
 	if err != nil {
 		return nil, err
 	}

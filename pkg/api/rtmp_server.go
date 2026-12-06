@@ -21,6 +21,7 @@ import (
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // This example shows how to:
@@ -423,10 +424,9 @@ func (a *StreamplaceAPI) ServeRTMPS(ctx context.Context, cli *config.CLI) error 
 		if err != nil {
 			return fmt.Errorf("failed to load TLS certificate: %w", err)
 		}
-		tlsConfig = &tls.Config{
+		tlsConfig = sptls.ServerConfig(&tls.Config{
 			Certificates: []tls.Certificate{cert},
-			MinVersion:   tls.VersionTLS12,
-		}
+		})
 	}
 
 	ln, err := tls.Listen("tcp", cli.RTMPSAddr, tlsConfig)

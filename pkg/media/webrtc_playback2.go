@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5"
+	"github.com/pion/webrtc/v5/pkg/media"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/log"
@@ -44,9 +44,16 @@ func (mm *MediaManager) WebRTCPlayback2(ctx context.Context, user string, rendit
 			videoMime = mime
 		}
 	}
+	if !audioOnly && len(offered) > 0 && !offered[strings.ToLower(videoMime)] {
+		return nil, fmt.Errorf("failed to create answer: %w", webrtc.ErrSenderWithNoCodecs)
+	}
 
+	cfg, err := NewWebRTCConfig(mm.webrtcConfig)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create WebRTC configuration: %w", err)
+	}
 	// Create a new RTCPeerConnection
-	peerConnection, err := mm.webrtcAPIs[videoMime].NewPeerConnection(mm.webrtcConfig)
+	peerConnection, err := mm.webrtcAPIs[videoMime].NewPeerConnection(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create WebRTC peer connection: %w", err)
 	}

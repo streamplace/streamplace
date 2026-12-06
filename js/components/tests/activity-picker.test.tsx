@@ -44,11 +44,12 @@ vi.mock("@streamplace/components", async () => ({
     createElement("button", { onClick: onPress }, children),
   Text: ({ children, numberOfLines }: any) =>
     createElement("span", { "data-lines": numberOfLines }, children),
-  Input: ({ value, onChangeText, placeholder }: any) =>
+  Input: ({ value, onChangeText, onSubmitEditing, placeholder }: any) =>
     createElement("input", {
       value,
       placeholder,
       onChange: (e: any) => onChangeText(e.target.value),
+      onKeyDown: (e: any) => e.key === "Enter" && onSubmitEditing?.(),
     }),
 }));
 vi.mock(
@@ -126,4 +127,107 @@ it("loads more games on scroll and allows two-line titles", async () => {
   expect(requests[1].searchParams.get("cursor")).toBe("page-2");
   expect(container.textContent).toContain("Second page");
   expect(container.textContent).toContain("Long Zelda title");
+});
+
+const uri =
+  "at://did:web:gamesgamesgamesgames.games/games.gamesgamesgamesgames.game/3mghjjzsvqv2d";
+
+it.each([
+  uri,
+  "https://cartridge.dev/game/cooking-simulator",
+  "https://www.igdb.com/games/cooking-simulator",
+])("selects a game from pasted %s", async (query) => {
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (url.origin !== "https://node.example")
+      return new Response(null, { status: 501 });
+    const inputQuery = url.searchParams.get("q");
+    if (url.pathname.endsWith(".getGame")) {
+      return new Response(JSON.stringify({ uri, name: "Cooking Simulator" }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        results:
+          inputQuery === "cooking simulator" && query.includes("igdb.com")
+            ? [
+                {
+                  $type: "games.gamesgamesgamesgames.defs#gameSummaryView",
+                  uri,
+                  name: "Cooking Simulator",
+                },
+              ]
+            : [],
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+  });
+  let selected: unknown;
+  await act(async () =>
+    root.render(
+      <ActivityPicker
+        value={undefined}
+        onChange={(value) => {
+          selected = value;
+        }}
+      />,
+    ),
+  );
+  const input = container.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, query);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(selected).toEqual({
+    $type: "place.stream.defs#activityGame",
+    uri,
+    name: "Cooking Simulator",
+  });
+});
+
+it("selects a single game when the search is submitted", async () => {
+  vi.stubGlobal(
+    "fetch",
+    async () =>
+      new Response(
+        JSON.stringify({
+          results: [
+            {
+              $type: "games.gamesgamesgamesgames.defs#gameSummaryView",
+              uri,
+              name: "Cooking Simulator",
+            },
+          ],
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+  );
+  const onChange = vi.fn();
+  await act(async () =>
+    root.render(<ActivityPicker value={undefined} onChange={onChange} />),
+  );
+  const input = container.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "cooking");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(onChange).toHaveBeenCalledWith({
+    $type: "place.stream.defs#activityGame",
+    uri,
+    name: "Cooking Simulator",
+  });
 });

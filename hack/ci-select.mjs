@@ -212,9 +212,12 @@ function discoverMaestroFlows(repoRoot) {
   return out;
 }
 
-function packIntoBuckets(items, bucketCount, weightFn) {
-  const k = Math.max(1, Math.min(bucketCount, items.length));
-  const buckets = Array.from({ length: k }, () => ({ total: 0, items: [] }));
+function packIntoBuckets(items, bucketCount, weightFn, seed = []) {
+  const k = Math.max(1, Math.min(bucketCount, items.length + seed.length));
+  const buckets = Array.from({ length: k }, (_, i) => ({
+    total: (seed[i] ?? []).reduce((acc, item) => acc + weightFn(item), 0),
+    items: [...(seed[i] ?? [])],
+  }));
   const ordered = [...items].sort((a, b) => {
     const diff = weightFn(b) - weightFn(a);
     return diff !== 0 ? diff : a.localeCompare(b);
@@ -814,7 +817,19 @@ export function computeCiPlan({
           : totalWeight < 540
             ? 2
             : 4;
-      const buckets = packIntoBuckets(mainPool, shardCount, weightOf);
+      // Keep specs that need peers or pre-live in one shard so the others boot a single station.
+      const needsFull = (s) => !inspectWebTopology(repoRoot, [s]).singleStation;
+      const full = mainPool.filter(needsFull);
+      const fullWeight = full.reduce((acc, s) => acc + weightOf(s), 0);
+      const buckets =
+        full.length > 0 && fullWeight <= totalWeight / shardCount
+          ? packIntoBuckets(
+              mainPool.filter((s) => !needsFull(s)),
+              shardCount,
+              weightOf,
+              [full],
+            )
+          : packIntoBuckets(mainPool, shardCount, weightOf);
       buckets.forEach((b, idx) => {
         const topo = inspectWebTopology(repoRoot, b.items);
         webMatrixItems.push({

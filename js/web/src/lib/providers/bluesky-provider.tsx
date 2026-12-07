@@ -33,7 +33,11 @@ export default function BlueskyProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = window.location.href;
-    if (url.includes("code=") || url.includes("error=")) {
+    const pathname = window.location.pathname;
+    if (
+      (pathname === "/login" || pathname === "/login/") &&
+      (url.includes("code=") || url.includes("error="))
+    ) {
       void oauthCallback(url);
     } else {
       void loadOAuthClient();

@@ -87,3 +87,18 @@ test("oauth-login: log in, chat, and reopen a profile", async ({ page }) => {
     timeout: 30_000,
   });
 });
+
+test("oauth-login: stale login error clears on retry", async ({ page }) => {
+  const staleError = "This request was already authorized";
+  await page.goto(
+    `${HTTPS_URL}/login?error=access_denied&error_description=${encodeURIComponent(staleError)}&state=stale-state&iss=${encodeURIComponent(HTTPS_URL!)}`,
+  );
+  await expect(page.getByText(staleError).first()).toBeVisible({
+    timeout: 15_000,
+  });
+
+  // Logging in again must dismiss the previous error toast instead of leaving
+  // it on screen after the user succeeds.
+  await loginThroughPds(page);
+  await expect(page.getByText(staleError)).toHaveCount(0);
+});

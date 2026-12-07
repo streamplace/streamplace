@@ -106,6 +106,7 @@ class ToastManager {
 
     this.toasts = [...this.toasts, toast];
     this.notifyListeners();
+    return toast.id;
   }
 
   getToasts() {
@@ -182,7 +183,7 @@ export const toast = {
       onToastPress?: () => void;
     },
   ) => {
-    toastManager.show({
+    return toastManager.show({
       title,
       description,
       ...options,

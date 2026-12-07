@@ -61,12 +61,24 @@ appId: ${APP_ID}
     below:
       text: "wants to access your account"
 - takeScreenshot: oauth-login-app-return
-- extendedWaitUntil:
-    visible:
-      text: "Complete Login"
-    timeout: 30000
-- tapOn:
-    text: "Complete Login"
+# iOS ASWebAuthenticationSession intercepts the custom-scheme redirect
+# automatically; Android Chrome Custom Tabs may require a user gesture on the
+# fallback button after async PDS consent.
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - extendedWaitUntil:
+          visible:
+            text: "Complete Login|Home"
+          timeout: 30000
+      - runFlow:
+          when:
+            visible:
+              text: "Complete Login"
+          commands:
+            - tapOn:
+                text: "Complete Login"
 - takeScreenshot: oauth-login-logged-in
 # logged in, the header's Log in button gives way to the account menu (the
 # handle alone proves nothing: the feed shows it on the stream card)
@@ -74,3 +86,7 @@ appId: ${APP_ID}
     notVisible:
       text: "Log in"
     timeout: 30000
+- assertNotVisible:
+    text: "Login issue.*"
+- assertNotVisible:
+    text: "An issue occured.*"

@@ -10,7 +10,9 @@ import {
   setBackgroundMessageHandler,
   subscribeToTopic,
 } from "@react-native-firebase/messaging";
+import Constants from "expo-constants";
 import { openAuthSessionAsync } from "expo-web-browser";
+import { getNativeOAuthRedirectUrl } from "features/bluesky/oauthCallback";
 import { PermissionsAndroid, Platform } from "react-native";
 import { AppStore } from "store";
 import { StateCreator } from "zustand";
@@ -21,7 +23,7 @@ export interface PlatformSlice {
   notificationDestination: string | null;
   // actions
   handleNotification: (payload?: { [key: string]: string | object }) => void;
-  clearNotification: () => void;
+  clearNotificationDestination: () => void;
   openLoginLink: (url: string) => Promise<void>;
   initPushNotifications: () => Promise<void>;
   registerNotificationToken: () => Promise<void>;
@@ -59,17 +61,19 @@ export const createPlatformSlice: StateCreator<
     if (typeof payload.path !== "string") return;
     set({ notificationDestination: payload.path });
   },
-  clearNotification: () => {
+  clearNotificationDestination: () => {
     set({ notificationDestination: null });
   },
   openLoginLink: async (url: string) => {
     set({ status: "loading" });
     try {
-      const res = await openAuthSessionAsync(url);
+      const redirectUrl = getNativeOAuthRedirectUrl(
+        Constants.expoConfig?.scheme,
+      );
+      const res = await openAuthSessionAsync(url, redirectUrl);
       set({ status: "idle" });
       if (res.type === "success") {
-        // do oauth callback
-        get().oauthCallback(res.url);
+        await get().oauthCallback(res.url);
       }
     } catch (error) {
       set({ status: "failed" });

@@ -154,7 +154,7 @@ export const createBlueskySlice: StateCreator<
   notification: null,
 
   clearNotification: () => {
-    clearQueryParams();
+    clearQueryParams(["iss", "state", "code", "error", "error_description"]);
     set({ notification: null });
   },
 
@@ -256,6 +256,7 @@ export const createBlueskySlice: StateCreator<
         loading: true,
         error: null,
       },
+      notification: null,
     });
     try {
       const state = get() as BlueskySlice;
@@ -289,6 +290,11 @@ export const createBlueskySlice: StateCreator<
         oauthSession: session,
         pdsAgent: new StreamplaceAgent(session),
         authStatus: "loggedIn",
+        notification: null,
+        loginState: {
+          loading: false,
+          error: null,
+        },
       });
     } catch (error: any) {
       console.error("login rejected", error, error?.cause);
@@ -434,6 +440,11 @@ export const createBlueskySlice: StateCreator<
           oauthSession: ret.session,
           pdsAgent: new StreamplaceAgent(ret.session),
           authStatus: "loggedIn",
+          notification: null,
+          loginState: {
+            loading: false,
+            error: null,
+          },
         });
       } catch (e: any) {
         // In the popup case, the library's initCallback sends the result

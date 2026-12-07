@@ -11,7 +11,7 @@ export interface PlatformSlice {
   notificationDestination: string | null;
   // actions
   handleNotification: (payload?: { [key: string]: string | object }) => void;
-  clearNotification: () => void;
+  clearNotificationDestination: () => void;
   openLoginLink: (url: string) => Promise<void>;
   initPushNotifications: () => Promise<void>;
   registerNotificationToken: () => Promise<void>;
@@ -49,7 +49,7 @@ export const createPlatformSlice: StateCreator<
     if (typeof payload.path !== "string") return;
     set({ notificationDestination: payload.path });
   },
-  clearNotification: () => {
+  clearNotificationDestination: () => {
     set({ notificationDestination: null });
   },
   openLoginLink: async (url: string) => {

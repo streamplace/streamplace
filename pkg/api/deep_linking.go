@@ -14,24 +14,34 @@ func (a *StreamplaceAPI) HandleAppleAppSiteAssociation(ctx context.Context) http
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
+		appID := a.CLI.AppleTeamID + "." + a.CLI.AppBundleID
 		w.Header().Set("Content-Type", "application/json")
 		data := map[string]any{
 			"applinks": map[string]any{
-				"apps": []string{},
 				"details": []map[string]any{
 					{
-						"appID": a.CLI.AppleTeamID + "." + a.CLI.AppBundleID,
-						// iOS checks these in order and stops at the first match,
-						// positive or negative, so the exclusions must come before "*".
-						"paths": []string{"NOT /docs/*", "NOT /api/*", "NOT /xrpc/*", "NOT /oauth/*", "NOT /.well-known/*", "*"},
+						"appIDs": []string{appID},
+						// iOS evaluates components in order and stops at the first match,
+						// so OAuth and API exclusions must come before the catch-all.
+						"components": []map[string]any{
+							{"/": "/docs/*", "exclude": true},
+							{"/": "/api/*", "exclude": true},
+							{"/": "/xrpc/*", "exclude": true},
+							{"/": "/oauth/*", "exclude": true},
+							{"/": "/.well-known/*", "exclude": true},
+							{"/": "/app-return/*", "exclude": true},
+							{"/": "/login", "?": map[string]string{"code": "?*"}, "exclude": true},
+							{"/": "/login", "?": map[string]string{"error": "?*"}, "exclude": true},
+							{"/": "/*"},
+						},
 					},
 				},
 			},
 			"activitycontinuation": map[string]any{
-				"apps": []string{a.CLI.AppleTeamID + "." + a.CLI.AppBundleID},
+				"apps": []string{appID},
 			},
 			"webcredentials": map[string]any{
-				"apps": []string{a.CLI.AppleTeamID + "." + a.CLI.AppBundleID},
+				"apps": []string{appID},
 			},
 		}
 		err := json.NewEncoder(w).Encode(data)

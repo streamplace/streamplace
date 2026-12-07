@@ -21,7 +21,8 @@ func (a *StreamplaceAPI) HandleAppReturn(ctx context.Context) httprouter.Handle 
 			return
 		}
 		html := strings.Replace(appReturnHTML, "APP_BUNDLE_ID_REPLACE_ME", a.CLI.AppBundleID, 1)
-		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
 		if _, err := w.Write([]byte(html)); err != nil {
 			log.Error(ctx, "error writing response", "error", err)
 		}

@@ -752,7 +752,9 @@ export default function Shell() {
   const registerNotificationToken = useStore(
     (state) => state.registerNotificationToken,
   );
-  const clearNotification = useStore((state) => state.clearNotification);
+  const clearNotificationDestination = useStore(
+    (state) => state.clearNotificationDestination,
+  );
   const pollMySegments = useStore((state) => state.pollMySegments);
   const showLoginModal = useStore((state) => state.showLoginModal);
   const closeLoginModal = useStore((state) => state.closeLoginModal);
@@ -804,7 +806,7 @@ export default function Shell() {
   useEffect(() => {
     if (notificationDestination) {
       linkTo(notificationDestination);
-      clearNotification();
+      clearNotificationDestination();
     }
   }, [notificationDestination]);
 

@@ -4,6 +4,12 @@ appId: ${APP_ID}
 # app's deep-link OAuth callback listener.
 ---
 - launchApp
+# Wait for the JS bundle and BlueskyProvider's Linking listener to mount before
+# sending a warm deep link; opening immediately after launchApp can race boot.
+- extendedWaitUntil:
+    visible:
+      text: "Log in"
+    timeout: 30000
 - openLink: "${APP_ID}:/?error=access_denied&error_description=This%20request%20was%20already%20authorized&state=stale-e2e"
 - extendedWaitUntil:
     visible:

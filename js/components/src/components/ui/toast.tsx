@@ -18,6 +18,7 @@ import {
 import Animated, {
   cancelAnimation,
   Easing,
+  ReduceMotion,
   runOnJS,
   useAnimatedProps,
   useAnimatedStyle,
@@ -649,11 +650,13 @@ export function Toast({
         cancelAnimation(progress);
         remainingTime.value = progress.value * duration * 1000;
       } else {
+        // Keep the dismiss timer running when Reduce Motion / disabled animations is active.
         progress.value = withTiming(
           0,
           {
             duration: remainingTime.value,
             easing: Easing.linear,
+            reduceMotion: ReduceMotion.Never,
           },
           (finished) => {
             if (finished) {

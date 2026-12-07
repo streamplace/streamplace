@@ -59,11 +59,14 @@ export function useBlueskyNotifications() {
               variant: notification.type,
               actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
               iconLeft: CircleX,
-              onAction: () => {
-                navigator.clipboard.writeText(
-                  `${error}: ${decodeURIComponent(errorDescription)}`,
-                );
-              },
+              onAction:
+                Platform.OS === "web"
+                  ? () => {
+                      navigator.clipboard.writeText(
+                        `${error}: ${decodeURIComponent(errorDescription)}`,
+                      );
+                    }
+                  : undefined,
             },
           );
         } catch (e) {
@@ -77,9 +80,12 @@ export function useBlueskyNotifications() {
               duration: 8,
               variant: notification.type,
               actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
-              onAction: () => {
-                navigator.clipboard.writeText(notification.message);
-              },
+              onAction:
+                Platform.OS === "web"
+                  ? () => {
+                      navigator.clipboard.writeText(notification.message);
+                    }
+                  : undefined,
             },
           );
         }
@@ -93,9 +99,12 @@ export function useBlueskyNotifications() {
             duration: 8,
             variant: notification.type,
             actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
-            onAction: () => {
-              navigator.clipboard.writeText(notification.message);
-            },
+            onAction:
+              Platform.OS === "web"
+                ? () => {
+                    navigator.clipboard.writeText(notification.message);
+                  }
+                : undefined,
           },
         );
       }

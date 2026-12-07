@@ -170,6 +170,7 @@ const uploadThumbnail = async (
 
 const handledOAuthCallbacks = new Set<string>();
 let oauthCallbackInFlight = 0;
+let oauthCallbackGeneration = 0;
 
 export const createBlueskySlice: StateCreator<
   AppStore,
@@ -255,6 +256,7 @@ export const createBlueskySlice: StateCreator<
     if (oauthCallbackInFlight > 0) {
       return;
     }
+    const callbackGen = oauthCallbackGeneration;
     set({ authStatus: "start" });
     try {
       console.log("loadOAuthClient");
@@ -301,8 +303,7 @@ export const createBlueskySlice: StateCreator<
         void (get() as BlueskySlice).refreshSessionScope();
       } else if (
         oauthCallbackInFlight === 0 &&
-        (get() as BlueskySlice).authStatus !== "loggedIn" &&
-        !(get() as BlueskySlice).oauthSession
+        oauthCallbackGeneration === callbackGen
       ) {
         set({
           oauthSession: session,
@@ -488,7 +489,9 @@ export const createBlueskySlice: StateCreator<
       }
       handledOAuthCallbacks.add(callbackKey);
     }
+    oauthCallbackGeneration++;
     oauthCallbackInFlight++;
+    let callbackAttempted = false;
     set({
       authStatus: "start",
       notification: null,
@@ -505,6 +508,7 @@ export const createBlueskySlice: StateCreator<
       const params = new URLSearchParams(url.split("?")[1]);
       if (!(params.has("code") && params.has("state") && params.has("iss"))) {
         if (params.has("error")) {
+          callbackAttempted = true;
           const blueskySlice = get() as BlueskySlice;
           blueskySlice.oauthError(
             params.get("error") ?? "",
@@ -515,6 +519,7 @@ export const createBlueskySlice: StateCreator<
       }
       const streamplaceUrl = get().url;
       const client = await createOAuthClient(streamplaceUrl);
+      callbackAttempted = true;
       try {
         const ret = await client.callback(params);
         await storage.setItem(DID_KEY, ret.session.did);
@@ -551,6 +556,9 @@ export const createBlueskySlice: StateCreator<
         });
       }
     } catch (error) {
+      if (callbackKey && !callbackAttempted) {
+        handledOAuthCallbacks.delete(callbackKey);
+      }
       console.error("oauthCallback rejected", error);
       const message = error?.message || "authentication failed";
       set({

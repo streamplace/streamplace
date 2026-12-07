@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { loginThroughPds } from "./login";
+import { pointAppAtNode } from "../server-setup";
+import { completePdsSignIn, loginThroughPds } from "./login";
 
 // Login counterpart to .maestro/setup/oauth-login.yaml, with chat/profile
 // coverage corresponding to .maestro/logged-in/chat-profile.yaml.
@@ -90,6 +91,10 @@ test("oauth-login: log in, chat, and reopen a profile", async ({ page }) => {
 
 test("oauth-login: stale login error clears on retry", async ({ page }) => {
   const staleError = "This request was already authorized";
+  const pdsOrigin = new URL(process.env.PDS_HTTPS_URL!).origin;
+  const appOrigin = new URL(HTTPS_URL!).origin;
+
+  await pointAppAtNode(page, HTTPS_URL!);
   await page.goto(
     `${HTTPS_URL}/login?error=access_denied&error_description=${encodeURIComponent(staleError)}&state=stale-state&iss=${encodeURIComponent(HTTPS_URL!)}`,
   );
@@ -97,8 +102,35 @@ test("oauth-login: stale login error clears on retry", async ({ page }) => {
     timeout: 15_000,
   });
 
-  // Logging in again must dismiss the previous error toast instead of leaving
-  // it on screen after the user succeeds.
-  await loginThroughPds(page);
+  // Hold /oauth/par so we can assert the previous error toast is dismissed in
+  // the current SPA page as soon as the retry starts, before leaving for the PDS.
+  let releasePar!: () => void;
+  const parGate = new Promise<void>((resolve) => {
+    releasePar = resolve;
+  });
+  await page.route(
+    "**/oauth/par",
+    async (route) => {
+      await parGate;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+
+  const handleField = page
+    .locator('[data-testid="login-handle"], [data-testid="login-handle"] input')
+    .first();
+  await expect(handleField).toBeVisible({ timeout: 30_000 });
+  await handleField.fill(HANDLE!);
+  await page.getByTestId("login-submit").click();
+
+  await expect(page.getByText(staleError)).toHaveCount(0);
+  releasePar();
+
+  await page.waitForURL((u) => u.origin === pdsOrigin, { timeout: 60_000 });
+  await completePdsSignIn(page, appOrigin, process.env.ACCOUNT_PASSWORD!);
+  await expect(page.getByText(`@${HANDLE}`).first()).toBeVisible({
+    timeout: 30_000,
+  });
   await expect(page.getByText(staleError)).toHaveCount(0);
 });

@@ -47,11 +47,9 @@ vi.mock("react-native-reanimated", async () => {
   );
   return {
     default: { View },
-    Easing: { linear: (value: number) => value },
     useSharedValue: (value: number) => ({ value }),
     useDerivedValue: (read: () => number) => ({ value: read() }),
     useAnimatedStyle: (read: () => unknown) => read(),
-    withTiming: (value: number) => value,
   };
 });
 vi.mock("react-native-gesture-handler", () => {

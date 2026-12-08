@@ -638,6 +638,7 @@ export function MobileUi({
                 pipActive={false}
                 showContextMenu={false}
                 onScrubbingChange={setScrubbing}
+                visible={controlsInteractive}
                 volumeSliderWidth={80}
                 liveStats={mode === "live" ? <LiveStats /> : undefined}
                 showChat={showChat ?? false}
@@ -695,6 +696,7 @@ export function MobileUi({
             style={{ paddingBottom: theme.spacing[2] }}
           >
             <PlayerUI.SeekBar
+              visible={controlsInteractive}
               onScrubbingChange={(active) => {
                 setScrubbing(active);
                 if (!active) resetFadeTimer();

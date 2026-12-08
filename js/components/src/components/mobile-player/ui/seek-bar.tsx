@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   Image,
   KeyDownEvent,
@@ -15,11 +15,9 @@ import {
   useTapGesture,
 } from "react-native-gesture-handler";
 import Animated, {
-  Easing,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
-  withTiming,
 } from "react-native-reanimated";
 import {
   borderAlphas,
@@ -35,7 +33,6 @@ import {
   touchTargets,
 } from "../../../lib/theme/tokens";
 import { usePlayerStore } from "../../../player-store";
-import { PlayerStatus } from "../../../player-store/player-state";
 import { useStreamplaceStore } from "../../../streamplace-store";
 import { Text, useTheme } from "../../ui";
 import { formatTime } from "./format-time";
@@ -47,7 +44,6 @@ const THUMB_SIZE_ACTIVE = spacing[6];
 const EDGE_SNAP = spacing[2];
 const PREVIEW_MAX_WIDTH = 160;
 const PREVIEW_MAX_HEIGHT = 120;
-const MAX_PROGRESS_TWEEN_MS = 250;
 
 // place.stream.playback.getVideoStoryboard's output.
 export type VodStoryboard = {
@@ -163,9 +159,11 @@ function useVodStoryboard(
 export function SeekBar({
   onScrubbingChange,
   storyboard: storyboardProp,
+  visible = true,
 }: {
   onScrubbingChange?: (active: boolean) => void;
   storyboard?: VodStoryboard | null;
+  visible?: boolean;
 }) {
   const mode = usePlayerStore((x) => x.mode);
   const src = usePlayerStore((x) => x.src);
@@ -173,7 +171,7 @@ export function SeekBar({
   const duration = usePlayerStore((x) => x.duration);
   const bufferedEnd = usePlayerStore((x) => x.bufferedEnd);
   const seekTo = usePlayerStore((x) => x.seekTo);
-  const playing = usePlayerStore((x) => x.status === PlayerStatus.PLAYING);
+  const observePlayhead = usePlayerStore((x) => x.observePlayhead);
   const { theme } = useTheme();
   const storyboard = useVodStoryboard(mode, src, storyboardProp);
 
@@ -187,28 +185,18 @@ export function SeekBar({
   const trackHeight = isActive ? TRACK_HEIGHT_ACTIVE : TRACK_HEIGHT;
   const thumbSize = isActive ? THUMB_SIZE_ACTIVE : THUMB_SIZE;
   const visualTime = useSharedValue(playTime);
-  const canAnimate = mode === "vod" && playing && !scrubbing && duration > 0;
-  const previous = useRef({ time: playTime, canAnimate, src });
+  const observe =
+    mode === "vod" && duration > 0 && visible && !scrubbing
+      ? observePlayhead
+      : undefined;
   useLayoutEffect(() => {
-    const last = previous.current;
-    const stepMs = (playTime - last.time) * 1000;
-    // Interpolate confirmed samples, not an estimated clock that can run ahead.
-    visualTime.value =
-      canAnimate &&
-      last.canAnimate &&
-      last.src === src &&
-      playTime < duration &&
-      stepMs > 0 &&
-      stepMs <= MAX_PROGRESS_TWEEN_MS * 2
-        ? withTiming(playTime, {
-            duration: Math.min(stepMs, MAX_PROGRESS_TWEEN_MS),
-            easing: Easing.linear,
-          })
-        : playTime;
-    last.time = playTime;
-    last.canAnimate = canAnimate;
-    last.src = src;
-  }, [canAnimate, duration, playTime, src, visualTime]);
+    return observe?.((time) => {
+      visualTime.value = time;
+    });
+  }, [observe, visualTime]);
+  useLayoutEffect(() => {
+    if (!observePlayhead) visualTime.value = playTime;
+  }, [observePlayhead, playTime, visualTime]);
   const progress = useDerivedValue(() => {
     const time = scrubbing ? scrubTime : visualTime.value;
     return duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
@@ -217,13 +205,8 @@ export function SeekBar({
     width: `${progress.value * 100}%`,
   }));
   const thumbStyle = useAnimatedStyle(() => ({
-    left: Math.max(
-      0,
-      Math.min(
-        containerWidth - thumbSize,
-        progress.value * containerWidth - thumbSize / 2,
-      ),
-    ),
+    // Use the whole travel range so the thumb starts moving at time zero.
+    left: Math.max(0, containerWidth - thumbSize) * progress.value,
   }));
   const seek = (time: number) => {
     visualTime.value = time;

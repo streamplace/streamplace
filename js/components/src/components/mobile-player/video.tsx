@@ -153,6 +153,47 @@ const updateEvents: Record<string, boolean> = {
   error: true,
 };
 
+function observeVideoPlayhead(
+  video: HTMLVideoElement,
+  onTime: (time: number) => void,
+) {
+  let frame: number | undefined;
+  const sample = () => {
+    frame = undefined;
+    onTime(video.currentTime);
+    if (
+      !video.paused &&
+      !video.ended &&
+      !video.seeking &&
+      video.readyState >= video.HAVE_FUTURE_DATA
+    ) {
+      frame = requestAnimationFrame(sample);
+    }
+  };
+  const sync = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    sample();
+  };
+  const events = [
+    "playing",
+    "pause",
+    "waiting",
+    "seeking",
+    "seeked",
+    "ended",
+    "emptied",
+  ];
+  const listeners = new AbortController();
+  for (const type of events) {
+    video.addEventListener(type, sync, { signal: listeners.signal });
+  }
+  sample();
+  return () => {
+    listeners.abort();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+}
+
 // The player store wiring every web <video> gets (status and player events,
 // volume, PiP, autoplay), as DOM event handlers keyed by event type.
 function useVideoBehavior(
@@ -170,6 +211,7 @@ function useVideoBehavior(
   const setUserInteraction = usePlayerStore((x) => x.setUserInteraction);
   const setVideoRef = usePlayerStore((x) => x.setVideoRef);
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
+  const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
   const setDuration = usePlayerStore((x) => x.setDuration);
   const setBufferedEnd = usePlayerStore((x) => x.setBufferedEnd);
 
@@ -271,6 +313,13 @@ function useVideoBehavior(
     console.log(localVideoRef.current?.width, localVideoRef.current?.height);
     setVideoRef(localVideoRef);
   }, [setVideoRef, localVideoRef]);
+
+  useEffect(() => {
+    const video = localVideoRef.current;
+    if (mode !== "vod" || !video) return;
+    setObservePlayhead((onTime) => observeVideoPlayhead(video, onTime));
+    return () => setObservePlayhead(undefined);
+  }, [localVideoRef, mode, setObservePlayhead]);
 
   const handlers = {
     mousemove: setUserInteraction,

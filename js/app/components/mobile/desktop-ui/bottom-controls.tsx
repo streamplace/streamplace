@@ -43,6 +43,7 @@ interface BottomControlBarProps {
   showContextMenu?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
   onScrubbingChange?: (active: boolean) => void;
+  visible?: boolean;
   volumeSliderWidth?: number;
   liveStats?: ReactNode;
   showChat: boolean;
@@ -157,6 +158,7 @@ export function BottomControlBar({
   showContextMenu = true,
   onMenuOpenChange,
   onScrubbingChange,
+  visible,
   volumeSliderWidth = 200,
   liveStats,
   showChat,
@@ -174,7 +176,10 @@ export function BottomControlBar({
 
   return (
     <View>
-      <PlayerUI.SeekBar onScrubbingChange={onScrubbingChange} />
+      <PlayerUI.SeekBar
+        onScrubbingChange={onScrubbingChange}
+        visible={visible}
+      />
       <View
         style={[
           layout.flex.row,

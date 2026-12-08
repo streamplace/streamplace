@@ -1,6 +1,6 @@
 {
   "name": "@streamplace/vod-poc",
-  "version": "0.13.7",
+  "version": "0.13.8",
   "private": true,
   "description": "Proof of concept: a VOD watch page that paints its first frame from the HTML itself",
   "scripts": {

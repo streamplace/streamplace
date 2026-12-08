@@ -7,6 +7,7 @@ import { useStore } from "store";
 import { useIsReady, useOAuthSession, useUserProfile } from "store/hooks";
 import { navigateToRoute } from "utils/navigation";
 import { getDesktopAuth, pollDesktopLogin } from "./desktop-auth";
+import { isOAuthCallbackURL } from "./oauthCallback";
 
 export default function BlueskyProvider({
   children,
@@ -79,13 +80,8 @@ export default function BlueskyProvider({
   useEffect(() => {
     if (url !== lastLink && url) {
       setLastLink(url);
-      // /app-return is the browser handoff page; its OAuth state belongs to
-      // the app it hands off to, so this page must not consume the code.
-      if (url.includes("?") && !url.includes("/app-return/")) {
-        const params = new URLSearchParams(url.split("?")[1]);
-        if (params.has("error") || params.has("code")) {
-          oauthCallback(url);
-        }
+      if (isOAuthCallbackURL(url, Platform.OS)) {
+        void oauthCallback(url);
       }
     }
   }, [url, lastLink, oauthCallback]);

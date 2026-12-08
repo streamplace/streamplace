@@ -18,6 +18,7 @@ import {
 import Animated, {
   cancelAnimation,
   Easing,
+  ReduceMotion,
   runOnJS,
   useAnimatedProps,
   useAnimatedStyle,
@@ -106,6 +107,7 @@ class ToastManager {
 
     this.toasts = [...this.toasts, toast];
     this.notifyListeners();
+    return toast.id;
   }
 
   getToasts() {
@@ -182,7 +184,7 @@ export const toast = {
       onToastPress?: () => void;
     },
   ) => {
-    toastManager.show({
+    return toastManager.show({
       title,
       description,
       ...options,
@@ -358,9 +360,6 @@ function ToastContainer({
       zIndex: 1000,
       paddingHorizontal: isDesktop ? 0 : theme.spacing[4],
 
-      // Set width/maxWidth
-      ...(isDesktop ? { width: 400 } : { width: "100%", maxWidth: 400 }),
-
       ...(resolvedPosition.includes("top") && {
         top: insets.top + theme.spacing[4],
       }),
@@ -375,18 +374,24 @@ function ToastContainer({
         right: insets.right + theme.spacing[4],
         alignItems: "flex-end",
       }),
-      ...(resolvedPosition.includes("center") && {
-        alignItems: "center",
-        // Center the container itself when it has maxWidth
-        ...(isDesktop
-          ? { left: 0, right: 0 }
-          : { left: "50%", transform: [{ translateX: "-50%" }] }),
-      }),
+      ...(resolvedPosition.includes("center")
+        ? {
+            left: 0,
+            right: 0,
+            alignItems: "center",
+          }
+        : isDesktop
+          ? { width: 400 }
+          : { width: "100%", maxWidth: 400 }),
     };
   };
 
-  const toastStack = (
-    <View style={getPositionStyle()}>
+  const stackStyle: ViewStyle = isDesktop
+    ? { width: 400 }
+    : { width: "100%", maxWidth: 400 };
+
+  const toastItems = (
+    <View style={stackStyle}>
       {visibleToasts.reverse().map((toastState, index) => (
         <Toast
           key={toastState.id}
@@ -410,11 +415,13 @@ function ToastContainer({
 
   return (
     <Portal name="toasties">
-      {isWeb ? (
-        <GestureDetector gesture={hover}>{toastStack}</GestureDetector>
-      ) : (
-        <GestureDetector gesture={pan}>{toastStack}</GestureDetector>
-      )}
+      <View pointerEvents="box-none" style={getPositionStyle()}>
+        {isWeb ? (
+          <GestureDetector gesture={hover}>{toastItems}</GestureDetector>
+        ) : (
+          <GestureDetector gesture={pan}>{toastItems}</GestureDetector>
+        )}
+      </View>
     </Portal>
   );
 }
@@ -648,11 +655,13 @@ export function Toast({
         cancelAnimation(progress);
         remainingTime.value = progress.value * duration * 1000;
       } else {
+        // Keep the dismiss timer running when Reduce Motion / disabled animations is active.
         progress.value = withTiming(
           0,
           {
             duration: remainingTime.value,
             easing: Easing.linear,
+            reduceMotion: ReduceMotion.Never,
           },
           (finished) => {
             if (finished) {
@@ -788,7 +797,11 @@ export function Toast({
         }
       }}
       style={[
-        isTop ? styles.containerTop : styles.containerBottom,
+        isLatest
+          ? styles.containerLatest
+          : isTop
+            ? styles.containerTop
+            : styles.containerBottom,
         animatedStyle,
       ]}
     >
@@ -924,6 +937,10 @@ const styles = StyleSheet.create({
   providerContainer: {
     position: "absolute",
     zIndex: 1000,
+  },
+  containerLatest: {
+    width: "100%",
+    alignItems: "center",
   },
   containerBottom: {
     position: "absolute",

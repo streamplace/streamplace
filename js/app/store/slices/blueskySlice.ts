@@ -16,6 +16,7 @@ import { AppStore } from "store";
 import { place, StreamplaceAgent } from "streamplace";
 import clearQueryParams from "utils/clear-query-params";
 import { StateCreator } from "zustand";
+import { getOAuthCallbackKey } from "../../features/bluesky/oauthCallback";
 import createOAuthClient from "../../features/bluesky/oauthClient";
 import { OAuthClient } from "../../features/bluesky/oauthClientImport";
 import { withoutBlueskyScopes } from "../../features/bluesky/scopes";
@@ -167,6 +168,10 @@ const uploadThumbnail = async (
   }
 };
 
+const handledOAuthCallbacks = new Set<string>();
+let oauthCallbackInFlight = 0;
+let oauthCallbackGeneration = 0;
+
 export const createBlueskySlice: StateCreator<
   AppStore,
   [],
@@ -212,7 +217,7 @@ export const createBlueskySlice: StateCreator<
   notification: null,
 
   clearNotification: () => {
-    clearQueryParams();
+    clearQueryParams(["iss", "state", "code", "error", "error_description"]);
     set({ notification: null });
   },
 
@@ -248,6 +253,10 @@ export const createBlueskySlice: StateCreator<
   },
 
   loadOAuthClient: async () => {
+    if (oauthCallbackInFlight > 0) {
+      return;
+    }
+    const callbackGen = oauthCallbackGeneration;
     set({ authStatus: "start" });
     try {
       console.log("loadOAuthClient");
@@ -292,13 +301,18 @@ export const createBlueskySlice: StateCreator<
           anonPDSAgent,
         });
         void (get() as BlueskySlice).refreshSessionScope();
-      } else {
+      } else if (
+        oauthCallbackInFlight === 0 &&
+        oauthCallbackGeneration === callbackGen
+      ) {
         set({
           oauthSession: session,
           authStatus: "loggedOut",
           client,
           anonPDSAgent,
         });
+      } else {
+        set({ client, anonPDSAgent });
       }
     } catch (error) {
       console.error("loadOAuthClient error", error);
@@ -356,6 +370,7 @@ export const createBlueskySlice: StateCreator<
         loading: true,
         error: null,
       },
+      notification: null,
     });
     try {
       const state = get() as BlueskySlice;
@@ -375,14 +390,16 @@ export const createBlueskySlice: StateCreator<
       const u = await updatedState.client.authorize(handle, authorizeOptions);
       console.log("Opening link");
       await openLoginLink(u.toString());
-      // cheeky 500ms delay so you don't see the text flash back
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      set({
+      if (Platform.OS === "web") {
+        // Brief delay on web so the button doesn't flash back before navigation.
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+      set((s) => ({
         loginState: {
+          ...s.loginState,
           loading: false,
-          error: null,
         },
-      });
+      }));
     } catch (error) {
       console.error("login rejected", error);
       set({
@@ -465,7 +482,24 @@ export const createBlueskySlice: StateCreator<
   },
 
   oauthCallback: async (url: string) => {
-    set({ authStatus: "start" });
+    const callbackKey = getOAuthCallbackKey(url);
+    if (callbackKey) {
+      if (handledOAuthCallbacks.has(callbackKey)) {
+        return;
+      }
+      handledOAuthCallbacks.add(callbackKey);
+    }
+    oauthCallbackGeneration++;
+    oauthCallbackInFlight++;
+    let callbackAttempted = false;
+    set({
+      authStatus: "start",
+      notification: null,
+      loginState: {
+        loading: false,
+        error: null,
+      },
+    });
     try {
       console.log("oauthCallback", url);
       if (!url.includes("?")) {
@@ -474,6 +508,7 @@ export const createBlueskySlice: StateCreator<
       const params = new URLSearchParams(url.split("?")[1]);
       if (!(params.has("code") && params.has("state") && params.has("iss"))) {
         if (params.has("error")) {
+          callbackAttempted = true;
           const blueskySlice = get() as BlueskySlice;
           blueskySlice.oauthError(
             params.get("error") ?? "",
@@ -484,6 +519,7 @@ export const createBlueskySlice: StateCreator<
       }
       const streamplaceUrl = get().url;
       const client = await createOAuthClient(streamplaceUrl);
+      callbackAttempted = true;
       try {
         const ret = await client.callback(params);
         await storage.setItem(DID_KEY, ret.session.did);
@@ -496,13 +532,19 @@ export const createBlueskySlice: StateCreator<
           oauthSession: ret.session,
           pdsAgent: new StreamplaceAgent(ret.session),
           authStatus: "loggedIn",
+          notification: null,
+          loginState: {
+            loading: false,
+            error: null,
+          },
         });
         void (get() as BlueskySlice).refreshSessionScope();
       } catch (e) {
         let message = e.message;
-        while (e.cause) {
-          message = `${message}: ${e.cause.message}`;
-          e = e.cause;
+        let cause = e.cause;
+        while (cause) {
+          message = `${message}: ${cause.message}`;
+          cause = cause.cause;
         }
         console.error("oauthCallback error", message);
         set({
@@ -512,9 +554,11 @@ export const createBlueskySlice: StateCreator<
             type: "error",
           },
         });
-        throw e;
       }
     } catch (error) {
+      if (callbackKey && !callbackAttempted) {
+        handledOAuthCallbacks.delete(callbackKey);
+      }
       console.error("oauthCallback rejected", error);
       const message = error?.message || "authentication failed";
       set({
@@ -524,6 +568,8 @@ export const createBlueskySlice: StateCreator<
           type: "error",
         },
       });
+    } finally {
+      oauthCallbackInFlight--;
     }
   },
 

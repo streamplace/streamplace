@@ -29,14 +29,16 @@
     </style>
   </head>
   <body>
-    <button>Complete Login</button>
+    <button type="button">Complete Login</button>
+    <script>
+      const appBundleId = "APP_BUNDLE_ID_REPLACE_ME";
+      const target = `${appBundleId}:/${window.location.search}`;
+      document.querySelector("button").addEventListener("click", () => {
+        window.location.href = target;
+      });
+      if (window.location.search) {
+        window.location.replace(target);
+      }
+    </script>
   </body>
-  <script>
-    const appBundleId = "APP_BUNDLE_ID_REPLACE_ME";
-    // This has been causing redirect to fail. Button it is.
-    // document.location.href = `${appBundleId}:/${window.location.search}`;
-    document.querySelector("button").addEventListener("click", () => {
-      document.location.href = `${appBundleId}:/${window.location.search}`;
-    });
-  </script>
 </html>

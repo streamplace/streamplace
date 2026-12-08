@@ -1,7 +1,7 @@
 {
   "name": "@streamplace/brand",
   "private": true,
-  "version": "0.13.7",
+  "version": "0.13.8",
   "type": "module",
   "scripts": {
     "generate": "node generate.mjs"

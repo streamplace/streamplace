@@ -29,14 +29,14 @@ func countRows(t *testing.T, db *DBModel, model any) int64 {
 }
 
 // TestCreateOrVerifyBlock covers both arms of the conflict path on a row keyed
-// by rkey with a separate CID column: the same record twice is a silent no-op,
+// by URI with a separate CID column: the same record twice is a silent no-op,
 // and a new CID at the same key overwrites.
 func TestCreateOrVerifyBlock(t *testing.T) {
 	ctx := context.Background()
 	mod := indexedTestDB(t)
 
 	block := &Block{
-		RKey:       "3lblock1",
+		URI:        "at://did:plc:blocker/app.bsky.graph.block/3lblock1",
 		CID:        "bafyfirst",
 		RepoDID:    "did:plc:blocker",
 		SubjectDID: "did:plc:blocked",
@@ -50,7 +50,7 @@ func TestCreateOrVerifyBlock(t *testing.T) {
 	again := *block
 	require.ErrorIs(t, mod.CreateBlock(ctx, &again), ErrAlreadyIndexed)
 	require.Equal(t, int64(1), countRows(t, mod, &Block{}))
-	stored, err := mod.GetBlock(ctx, block.RKey)
+	stored, err := mod.GetBlock(ctx, block.URI)
 	require.NoError(t, err)
 	require.Equal(t, "bafyfirst", stored.CID)
 	require.Equal(t, []byte("one"), stored.Record)
@@ -62,7 +62,7 @@ func TestCreateOrVerifyBlock(t *testing.T) {
 	updated.Record = []byte("two")
 	require.NoError(t, mod.CreateBlock(ctx, &updated))
 	require.Equal(t, int64(1), countRows(t, mod, &Block{}))
-	stored, err = mod.GetBlock(ctx, block.RKey)
+	stored, err = mod.GetBlock(ctx, block.URI)
 	require.NoError(t, err)
 	require.Equal(t, "bafysecond", stored.CID)
 	require.Equal(t, "did:plc:blocked-someone-else", stored.SubjectDID)

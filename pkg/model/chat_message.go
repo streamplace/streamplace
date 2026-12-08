@@ -11,7 +11,6 @@ import (
 	"github.com/rivo/uniseg"
 	glex "github.com/streamplace/glex/runtime"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -95,60 +94,20 @@ func (m *ChatMessage) ToStreamplaceMessageView() (*placestream.ChatDefs_MessageV
 	return &message, nil
 }
 
-// CreateChatMessage indexes the current version of a record. A repo revision
-// orders writes from the firehose and snapshots; a CID only identifies content.
-func (m *DBModel) CreateChatMessage(ctx context.Context, message *ChatMessage) error {
-	db := m.DB.WithContext(ctx)
-	res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(message)
-	if res.Error != nil || res.RowsAffected != 0 {
-		return res.Error
-	}
+func (m *ChatMessage) recordURI() string { return m.URI }
+func (m *ChatMessage) recordCID() string { return m.CID }
+func (m *ChatMessage) revision() (string, bool) {
+	return m.RepoRev, m.DeletedAt != nil
+}
 
-	var unchanged bool
-	err := db.Transaction(func(tx *gorm.DB) error {
-		var current ChatMessage
-		if err := tx.Select("cid", "repo_rev", "deleted_at").Take(&current, "uri = ?", message.URI).Error; err != nil {
-			return err
-		}
-		if message.RepoRev <= current.RepoRev {
-			return ErrAlreadyIndexed
-		}
-		if current.DeletedAt == nil && current.CID == message.CID {
-			unchanged = true
-			return tx.Model(message).Update("repo_rev", message.RepoRev).Error
-		}
-		return tx.Save(message).Error
-	})
-	if err == nil && unchanged {
-		return ErrAlreadyIndexed
-	}
-	return err
+func (m *DBModel) CreateChatMessage(ctx context.Context, message *ChatMessage) error {
+	return createVersionedRecord(m.DB.WithContext(ctx), message)
 }
 
 // DeleteChatMessage records a tombstone even when the create has not arrived.
 // It returns the previously visible version, if any, for the deletion event.
 func (m *DBModel) DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error) {
-	var deleted *ChatMessage
-	err := m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var message ChatMessage
-		err := chatMessageDetails(tx).Take(&message, "uri = ?", uri).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return tx.Select("URI", "RepoRev", "DeletedAt").Create(&ChatMessage{
-				URI: uri, RepoRev: repoRev, DeletedAt: &deletedAt,
-			}).Error
-		}
-		if err != nil {
-			return err
-		}
-		if repoRev <= message.RepoRev {
-			return nil
-		}
-		if message.DeletedAt == nil {
-			deleted = &message
-		}
-		return tx.Model(&message).Updates(map[string]any{"repo_rev": repoRev, "deleted_at": deletedAt}).Error
-	})
-	return deleted, err
+	return deleteVersionedRecord[ChatMessage](m.DB.WithContext(ctx), uri, repoRev, deletedAt, chatMessageDetails)
 }
 
 func chatMessageDetails(db *gorm.DB) *gorm.DB {
@@ -189,10 +148,10 @@ func (m *DBModel) MostRecentChatMessages(repoDID string, since time.Time) ([]pla
 	err := query.
 		// Exclude messages from users blocked by the streamer
 		Joins("LEFT JOIN blocks ON blocks.repo_did = chat_messages.streamer_repo_did AND blocks.subject_did = chat_messages.repo_did").
-		Where("blocks.rkey IS NULL"). // Only include messages where no block exists
+		Where("blocks.uri IS NULL").
 		// Exclude gated messages
 		Joins("LEFT JOIN gates ON gates.repo_did = chat_messages.streamer_repo_did AND gates.hidden_message = chat_messages.uri").
-		Where("gates.hidden_message IS NULL"). // Only include messages where no gate exists
+		Where("gates.uri IS NULL").
 		// Exclude labeled messages
 		Joins("LEFT JOIN labels ON labels.uri = chat_messages.uri").
 		Where("labels.uri IS NULL"). // Only include messages where no label exists

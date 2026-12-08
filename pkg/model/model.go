@@ -48,7 +48,7 @@ type Model interface {
 
 	UpdateSigningKey(key *SigningKey) error
 	GetSigningKey(ctx context.Context, did, repoDID string) (*SigningKey, error)
-	GetSigningKeyByRKey(ctx context.Context, rkey string) (*SigningKey, error)
+	RevokeSigningKey(ctx context.Context, uri, repoRev string, revokedAt time.Time) (*SigningKey, error)
 	GetSigningKeysForRepo(repoDID string) ([]SigningKey, error)
 
 	CreateFollow(ctx context.Context, userDID, rev string, follow appbsky.GraphFollow) error
@@ -88,9 +88,9 @@ type Model interface {
 	ListChatAccessRules(ctx context.Context, repoDID string) ([]ChatAccessRule, error)
 	ChatAccessSubjects(ctx context.Context) ([]string, map[string][]string, error)
 	VerificationsFor(ctx context.Context, subjectDIDs []string, issuerDIDs []string) (map[string][]Verification, error)
-	GetBlock(ctx context.Context, rkey string) (*Block, error)
+	GetBlock(ctx context.Context, uri string) (*Block, error)
 	GetUserBlock(ctx context.Context, userDID, subjectDID string) (*Block, error)
-	DeleteBlock(ctx context.Context, rkey string) error
+	DeleteBlock(ctx context.Context, uri string) error
 
 	CreateChatMessage(ctx context.Context, message *ChatMessage) error
 	MostRecentChatMessages(repoDID string, since time.Time) ([]placestream.ChatDefs_MessageView, error)
@@ -98,8 +98,8 @@ type Model interface {
 	DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error)
 
 	CreateGate(ctx context.Context, gate *Gate) error
-	DeleteGate(ctx context.Context, rkey string) error
-	GetGate(ctx context.Context, rkey string) (*Gate, error)
+	DeleteGate(ctx context.Context, uri string) error
+	GetGate(ctx context.Context, uri string) (*Gate, error)
 	GetUserGates(ctx context.Context, userDID string) ([]*Gate, error)
 
 	CreatePinnedRecord(ctx context.Context, pin *PinnedRecord) error
@@ -184,7 +184,7 @@ type Model interface {
 	WalkVideoContentBlobs(ctx context.Context, visit func(string) error) error
 
 	CreateVodComment(ctx context.Context, comment *VodComment) error
-	DeleteVodComment(ctx context.Context, uri string, deletedAt *time.Time) error
+	DeleteVodComment(ctx context.Context, uri, repoRev string, deletedAt time.Time) error
 	GetVodComment(uri string) (*VodComment, error)
 	GetCommentsForVideo(ctx context.Context, videoURI string, limit int, cursor *time.Time) ([]placestream.VodDefs_CommentView, *time.Time, error)
 
@@ -196,8 +196,8 @@ type Model interface {
 	GetLikeCount(ctx context.Context, subject string) (int64, error)
 
 	CreateVodGate(ctx context.Context, gate *VodGate) error
-	DeleteVodGate(ctx context.Context, rkey string) error
-	GetVodGate(ctx context.Context, rkey string) (*VodGate, error)
+	DeleteVodGate(ctx context.Context, uri string) error
+	GetVodGate(ctx context.Context, uri string) (*VodGate, error)
 	GetUserVodGates(ctx context.Context, userDID string) ([]*VodGate, error)
 }
 

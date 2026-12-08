@@ -90,6 +90,15 @@ test("chat distinguishes identical records and hydrates only the current version
       await expect(replyText).toBeVisible();
       await expect(originalText).toHaveCount(1); // only the sibling, not the quote
 
+      const lateReply = `late reply to old chat version ${run}`;
+      await create({
+        ...record,
+        text: lateReply,
+        reply: { root: parent, parent },
+      });
+      await expect(chat.getByText(lateReply, { exact: true })).toBeVisible();
+      await expect(editedText).toHaveCount(1); // no local quote of the wrong CID
+
       await post("deleteRecord", { rkey: parentKey });
       keys.splice(keys.indexOf(parentKey), 1);
       await expect(editedText).toHaveCount(0);

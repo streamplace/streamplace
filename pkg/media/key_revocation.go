@@ -54,7 +54,7 @@ func (mm *MediaManager) watchKeyRevocation(ctx context.Context, streamer, did st
 			switch v := msg.(type) {
 			case *model.SigningKey:
 				if v.RevokedAt != nil && v.DID == did {
-					onRevoked(fmt.Sprintf("signing key revoked: %s", v.RKey))
+					onRevoked(fmt.Sprintf("signing key revoked: %s", v.URI))
 					return
 				}
 			case *comatproto.LabelDefs_Label:

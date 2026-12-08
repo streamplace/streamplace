@@ -1,15 +1,14 @@
 import { expect, test } from "@playwright/test";
+import { openSocket, type Frame } from "./websocket";
 
 // Protocol-only flow for third-party websocket consumers: the nested author on
 // livestream, chat, reply and pinned views carries the account's indexed
 // Bluesky displayName, pronouns and avatar, live and in the reconnect
 // snapshot. There is no UI, so no native counterpart. The PDS, firehose index
 // and /api/websocket are all real; nothing is substituted.
-const SERVER_URL = process.env.SERVER_URL!;
 const PDS = process.env.PDS_HTTP_URL!;
 const DID = process.env.ACCOUNT_DID!;
 const HANDLE = process.env.ACCOUNT_HANDLE!;
-const WS_URL = `${SERVER_URL.replace(/^http/, "ws")}/api/websocket/${DID}`;
 
 const PROFILE = "app.bsky.actor.profile";
 const MESSAGE = "place.stream.chat.message";
@@ -20,8 +19,6 @@ const AVATAR_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
   "base64",
 );
-
-type Frame = Record<string, any>;
 
 type ProfileFields = {
   displayName?: string;
@@ -50,37 +47,6 @@ const isMessage = (text: string) => (frame: Frame) =>
 const isPin = (text: string) => (frame: Frame) =>
   frame.$type === "place.stream.chat.defs#pinnedRecordView" &&
   frame.message?.record?.text === text;
-
-async function openSocket() {
-  const socket = new WebSocket(WS_URL);
-  const frames: Frame[] = [];
-  socket.addEventListener("message", (event) => {
-    const parsed = JSON.parse(String(event.data));
-    frames.push(...(Array.isArray(parsed) ? parsed : [parsed]));
-  });
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve(), { once: true });
-    socket.addEventListener(
-      "error",
-      () => reject(new Error(`could not open ${WS_URL}`)),
-      { once: true },
-    );
-  });
-  return {
-    close: () => socket.close(),
-    // Frames only accumulate, so a match stays a match.
-    async frame(
-      description: string,
-      predicate: (frame: Frame) => boolean,
-      timeout = 30_000,
-    ) {
-      await expect
-        .poll(() => frames.find(predicate), { message: description, timeout })
-        .toBeDefined();
-      return frames.find(predicate)!;
-    },
-  };
-}
 
 // The standalone profile is sent once per connection, so reconnect until the
 // index has caught up with the PDS.

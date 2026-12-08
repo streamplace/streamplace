@@ -134,9 +134,10 @@ that default to `did:web:stream.place`.
 
 ## Upgrading to index revision 6
 
-Revision 6 rebuilds the public index so chat messages are identified by their
-AT-URI. It creates `$SP_DATA_DIR/index/index_6.sqlite` beside `index_5.sqlite`;
-it does not migrate or delete the old index.
+Revision 6 rebuilds the public index so chat messages, VOD comments, blocks,
+moderation gates, and stream-key records are identified by AT-URI. It creates
+`$SP_DATA_DIR/index/index_6.sqlite` beside `index_5.sqlite`; it does not migrate
+or delete the old index.
 
 1. While the old server is still running, run `streamplace sync` with the new
    binary, the existing data directory, and the service's normal environment.

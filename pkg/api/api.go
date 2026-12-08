@@ -868,7 +868,19 @@ func (a *StreamplaceAPI) HandleBlueskyResolve(ctx context.Context) httprouter.Ha
 			apierrors.WriteHTTPInternalServerError(w, "could not get signing keys", err)
 			return
 		}
-		bs, err := json.Marshal(signingKeys)
+		type signingKeyView struct {
+			*model.SigningKey
+			RKey string `json:"rkey"`
+		}
+		views := make([]signingKeyView, len(signingKeys))
+		for i := range signingKeys {
+			key := &signingKeys[i]
+			views[i] = signingKeyView{
+				SigningKey: key,
+				RKey:       key.URI[strings.LastIndexByte(key.URI, '/')+1:],
+			}
+		}
+		bs, err := json.Marshal(views)
 		if err != nil {
 			apierrors.WriteHTTPInternalServerError(w, "could not marshal signing keys", err)
 			return

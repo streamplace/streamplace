@@ -257,7 +257,7 @@ func TestReplicatedRenditionsNeedATrustedTranscoder(t *testing.T) {
 	streamerCert, streamerKey := nodeSignerForTest(t)
 	pub, err := signers.ParseES256KCert(streamerCert)
 	require.NoError(t, err)
-	require.NoError(t, mod.UpdateSigningKey(&model.SigningKey{DID: pub.DIDKey(), RepoDID: streamer, CreatedAt: time.Now()}))
+	require.NoError(t, mod.UpdateSigningKey(&model.SigningKey{URI: fmt.Sprintf("at://%s/place.stream.key/test", streamer), DID: pub.DIDKey(), RepoDID: streamer, CreatedAt: time.Now()}))
 	require.NoError(t, mm.ValidateReplicatedRenditions(ctx, mint(streamerCert, streamerKey), streamer), "the streamer")
 	require.ErrorIs(t, mm.ValidateReplicatedRenditions(ctx, mint(streamerCert, streamerKey), "did:plc:someoneelsesomeoneelsesom"), ErrUntrustedTranscoder, "another streamer's key")
 

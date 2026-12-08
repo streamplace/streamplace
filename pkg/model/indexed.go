@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -26,26 +27,19 @@ var ErrAlreadyIndexed = errors.New("record already indexed")
 
 // indexedRow is one row holding one atproto record, which knows which version of
 // that record (its CID) it holds and what it is called.
-//
-// A row keyed by CID (VodComment) satisfies this trivially: a primary-key
-// conflict already implies the CIDs are equal, so there is no update arm.
 type indexedRow interface {
 	recordCID() string
 	recordURI() string
 }
 
 func (b *Block) recordCID() string { return b.CID }
-func (b *Block) recordURI() string {
-	return fmt.Sprintf("at://%s/app.bsky.graph.block/%s", b.RepoDID, b.RKey)
-}
+func (b *Block) recordURI() string { return b.URI }
 
 func (fp *FeedPost) recordCID() string { return fp.CID }
 func (fp *FeedPost) recordURI() string { return fp.URI }
 
 func (g *Gate) recordCID() string { return g.CID }
-func (g *Gate) recordURI() string {
-	return fmt.Sprintf("at://%s/place.stream.chat.gate/%s", g.RepoDID, g.RKey)
-}
+func (g *Gate) recordURI() string { return g.URI }
 
 func (ls *Livestream) recordCID() string { return ls.CID }
 func (ls *Livestream) recordURI() string { return ls.URI }
@@ -65,9 +59,7 @@ func (c *VodComment) recordCID() string { return c.CID }
 func (c *VodComment) recordURI() string { return c.URI }
 
 func (g *VodGate) recordCID() string { return g.CID }
-func (g *VodGate) recordURI() string {
-	return fmt.Sprintf("at://%s/place.stream.vod.gate/%s", g.RepoDID, g.RKey)
-}
+func (g *VodGate) recordURI() string { return g.URI }
 
 // createOrVerify writes one indexed record, idempotently.
 //
@@ -117,4 +109,73 @@ func createOrVerify[T any, PT interface {
 	log.Debug(ctx, "record changed on redelivery, updated",
 		"uri", row.recordURI(), "oldCid", PT(&existing).recordCID(), "newCid", row.recordCID())
 	return m.DB.WithContext(ctx).Save(row).Error
+}
+
+type versionedRow interface {
+	indexedRow
+	revision() (repoRev string, deleted bool)
+}
+
+// Store the current version without letting an older relay event or snapshot
+// replace it. Unchanged snapshots advance the revision without publishing.
+func createVersionedRecord[T any, PT interface {
+	*T
+	versionedRow
+}](db *gorm.DB, row PT) error {
+	res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(row)
+	if res.Error != nil || res.RowsAffected != 0 {
+		return res.Error
+	}
+
+	repoRev, _ := row.revision()
+	var unchanged bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var current T
+		if err := tx.Select("cid", "repo_rev", "deleted_at").Take(&current, "uri = ?", row.recordURI()).Error; err != nil {
+			return err
+		}
+		currentRev, deleted := PT(&current).revision()
+		if repoRev <= currentRev {
+			return ErrAlreadyIndexed
+		}
+		if !deleted && PT(&current).recordCID() == row.recordCID() {
+			unchanged = true
+			return tx.Model(row).Update("repo_rev", repoRev).Error
+		}
+		return tx.Save(row).Error
+	})
+	if err == nil && unchanged {
+		return ErrAlreadyIndexed
+	}
+	return err
+}
+
+// Keep a tombstone even if the create has not arrived. Return the previous
+// live row, if any, so callers can publish a deletion event once.
+func deleteVersionedRecord[T any, PT interface {
+	*T
+	versionedRow
+}](db *gorm.DB, uri, repoRev string, deletedAt time.Time, query func(*gorm.DB) *gorm.DB) (PT, error) {
+	var previous PT
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var current T
+		err := query(tx).Take(&current, "uri = ?", uri).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return tx.Model(&current).Create(map[string]any{
+				"uri": uri, "repo_rev": repoRev, "deleted_at": deletedAt,
+			}).Error
+		}
+		if err != nil {
+			return err
+		}
+		currentRev, deleted := PT(&current).revision()
+		if repoRev <= currentRev {
+			return nil
+		}
+		if !deleted {
+			previous = PT(&current)
+		}
+		return tx.Model(&current).Updates(map[string]any{"repo_rev": repoRev, "deleted_at": deletedAt}).Error
+	})
+	return previous, err
 }

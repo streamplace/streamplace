@@ -601,7 +601,10 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 			})
 			if err != nil {
 				log.Error(ctx, "failed to handle create update", "err", err)
-				if collection.String() == constants.PLACE_STREAM_CHAT_MESSAGE {
+				switch collection.String() {
+				case constants.PLACE_STREAM_CHAT_MESSAGE, constants.PLACE_STREAM_VOD_COMMENT,
+					constants.PLACE_STREAM_KEY, constants.APP_BSKY_GRAPH_BLOCK,
+					constants.PLACE_STREAM_CHAT_GATE, constants.PLACE_STREAM_VOD_GATE:
 					complete = false
 				}
 				continue
@@ -633,30 +636,21 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 					continue
 				}
 				log.Warn(ctx, "deleting block", "userDID", evt.Repo, "subjectDID", rkey.String())
-				err := atsync.Model.DeleteBlock(ctx, rkey.String())
+				err := atsync.Model.DeleteBlock(ctx, uri)
 				if err != nil {
 					log.Error(ctx, "failed to delete block", "err", err)
+					complete = false
 				}
 			}
 
 			if collection.String() == constants.PLACE_STREAM_KEY {
-				log.Warn(ctx, "revoking stream key", "userDID", evt.Repo, "rkey", rkey.String())
-				key, err := atsync.Model.GetSigningKeyByRKey(ctx, rkey.String())
-				if err != nil {
-					log.Error(ctx, "failed to get signing key", "err", err)
-					continue
-				}
-				if key == nil {
-					log.Warn(ctx, "no signing key found for stream key", "userDID", evt.Repo, "rkey", rkey.String())
-					continue
-				}
-				now := time.Now()
-				key.RevokedAt = &now
-				err = atsync.Model.UpdateSigningKey(key)
+				key, err := atsync.Model.RevokeSigningKey(ctx, uri, evt.Rev, opTime)
 				if err != nil {
 					log.Error(ctx, "failed to revoke signing key", "err", err)
+					complete = false
+				} else if key != nil {
+					atsync.Bus.Publish(evt.Repo, key)
 				}
-				atsync.Bus.Publish(evt.Repo, key)
 			}
 
 			if collection.String() == constants.APP_BSKY_GRAPH_VERIFICATION {
@@ -717,17 +711,20 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 
 			if collection.String() == constants.PLACE_STREAM_CHAT_GATE {
 				log.Debug(ctx, "deleting gate", "userDID", evt.Repo, "rkey", rkey.String())
-				err := atsync.Model.DeleteGate(ctx, rkey.String())
+				err := atsync.Model.DeleteGate(ctx, uri)
 				if err != nil {
 					log.Error(ctx, "failed to delete gate", "err", err)
+					complete = false
 				}
 			}
 
 			if collection.String() == constants.PLACE_STREAM_CHAT_PINNED_RECORD {
 				log.Debug(ctx, "deleting pinned record", "userDID", evt.Repo, "rkey", rkey.String())
-				err := atsync.Model.DeletePinnedRecord(ctx, rkey.String())
+				err := atsync.Model.DeletePinnedRecord(ctx, uri)
 				if err != nil {
 					log.Error(ctx, "failed to delete pinned record", "err", err)
+					complete = false
+					continue
 				}
 				deletedPin := map[string]any{
 					"$type":   constants.PLACE_STREAM_CHAT_PINNED_RECORD,
@@ -797,8 +794,9 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 
 			if collection.String() == constants.PLACE_STREAM_VOD_COMMENT {
 				log.Debug(ctx, "deleting VOD comment", "uri", uri)
-				if err := atsync.Model.DeleteVodComment(ctx, uri, &opTime); err != nil {
+				if err := atsync.Model.DeleteVodComment(ctx, uri, evt.Rev, opTime); err != nil {
 					log.Error(ctx, "failed to delete VOD comment", "err", err)
+					complete = false
 				}
 			}
 
@@ -811,8 +809,9 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 
 			if collection.String() == constants.PLACE_STREAM_VOD_GATE {
 				log.Debug(ctx, "deleting VOD gate", "userDID", evt.Repo, "rkey", rkey.String())
-				if err := atsync.Model.DeleteVodGate(ctx, rkey.String()); err != nil {
+				if err := atsync.Model.DeleteVodGate(ctx, uri); err != nil {
 					log.Error(ctx, "failed to delete VOD gate", "err", err)
+					complete = false
 				}
 			}
 

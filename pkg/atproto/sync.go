@@ -89,7 +89,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating block", "userDID", userDID, "subjectDID", rec.Subject)
 		block := &model.Block{
-			RKey:       rkey.String(),
+			URI:        aturi.String(),
 			RepoDID:    userDID,
 			SubjectDID: rec.Subject,
 			Record:     *recCBOR,
@@ -102,7 +102,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if err != nil {
 			return fmt.Errorf("failed to create block: %w", err)
 		}
-		block, err = atsync.Model.GetBlock(ctx, rkey.String())
+		block, err = atsync.Model.GetBlock(ctx, block.URI)
 		if err != nil || block == nil {
 			return fmt.Errorf("failed to get block after we just saved it?!: %w", err)
 		}
@@ -296,7 +296,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating gate", "userDID", userDID, "hiddenMessage", rec.HiddenMessage)
 		gate := &model.Gate{
-			RKey:          rkey.String(),
+			URI:           aturi.String(),
 			RepoDID:       userDID,
 			HiddenMessage: rec.HiddenMessage,
 			CID:           cid,
@@ -309,10 +309,6 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		if err != nil {
 			return fmt.Errorf("failed to create gate: %w", err)
-		}
-		gate, err = atsync.Model.GetGate(ctx, rkey.String())
-		if err != nil {
-			return fmt.Errorf("failed to get gate after we just saved it?!: %w", err)
 		}
 		streamplaceGate, err := gate.ToStreamplaceGate()
 		if err != nil {
@@ -767,13 +763,14 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		key := model.SigningKey{
 			DID:       rec.SigningKey,
-			RKey:      rkey.String(),
+			URI:       aturi.String(),
+			RepoRev:   repoRev,
 			CreatedAt: time.Time(),
 			RepoDID:   userDID,
 		}
 		err = atsync.Model.UpdateSigningKey(&key)
 		if err != nil {
-			log.Error(ctx, "failed to create signing key", "err", err)
+			return fmt.Errorf("failed to index signing key: %w", err)
 		}
 
 	case *placestream.BroadcastOrigin:
@@ -1071,6 +1068,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		vc := &model.VodComment{
 			CID:            cid,
 			URI:            aturi.String(),
+			RepoRev:        repoRev,
 			CreatedAt:      now,
 			Comment:        recCBOR,
 			RepoDID:        userDID,
@@ -1080,6 +1078,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			IndexedAt:      &now,
 		}
 		if rec.Reply != nil && rec.Reply.Parent.Uri != "" && rec.Reply.Root.Uri != "" {
+			vc.ReplyToURI = &rec.Reply.Parent.Uri
 			vc.ReplyToCID = &rec.Reply.Parent.Cid
 		}
 
@@ -1101,8 +1100,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return nil
 		}
 		if err != nil {
-			log.Error(ctx, "failed to create VOD comment", "err", err)
-			return nil
+			return fmt.Errorf("failed to index VOD comment: %w", err)
 		}
 		vc, err = atsync.Model.GetVodComment(aturi.String())
 		if err != nil {
@@ -1175,7 +1173,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating VOD gate", "userDID", userDID, "hiddenComment", rec.HiddenComment)
 		gate := &model.VodGate{
-			RKey:          rkey.String(),
+			URI:           aturi.String(),
 			RepoDID:       userDID,
 			HiddenComment: rec.HiddenComment,
 			CID:           cid,

@@ -204,10 +204,6 @@ export function SeekBar({
   const progressStyle = useAnimatedStyle(() => ({
     width: `${progress.value * 100}%`,
   }));
-  const thumbStyle = useAnimatedStyle(() => ({
-    // Use the whole travel range so the thumb starts moving at time zero.
-    left: Math.max(0, containerWidth - thumbSize) * progress.value,
-  }));
   const seek = (time: number) => {
     visualTime.value = time;
     seekTo(time);
@@ -488,22 +484,24 @@ export function SeekBar({
                 },
                 progressStyle,
               ]}
-            />
-            <Animated.View
-              testID="seek-bar-thumb"
-              style={[
-                {
-                  position: "absolute",
-                  top: -(thumbSize - trackHeight) / 2,
-                  width: thumbSize,
-                  height: thumbSize,
-                  borderRadius: borderRadius.full,
-                  backgroundColor: colors.white,
-                },
-                webTransition,
-                thumbStyle,
-              ]}
-            />
+            >
+              <View
+                testID="seek-bar-thumb"
+                style={[
+                  {
+                    position: "absolute",
+                    top: -(thumbSize - trackHeight) / 2,
+                    right: 0,
+                    width: thumbSize,
+                    height: thumbSize,
+                    transform: [{ translateX: "50%" }],
+                    borderRadius: borderRadius.full,
+                    backgroundColor: colors.white,
+                  },
+                  webTransition,
+                ]}
+              />
+            </Animated.View>
           </View>
         </View>
       </GestureDetector>

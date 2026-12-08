@@ -93,7 +93,8 @@ test("vod: playhead tracks the media clock from zero through pause", async ({
       samples.push({
         clock: el.currentTime,
         thumb:
-          ((bubble.left - bar.left) / (bar.width - bubble.width)) * el.duration,
+          ((bubble.left + bubble.width / 2 - bar.left) / bar.width) *
+          el.duration,
         fill: (fill.getBoundingClientRect().width / bar.width) * el.duration,
         paused: el.paused,
       });
@@ -580,6 +581,21 @@ for (const mobile of [false, true]) {
     if (!frame || !bar) throw new Error("Player or timeline has no bounds");
     expect(Math.abs(bar.width - frame.width)).toBeLessThan(1);
     expect(Math.abs(bar.x - frame.x)).toBeLessThan(1);
+    const expectThumbAt = async (fraction: number) => {
+      await expect
+        .poll(() =>
+          track.evaluate((el, fraction) => {
+            const bar = el.getBoundingClientRect();
+            const thumb = el
+              .querySelector('[data-testid="seek-bar-thumb"]')!
+              .getBoundingClientRect();
+            return Math.abs(
+              thumb.left + thumb.width / 2 - (bar.left + bar.width * fraction),
+            );
+          }, fraction),
+        )
+        .toBeLessThan(0.5);
+    };
 
     const y = bar.y + bar.height / 2;
     await page.mouse.move(bar.x + 4, y);
@@ -589,7 +605,13 @@ for (const mobile of [false, true]) {
     if (!card) throw new Error("Timeline preview has no bounds");
     expect(card.x).toBeGreaterThanOrEqual(frame.x);
     expect(card.x + card.width).toBeLessThanOrEqual(frame.x + frame.width);
-    await page.mouse.click(bar.x + 4, y);
+    await page.mouse.move(bar.x + bar.width / 2, y);
+    await page.mouse.down();
+    await page.mouse.move(bar.x + bar.width - 2, y, { steps: 5 });
+    await expectThumbAt(1);
+    await page.mouse.move(bar.x + 4, y, { steps: 5 });
+    await expectThumbAt(0);
+    await page.mouse.up();
     await expect(video).toHaveJSProperty("currentTime", 0);
 
     await page.mouse.move(
@@ -622,6 +644,7 @@ for (const mobile of [false, true]) {
         ),
       )
       .toEqual({ ended: true, durationPreserved: true, landed: true });
+    await expectThumbAt(1);
   });
 }
 

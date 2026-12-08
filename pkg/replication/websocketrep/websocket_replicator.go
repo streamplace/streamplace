@@ -380,28 +380,43 @@ func (r *WebsocketReplicator) pull(ctx context.Context, streamer string) {
 }
 
 // open pulls from the origin over MoQ when it advertises a MoQ URL, else
-// over its websocket, until the connection ends; it always returns an
-// error saying why. An origin whose MoQ listener cannot be reached, its
-// UDP port blocked where its HTTP ports are not, is pulled over its
-// websocket as before MoQ.
+// over its websocket, until the connection ends or no source segment has
+// arrived for the stream session timeout; it always returns an error saying
+// why. An origin whose MoQ listener cannot be reached, its UDP port blocked
+// where its HTTP ports are not, is pulled over its websocket as before MoQ.
 func (r *WebsocketReplicator) open(ctx context.Context, view *placestream.BroadcastDefs_BroadcastOriginView) error {
 	origin, ok := view.Record.Val.(*placestream.BroadcastOrigin)
 	if !ok {
 		return fmt.Errorf("record is not a BroadcastOrigin")
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(r.cli.StreamSessionTimeout, func() { cancel(errPullStalled) })
+	defer stall.Stop()
+	progress := func() { stall.Reset(r.cli.StreamSessionTimeout) }
+	var err error
 	if origin.MoqURL != nil {
-		err := r.openMoq(ctx, origin)
-		if !errors.Is(err, errMoqUnreachable) {
-			return err
+		err = r.openMoq(ctx, origin, progress)
+		if errors.Is(err, errMoqUnreachable) {
+			log.Warn(ctx, "syndication: origin's moq listener is unreachable, pulling over websocket", "error", err)
 		}
-		log.Warn(ctx, "syndication: origin's moq listener is unreachable, pulling over websocket", "error", err)
 	}
-	return r.openWebsocket(ctx, origin)
+	if origin.MoqURL == nil || errors.Is(err, errMoqUnreachable) {
+		err = r.openWebsocket(ctx, origin, progress)
+	}
+	if errors.Is(context.Cause(ctx), errPullStalled) {
+		return fmt.Errorf("%w: %w", errPullStalled, err)
+	}
+	return err
 }
 
+// errPullStalled ends a pull that is connected but delivering nothing, so it redials.
+var errPullStalled = errors.New("no source segment for the stream session timeout")
+
 // openMoq requests the streamer's broadcast from the origin over Media over
-// QUIC and feeds it through the same validation as openWebsocket.
-func (r *WebsocketReplicator) openMoq(ctx context.Context, origin *placestream.BroadcastOrigin) error {
+// QUIC and feeds it through the same validation as openWebsocket, calling
+// progress after each source segment.
+func (r *WebsocketReplicator) openMoq(ctx context.Context, origin *placestream.BroadcastOrigin, progress func()) error {
 	client, err := r.dialMoq(ctx, *origin.MoqURL, nil)
 	if err != nil {
 		return err
@@ -413,7 +428,7 @@ func (r *WebsocketReplicator) openMoq(ctx context.Context, origin *placestream.B
 		return fmt.Errorf("could not request broadcast: %w", err)
 	}
 	log.Log(ctx, "syndication: connected to origin (moq)", "origin", *origin.MoqURL)
-	return r.consume(ctx, broadcast, origin.Streamer)
+	return r.consume(ctx, broadcast, origin.Streamer, progress)
 }
 
 // feedRenditions folds a rendition addendum the origin minted into this
@@ -435,9 +450,10 @@ func (r *WebsocketReplicator) feedRenditions(ctx context.Context, streamer strin
 	return r.mm.PublishRenditionsForPlayback(context.WithoutCancel(ctx), streamer, addendum, true)
 }
 
-// openWebsocket dials the origin and feeds its segments through validation
-// until the connection ends; it always returns an error saying why.
-func (r *WebsocketReplicator) openWebsocket(ctx context.Context, origin *placestream.BroadcastOrigin) error {
+// openWebsocket dials the origin and feeds its segments through validation,
+// calling progress after each source segment, until the connection ends; it
+// always returns an error saying why.
+func (r *WebsocketReplicator) openWebsocket(ctx context.Context, origin *placestream.BroadcastOrigin, progress func()) error {
 	if origin.WebsocketURL == nil {
 		return fmt.Errorf("origin has no websocket URL")
 	}
@@ -483,6 +499,7 @@ func (r *WebsocketReplicator) openWebsocket(ctx context.Context, origin *placest
 		if err != nil {
 			return fmt.Errorf("could not validate segment: %w", err)
 		}
+		progress()
 	}
 }
 

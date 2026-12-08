@@ -53,7 +53,7 @@ func TestPullRetriesUntilOriginAnswers(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	r := &WebsocketReplicator{conns: map[string]bool{}, latest: map[string]latestOrigin{}}
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: time.Minute}, conns: map[string]bool{}, latest: map[string]latestOrigin{}}
 	const streamer = "did:plc:streamer"
 	r.rememberOrigin(originView(streamer, "ws"+strings.TrimPrefix(srv.URL, "http")+"/xrpc/place.stream.live.subscribeSegments"), streamer)
 
@@ -89,7 +89,7 @@ func TestPullKeepsRetryingQuietOrigin(t *testing.T) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	r := &WebsocketReplicator{conns: map[string]bool{}, latest: map[string]latestOrigin{}}
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: time.Minute}, conns: map[string]bool{}, latest: map[string]latestOrigin{}}
 	const streamer = "did:plc:streamer"
 	r.rememberOrigin(originView(streamer, "ws"+strings.TrimPrefix(srv.URL, "http")+"/x"), streamer)
 	r.latestMutex.Lock()
@@ -105,6 +105,31 @@ func TestPullKeepsRetryingQuietOrigin(t *testing.T) {
 	require.Eventually(t, func() bool { return attempts.Load() >= 5 }, 5*time.Second, 5*time.Millisecond, "keeps dialling a quiet origin")
 	cancel()
 	<-done
+}
+
+// An origin that accepts the pull and then sends nothing is dropped after the
+// stream session timeout, so the pull redials instead of waiting forever.
+func TestOpenDropsSilentOrigin(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: 50 * time.Millisecond}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := r.open(ctx, originView("did:plc:streamer", "ws"+strings.TrimPrefix(srv.URL, "http")+"/x"))
+	require.ErrorIs(t, err, errPullStalled)
+	require.NoError(t, ctx.Err(), "dropped by the stall timeout, not the test's deadline")
 }
 
 // Rows from the shared statedb become origins to pull from, shaped like the

@@ -190,6 +190,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		mcm := &model.ChatMessage{
 			CID:             cid,
 			URI:             aturi.String(),
+			RepoRev:         repoRev,
 			CreatedAt:       created,
 			ChatMessage:     recCBOR,
 			RepoDID:         userDID,
@@ -198,6 +199,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			IndexedAt:       &now,
 		}
 		if rec.Reply != nil && rec.Reply.Parent.Uri != "" && rec.Reply.Root.Uri != "" {
+			mcm.ReplyToURI = &rec.Reply.Parent.Uri
 			mcm.ReplyToCID = &rec.Reply.Parent.Cid
 		}
 
@@ -215,14 +217,12 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 
 		err = atsync.Model.CreateChatMessage(ctx, mcm)
 		if errors.Is(err, model.ErrAlreadyIndexed) {
-			// Already in the index: this is a cursor replay or a re-walk, not a
-			// new message. Publishing it again would show it in chat twice.
-			log.Debug(ctx, "skipping redelivered chat message", "uri", aturi.String())
+			// The same version or a newer one is already indexed; don't publish a replay.
+			log.Debug(ctx, "skipping stale or redelivered chat message", "uri", aturi.String())
 			return nil
 		}
 		if err != nil {
-			log.Error(ctx, "failed to create chat message", "err", err)
-			return nil
+			return fmt.Errorf("failed to index chat message: %w", err)
 		}
 		// Everything below builds the message view for live consumers -- the
 		// chat websocket and the notification task -- and only messages that

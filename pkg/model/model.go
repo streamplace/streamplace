@@ -95,7 +95,7 @@ type Model interface {
 	CreateChatMessage(ctx context.Context, message *ChatMessage) error
 	MostRecentChatMessages(repoDID string, since time.Time) ([]placestream.ChatDefs_MessageView, error)
 	GetChatMessage(uri string) (*ChatMessage, error)
-	DeleteChatMessage(ctx context.Context, uri string, deletedAt *time.Time) error
+	DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error)
 
 	CreateGate(ctx context.Context, gate *Gate) error
 	DeleteGate(ctx context.Context, rkey string) error
@@ -201,9 +201,8 @@ type Model interface {
 	GetUserVodGates(ctx context.Context, userDID string) ([]*VodGate, error)
 }
 
-// DO NOT UPDATE THIS UNLESS A BREAKING CHANGE IS MADE
-// WHICH ALSO SHOULD NOT HAPPEN
-var DBRevision = 5
+// DBRevision selects the on-disk index schema. A new revision is rebuilt with streamplace sync.
+var DBRevision = 6
 
 // MakeDB opens the index with the default connection pool. Callers with a
 // configured pool size (--index-db-connections) use [MakeDBConns].

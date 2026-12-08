@@ -56,3 +56,21 @@ appId: ${APP_ID}
 - assertVisible:
     text: "@${ACCOUNT_HANDLE} reply target from chat-reply"
 - takeScreenshot: chat-reply-history
+- runScript: chat-reply-edit.js
+- extendedWaitUntil:
+    visible:
+      text: ".*: chat-reply edit received"
+    timeout: 15000
+- launchApp
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*: edited target from chat-reply"
+    timeout: 30000
+- assertVisible:
+    text: ".*: a reply from chat-reply"
+- assertNotVisible:
+    text: ".*: reply target from chat-reply"
+- assertNotVisible:
+    text: "@${ACCOUNT_HANDLE} reply target from chat-reply"

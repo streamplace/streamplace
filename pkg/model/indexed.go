@@ -10,8 +10,8 @@ import (
 	"stream.place/streamplace/pkg/log"
 )
 
-// ErrAlreadyIndexed reports that a record was handed to the indexer again with
-// exactly the content the index already holds.
+// ErrAlreadyIndexed reports that a delivered record did not change the index:
+// it already holds the same version or a newer one.
 //
 // Records reach us at least once, never exactly once: the firehose replays from
 // a cursor after a restart, a backfill walk that loses a race restarts against a
@@ -27,9 +27,8 @@ var ErrAlreadyIndexed = errors.New("record already indexed")
 // indexedRow is one row holding one atproto record, which knows which version of
 // that record (its CID) it holds and what it is called.
 //
-// Rows keyed by CID (ChatMessage, VodComment) satisfy this trivially: for them a
-// primary-key conflict already implies the CIDs are equal, so every conflict is
-// a redelivery and there is no update arm to take.
+// A row keyed by CID (VodComment) satisfies this trivially: a primary-key
+// conflict already implies the CIDs are equal, so there is no update arm.
 type indexedRow interface {
 	recordCID() string
 	recordURI() string
@@ -39,9 +38,6 @@ func (b *Block) recordCID() string { return b.CID }
 func (b *Block) recordURI() string {
 	return fmt.Sprintf("at://%s/app.bsky.graph.block/%s", b.RepoDID, b.RKey)
 }
-
-func (m *ChatMessage) recordCID() string { return m.CID }
-func (m *ChatMessage) recordURI() string { return m.URI }
 
 func (fp *FeedPost) recordCID() string { return fp.CID }
 func (fp *FeedPost) recordURI() string { return fp.URI }

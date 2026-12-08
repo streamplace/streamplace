@@ -107,10 +107,7 @@ func TestCreateOrVerifyFeedPost(t *testing.T) {
 	require.Equal(t, "edited", string(*stored.FeedPost))
 }
 
-// TestCreateOrVerifyChatMessage covers the CID-keyed tables. There a conflict
-// can only ever be a redelivery, and an edited message -- a different CID -- is
-// a row of its own, which is how the table has always worked.
-func TestCreateOrVerifyChatMessage(t *testing.T) {
+func TestChatMessageVersions(t *testing.T) {
 	ctx := context.Background()
 	mod := indexedTestDB(t)
 
@@ -119,6 +116,7 @@ func TestCreateOrVerifyChatMessage(t *testing.T) {
 	msg := &ChatMessage{
 		CID:             "bafymsg1",
 		URI:             "at://did:plc:chatter/place.stream.chat.message/3lmsg1",
+		RepoRev:         "1",
 		CreatedAt:       now,
 		ChatMessage:     &body,
 		RepoDID:         "did:plc:chatter",
@@ -127,15 +125,50 @@ func TestCreateOrVerifyChatMessage(t *testing.T) {
 	}
 	require.NoError(t, mod.CreateChatMessage(ctx, msg))
 
-	again := *msg
-	require.ErrorIs(t, mod.CreateChatMessage(ctx, &again), ErrAlreadyIndexed)
-	require.Equal(t, int64(1), countRows(t, mod, &ChatMessage{}))
+	sibling := *msg
+	sibling.URI += "copy"
+	require.NoError(t, mod.CreateChatMessage(ctx, &sibling), "a CID is not a record identity")
+	require.ErrorIs(t, mod.CreateChatMessage(ctx, msg), ErrAlreadyIndexed)
 
+	// An unchanged snapshot advances the revision without rebroadcasting.
+	again := *msg
+	again.RepoRev = "3"
+	require.ErrorIs(t, mod.CreateChatMessage(ctx, &again), ErrAlreadyIndexed)
 	edited := *msg
 	edited.CID = "bafymsg2"
+	edited.RepoRev = "2"
+	require.ErrorIs(t, mod.CreateChatMessage(ctx, &edited), ErrAlreadyIndexed)
+	edited.RepoRev = "4"
 	require.NoError(t, mod.CreateChatMessage(ctx, &edited))
-	require.Equal(t, int64(2), countRows(t, mod, &ChatMessage{}),
-		"a message keyed by CID gets a new row when its content changes")
+	require.Equal(t, int64(2), countRows(t, mod, &ChatMessage{}))
+	got, err := mod.GetChatMessage(msg.URI)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, edited.CID, got.CID)
+
+	deleted, err := mod.DeleteChatMessage(ctx, msg.URI, "3", now)
+	require.NoError(t, err)
+	require.Nil(t, deleted, "a stale delete must not hide the edit")
+	deleted, err = mod.DeleteChatMessage(ctx, msg.URI, "5", now)
+	require.NoError(t, err)
+	require.NotNil(t, deleted)
+	require.Equal(t, edited.CID, deleted.CID)
+	require.ErrorIs(t, mod.CreateChatMessage(ctx, &edited), ErrAlreadyIndexed)
+	got, err = mod.GetChatMessage(msg.URI)
+	require.NoError(t, err)
+	require.Nil(t, got, "replay must not resurrect a deleted URI")
+	got, err = mod.GetChatMessage(sibling.URI)
+	require.NoError(t, err)
+	require.NotNil(t, got, "deletion must not match by CID")
+
+	late := *msg
+	late.URI += "late"
+	deleted, err = mod.DeleteChatMessage(ctx, late.URI, "2", now)
+	require.NoError(t, err)
+	require.Nil(t, deleted, "a delete with no previous visible version emits no event")
+	require.ErrorIs(t, mod.CreateChatMessage(ctx, &late), ErrAlreadyIndexed)
+	late.RepoRev = "3"
+	require.NoError(t, mod.CreateChatMessage(ctx, &late), "a newer create can reuse a deleted URI")
 }
 
 // TestCreateFollowIsIdempotent guards the Save-based writers, which never had a

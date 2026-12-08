@@ -601,6 +601,9 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 			})
 			if err != nil {
 				log.Error(ctx, "failed to handle create update", "err", err)
+				if collection.String() == constants.PLACE_STREAM_CHAT_MESSAGE {
+					complete = false
+				}
 				continue
 			}
 
@@ -670,19 +673,13 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 			}
 
 			if collection.String() == constants.PLACE_STREAM_CHAT_MESSAGE {
-				msg, err := atsync.Model.GetChatMessage(uri)
+				msg, err := atsync.Model.DeleteChatMessage(ctx, uri, evt.Rev, opTime)
 				if err != nil {
-					log.Error(ctx, "failed to get chat message", "err", err)
+					log.Error(ctx, "failed to delete chat message", "err", err)
+					complete = false
 					continue
 				}
 				if msg == nil {
-					log.Warn(ctx, "no chat message found for uri", "uri", uri)
-					continue
-				}
-				log.Warn(ctx, "deleting chat message", "userDID", evt.Repo, "uri", uri)
-				err = atsync.Model.DeleteChatMessage(ctx, uri, &opTime)
-				if err != nil {
-					log.Error(ctx, "failed to delete chat message", "err", err)
 					continue
 				}
 				mv, err := msg.ToStreamplaceMessageView()

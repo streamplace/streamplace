@@ -11,13 +11,15 @@ import (
 	"github.com/rivo/uniseg"
 	glex "github.com/streamplace/glex/runtime"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/placestream"
 )
 
 type ChatMessage struct {
-	CID             string       `json:"cid"                    gorm:"primaryKey;column:cid"`
-	URI             string       `json:"uri"                    gorm:"column:uri"`
+	CID             string       `json:"cid"                    gorm:"column:cid"`
+	URI             string       `json:"uri"                    gorm:"primaryKey;not null;column:uri"`
+	RepoRev         string       `json:"-"                      gorm:"column:repo_rev"`
 	CreatedAt       time.Time    `json:"createdAt"              gorm:"column:created_at;index:idx_recent_messages,priority:2"`
 	ChatMessage     *[]byte      `json:"chatMessage"            gorm:"column:chat_message"`
 	RepoDID         string       `json:"repoDID"                gorm:"column:repo_did"`
@@ -26,8 +28,9 @@ type ChatMessage struct {
 	IndexedAt       *time.Time   `json:"indexedAt,omitempty"    gorm:"column:indexed_at"`
 	StreamerRepoDID string       `json:"streamerRepoDID"        gorm:"column:streamer_repo_did;idx_recent_messages,priority:1"`
 	StreamerRepo    *Repo        `json:"streamerRepo,omitempty" gorm:"foreignKey:DID;references:StreamerRepoDID"`
+	ReplyToURI      *string      `json:"replyToURI,omitempty"   gorm:"column:reply_to_uri"`
 	ReplyToCID      *string      `json:"replyToCID,omitempty"   gorm:"column:reply_to_cid"`
-	ReplyTo         *ChatMessage `json:"replyTo,omitempty"      gorm:"foreignKey:ReplyToCID;references:CID"`
+	ReplyTo         *ChatMessage `json:"replyTo,omitempty"      gorm:"foreignKey:ReplyToURI;references:URI"`
 	DeletedAt       *time.Time   `json:"deletedAt,omitempty"    gorm:"column:deleted_at"`
 }
 
@@ -80,7 +83,7 @@ func (m *ChatMessage) ToStreamplaceMessageView() (*placestream.ChatDefs_MessageV
 		}
 
 	}
-	if m.ReplyTo != nil {
+	if m.ReplyTo != nil && m.ReplyToCID != nil && m.ReplyTo.CID == *m.ReplyToCID {
 		replyTo, err := m.ReplyTo.ToStreamplaceMessageView()
 		if err != nil {
 			return nil, fmt.Errorf("error converting reply to to streamplace message view: %w", err)
@@ -92,32 +95,73 @@ func (m *ChatMessage) ToStreamplaceMessageView() (*placestream.ChatDefs_MessageV
 	return &message, nil
 }
 
-// CreateChatMessage indexes one chat message. The table is keyed by record CID,
-// so every conflict here is a redelivery of a message we already have; an edited
-// message is a different CID and lands as its own row, as it always has.
+// CreateChatMessage indexes the current version of a record. A repo revision
+// orders writes from the firehose and snapshots; a CID only identifies content.
 func (m *DBModel) CreateChatMessage(ctx context.Context, message *ChatMessage) error {
-	return createOrVerify(ctx, m, message, map[string]any{"cid": message.CID})
+	db := m.DB.WithContext(ctx)
+	res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(message)
+	if res.Error != nil || res.RowsAffected != 0 {
+		return res.Error
+	}
+
+	var unchanged bool
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var current ChatMessage
+		if err := tx.Select("cid", "repo_rev", "deleted_at").Take(&current, "uri = ?", message.URI).Error; err != nil {
+			return err
+		}
+		if message.RepoRev <= current.RepoRev {
+			return ErrAlreadyIndexed
+		}
+		if current.DeletedAt == nil && current.CID == message.CID {
+			unchanged = true
+			return tx.Model(message).Update("repo_rev", message.RepoRev).Error
+		}
+		return tx.Save(message).Error
+	})
+	if err == nil && unchanged {
+		return ErrAlreadyIndexed
+	}
+	return err
 }
 
-func (m *DBModel) DeleteChatMessage(ctx context.Context, uri string, deletedAt *time.Time) error {
-	tx := m.DB.Model(&ChatMessage{}).Where("uri = ?", uri).Update("deleted_at", deletedAt)
-	if tx.Error != nil {
-		return tx.Error
-	}
-	if tx.RowsAffected == 0 {
-		return fmt.Errorf("no chat message found for uri: %s", uri)
-	}
-	return nil
+// DeleteChatMessage records a tombstone even when the create has not arrived.
+// It returns the previously visible version, if any, for the deletion event.
+func (m *DBModel) DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error) {
+	var deleted *ChatMessage
+	err := m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var message ChatMessage
+		err := chatMessageDetails(tx).Take(&message, "uri = ?", uri).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return tx.Select("URI", "RepoRev", "DeletedAt").Create(&ChatMessage{
+				URI: uri, RepoRev: repoRev, DeletedAt: &deletedAt,
+			}).Error
+		}
+		if err != nil {
+			return err
+		}
+		if repoRev <= message.RepoRev {
+			return nil
+		}
+		if message.DeletedAt == nil {
+			deleted = &message
+		}
+		return tx.Model(&message).Updates(map[string]any{"repo_rev": repoRev, "deleted_at": deletedAt}).Error
+	})
+	return deleted, err
+}
+
+func chatMessageDetails(db *gorm.DB) *gorm.DB {
+	return db.Preload("Repo").
+		Preload("ChatProfile").
+		Preload("ReplyTo", "deleted_at IS NULL").
+		Preload("ReplyTo.Repo").
+		Preload("ReplyTo.ChatProfile")
 }
 
 func (m *DBModel) GetChatMessage(uri string) (*ChatMessage, error) {
 	var message ChatMessage
-	err := m.DB.
-		Preload("Repo").
-		Preload("ChatProfile").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
-		Preload("ReplyTo.ChatProfile").
+	err := chatMessageDetails(m.DB).
 		Where("uri = ?", uri).
 		Where("deleted_at IS NULL").
 		First(&message).
@@ -133,12 +177,7 @@ func (m *DBModel) GetChatMessage(uri string) (*ChatMessage, error) {
 
 func (m *DBModel) MostRecentChatMessages(repoDID string, since time.Time) ([]placestream.ChatDefs_MessageView, error) {
 	dbmessages := []ChatMessage{}
-	query := m.DB.
-		Preload("Repo").
-		Preload("ChatProfile").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
-		Preload("ReplyTo.ChatProfile").
+	query := chatMessageDetails(m.DB).
 		Where("streamer_repo_did = ?", repoDID)
 	if !since.IsZero() {
 		// Chat is a live conversation, not an archive: withhold history older

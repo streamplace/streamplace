@@ -116,11 +116,14 @@ async function render(children?: ReactNode) {
 }
 
 it("keeps an intentional recording pause distinct from buffering and resumes", async () => {
+  vi.useFakeTimers();
   await render();
   expect(store.getState().status).toBe("playing");
+  native.player.currentTime = 12.125;
   await act(async () => store.getState().togglePlayPause());
   expect(native.player.playing).toBe(false);
   expect(store.getState().status).toBe("pause");
+  expect(store.getState().playTime).toBe(12.125);
   await act(async () => store.getState().togglePlayPause());
   expect(native.player.playing).toBe(true);
   expect(store.getState().status).toBe("playing");

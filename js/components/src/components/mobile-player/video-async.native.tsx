@@ -250,6 +250,9 @@ export function NativeVideo(props?: {
         if (isPlaying) {
           setStatus(PlayerStatus.PLAYING);
         } else {
+          if (mode === "vod" && !endedRef.current) {
+            setPlayTime(player.currentTime);
+          }
           setStatus(
             mode === "vod" &&
               (endedRef.current || player.status === "readyToPlay")

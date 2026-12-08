@@ -53,6 +53,64 @@ test("vod: the video page plays", async ({ page }) => {
   await expect(page.getByTestId("viewer-loading")).toHaveCount(0);
 });
 
+test("vod: playhead moves between playback updates", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${APP_URL}${videoPath()}?t=15`);
+  const seekBar = page.getByRole("slider", { name: "Playback position" });
+  const thumb = seekBar.getByTestId("seek-bar-thumb");
+  await expect(thumb).toBeVisible();
+  await expect
+    .poll(() =>
+      seekBar.evaluate(async (bar) => {
+        const thumb = bar.querySelector('[data-testid="seek-bar-thumb"]')!;
+        const fill = bar.querySelector('[data-testid="seek-bar-progress"]')!;
+        const sample = () => ({
+          reported: bar.getAttribute("aria-valuenow"),
+          thumb: thumb.getBoundingClientRect().left,
+          fill: fill.getBoundingClientRect().width,
+        });
+        let previous = sample();
+        let movingFrames = 0;
+        for (let i = 0; i < 24; i++) {
+          const { promise, resolve } = Promise.withResolvers<number>();
+          requestAnimationFrame(resolve);
+          await promise;
+          const next = sample();
+          if (
+            next.reported === previous.reported &&
+            next.thumb > previous.thumb &&
+            next.fill > previous.fill
+          ) {
+            if (++movingFrames >= 2) return true;
+          } else {
+            movingFrames = 0;
+          }
+          previous = next;
+        }
+        return false;
+      }),
+    )
+    .toBe(true);
+
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Play", exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      seekBar.evaluate((bar) => {
+        const now = Number(bar.getAttribute("aria-valuenow"));
+        const duration = Number(bar.getAttribute("aria-valuemax"));
+        const fill = bar.querySelector('[data-testid="seek-bar-progress"]')!;
+        return Math.abs(
+          fill.getBoundingClientRect().width -
+            (now / duration) * bar.getBoundingClientRect().width,
+        );
+      }),
+    )
+    .toBeLessThan(0.1);
+});
+
 test("vod: playback recovers after the HLS chunk fails", async ({ page }) => {
   // Fail the fresh engine's manifest so the lazy-chunk retry covers HLSPlayer.
   await page.route(
@@ -441,6 +499,10 @@ for (const storyboard of [true, false]) {
     await move(0.2);
     await page.mouse.down();
     await move(0.5);
+    await expect(page.getByTestId("seek-bar-track")).toHaveCSS(
+      "height",
+      "16px",
+    );
     await expectTime(0.5);
     await move(0.9);
     await expectTime(0.9);
@@ -488,7 +550,7 @@ for (const mobile of [false, true]) {
 
     const y = bar.y + bar.height / 2;
     await page.mouse.move(bar.x + 4, y);
-    await expect(track).toHaveCSS("height", "8px");
+    await expect(track).toHaveCSS("height", "16px");
     await expect(preview).toHaveText("0:00");
     const card = await preview.boundingBox();
     if (!card) throw new Error("Timeline preview has no bounds");

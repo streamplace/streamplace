@@ -1,5 +1,6 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import type { View as NativeView } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   SeekBar,
@@ -40,6 +41,19 @@ vi.mock("react-native", () => ({
     );
   },
 }));
+vi.mock("react-native-reanimated", async () => {
+  const { View } = await vi.importMock<{ View: typeof NativeView }>(
+    "react-native",
+  );
+  return {
+    default: { View },
+    Easing: { linear: (value: number) => value },
+    useSharedValue: (value: number) => ({ value }),
+    useDerivedValue: (read: () => number) => ({ value: read() }),
+    useAnimatedStyle: (read: () => unknown) => read(),
+    withTiming: (value: number) => value,
+  };
+});
 vi.mock("react-native-gesture-handler", () => {
   const gesture = (
     name: string,
@@ -214,7 +228,13 @@ it("does not seek when a drag is cancelled", async () => {
   );
   await act(async () => native.gestures.pan.onBegin({ x: 10 }));
   await act(async () => native.gestures.pan.onUpdate({ x: 80 }));
+  expect(
+    native.views.findLast((v) => v.testID === "seek-bar-track").style[0].height,
+  ).toBe(16);
   await act(async () => native.gestures.pan.onFinalize());
+  expect(
+    native.views.findLast((v) => v.testID === "seek-bar-track").style[0].height,
+  ).toBe(4);
   expect(store.getState().playTime).toBe(25);
 });
 
@@ -297,7 +317,7 @@ it("shows a clamped storyboard preview card on hover and hides it on leave", asy
   let trackView = [...native.views]
     .reverse()
     .find((v) => v.testID === "seek-bar-track");
-  expect(trackView.style[0].height).toBe(8);
+  expect(trackView.style[0].height).toBe(16);
 
   // Hover in the right snap zone: snaps to end (1:00) and stays inset from edge.
   await act(async () => native.gestures.hover.onUpdate({ x: 596 }));

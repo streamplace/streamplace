@@ -2,6 +2,7 @@ package statedb
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +11,46 @@ import (
 	"stream.place/streamplace/pkg/s3"
 )
 
+// ErrStaleS3Segment indicates an S3Segment row's object key changed concurrently.
+var ErrStaleS3Segment = errors.New("s3 segment object modified concurrently")
+
+// RedactedBlob records a content-addressed VOD blob CID superseded by redaction so direct
+// getVideoBlob requests refuse the old hash immediately even if object deletion is retried.
+type RedactedBlob struct {
+	CID       string    `gorm:"column:cid;primarykey"`
+	RepoDID   string    `gorm:"column:repo_did;index"`
+	BlobKey   string    `gorm:"column:blob_key"`
+	CreatedAt time.Time `gorm:"column:created_at"`
+}
+
+func (RedactedBlob) TableName() string {
+	return "redacted_blobs"
+}
+
+func (state *StatefulDB) MarkBlobRedacted(ctx context.Context, cid, repoDID, blobKey string) error {
+	if cid == "" {
+		return nil
+	}
+	row := &RedactedBlob{
+		CID:       cid,
+		RepoDID:   repoDID,
+		BlobKey:   blobKey,
+		CreatedAt: time.Now().UTC(),
+	}
+	return state.DB.WithContext(ctx).Save(row).Error
+}
+
+func (state *StatefulDB) IsBlobRedacted(ctx context.Context, cid string) (bool, error) {
+	if cid == "" {
+		return false, nil
+	}
+	var count int64
+	if err := state.DB.WithContext(ctx).Model(&RedactedBlob{}).Where("cid = ?", cid).Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 type S3Segment struct {
 	ID      string `gorm:"column:id;primarykey"`
 	RepoDID string `gorm:"column:user_did;index;not null"`
@@ -17,9 +58,12 @@ type S3Segment struct {
 	// recorded for, so live-to-VOD finalize can enumerate exactly the objects
 	// of one stream. May be empty for objects started before the URI was known.
 	LivestreamURI string `gorm:"column:livestream_uri;index"`
-	Bucket        string `gorm:"column:bucket;not null"`
-	Key           string `gorm:"column:key;not null"`
-	URL           string `gorm:"column:url"`
+	// DVROnly marks objects recorded solely for live DVR rewind / #sourceLivestream
+	// clips while livestreamRecording was false, excluding them from VOD publication.
+	DVROnly bool   `gorm:"column:dvr_only;default:false"`
+	Bucket  string `gorm:"column:bucket;not null"`
+	Key     string `gorm:"column:key;not null"`
+	URL     string `gorm:"column:url"`
 	// StartedAt is the media start time of the object's earliest segment.
 	// Segments can reach the uploader slightly out of start-time order, so
 	// it's the first one queued until RecordComplete lowers it to the
@@ -43,6 +87,11 @@ func (s *S3Segment) TableName() string {
 // RecordStart inserts a new S3Segment row at the start of a multipart upload
 // and returns its ID. Implements s3.Recorder.
 func (state *StatefulDB) RecordStart(ctx context.Context, repoDID, bucket, key, livestreamURI string, started time.Time) (string, error) {
+	return state.RecordStartWithMode(ctx, repoDID, bucket, key, livestreamURI, started, false)
+}
+
+// RecordStartWithMode inserts a new S3Segment row tagged with whether it was recorded for DVR only.
+func (state *StatefulDB) RecordStartWithMode(ctx context.Context, repoDID, bucket, key, livestreamURI string, started time.Time, dvrOnly bool) (string, error) {
 	uu, err := uuid.NewV7()
 	if err != nil {
 		return "", err
@@ -51,6 +100,7 @@ func (state *StatefulDB) RecordStart(ctx context.Context, repoDID, bucket, key, 
 		ID:            uu.String(),
 		RepoDID:       repoDID,
 		LivestreamURI: livestreamURI,
+		DVROnly:       dvrOnly,
 		Bucket:        bucket,
 		Key:           key,
 		StartedAt:     started,
@@ -76,6 +126,23 @@ func (state *StatefulDB) ListS3SegmentsForLivestream(ctx context.Context, livest
 // clients) split one recording across two records, and the VOD wants the
 // objects of both in the order they were recorded.
 func (state *StatefulDB) ListS3SegmentsForLivestreams(ctx context.Context, livestreamURIs []string) ([]S3Segment, error) {
+	if len(livestreamURIs) == 0 {
+		return nil, nil
+	}
+	var segs []S3Segment
+	err := state.DB.WithContext(ctx).
+		Where("livestream_uri IN ? AND completed_at IS NOT NULL AND NOT dvr_only", livestreamURIs).
+		Order("started_at ASC").
+		Find(&segs).Error
+	if err != nil {
+		return nil, err
+	}
+	return segs, nil
+}
+
+// ListAllS3SegmentsForLivestreams lists every completed S3Segment (both VOD and DVR-only)
+// recorded under livestreamURIs in recording order, used to propagate redactions across copies.
+func (state *StatefulDB) ListAllS3SegmentsForLivestreams(ctx context.Context, livestreamURIs []string) ([]S3Segment, error) {
 	if len(livestreamURIs) == 0 {
 		return nil, nil
 	}
@@ -123,7 +190,7 @@ func (state *StatefulDB) LatestOpenS3Segment(ctx context.Context, repoDID string
 func (state *StatefulDB) CountOpenS3Segments(ctx context.Context, livestreamURI string) (int64, error) {
 	var n int64
 	err := state.DB.WithContext(ctx).Model(&S3Segment{}).
-		Where("livestream_uri = ? AND completed_at IS NULL", livestreamURI).
+		Where("livestream_uri = ? AND completed_at IS NULL AND NOT dvr_only", livestreamURI).
 		Count(&n).Error
 	return n, err
 }
@@ -208,6 +275,40 @@ func (state *StatefulDB) UpdateS3SegmentObject(ctx context.Context, id, key stri
 		cols = append(cols, "started_at")
 	}
 	return state.DB.WithContext(ctx).Model(&S3Segment{ID: id}).Select(cols).Updates(&row).Error
+}
+
+// CompareAndSwapS3SegmentObject atomically updates a completed S3Segment row only if its current Key still equals expectedOldKey.
+func (state *StatefulDB) CompareAndSwapS3SegmentObject(ctx context.Context, id, expectedOldKey, newKey string, size int64, segments []s3.RecordedSegment) error {
+	row := S3Segment{Key: newKey, Size: size, Segments: segments}
+	cols := []string{"key", "size", "segments"}
+	if len(segments) > 0 {
+		earliest := segments[0].StartMs
+		for _, seg := range segments[1:] {
+			earliest = min(earliest, seg.StartMs)
+		}
+		row.StartedAt = time.UnixMilli(earliest)
+		cols = append(cols, "started_at")
+	}
+	res := state.DB.WithContext(ctx).Model(&S3Segment{}).Where("id = ? AND key = ?", id, expectedOldKey).Select(cols).Updates(&row)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrStaleS3Segment
+	}
+	return nil
+}
+
+// DeleteS3SegmentIfKey removes a completed S3Segment row only if its current Key still equals expectedOldKey.
+func (state *StatefulDB) DeleteS3SegmentIfKey(ctx context.Context, id, expectedOldKey string) error {
+	res := state.DB.WithContext(ctx).Where("id = ? AND key = ?", id, expectedOldKey).Delete(&S3Segment{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrStaleS3Segment
+	}
+	return nil
 }
 
 // DeleteS3Segment removes a completed S3Segment row from the index.

@@ -74,6 +74,17 @@ func (d *Director) CutoverLiveRecording(ctx context.Context, streamer string) {
 	}
 }
 
+// CutoverLiveRecordingSync flushes all pending live segments for streamer and awaits completion of the open recording object.
+func (d *Director) CutoverLiveRecordingSync(ctx context.Context, streamer string) error {
+	d.streamSessionsMu.Lock()
+	ss := d.streamSessions[streamer]
+	d.streamSessionsMu.Unlock()
+	if ss == nil {
+		return nil
+	}
+	return ss.s3CutoverSync(ctx)
+}
+
 func (d *Director) Start(ctx context.Context) error {
 	newSeg := d.mm.NewSegment()
 	ctx, cancel := context.WithCancel(ctx)

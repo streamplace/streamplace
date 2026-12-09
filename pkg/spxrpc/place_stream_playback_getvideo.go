@@ -2,6 +2,7 @@ package spxrpc
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -159,6 +161,15 @@ func (s *Server) serveVirtualLiveClipBlob(c echo.Context, rawURI string) error {
 // Gate shared content on its track owners, not the clipper or requesting DID.
 // Init segments and unknown CIDs have no tracks and serve unguarded.
 func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
+	if s.statefulDB != nil {
+		redacted, err := s.statefulDB.IsBlobRedacted(ctx, cid)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if redacted {
+			return echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
+		}
+	}
 	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
 	if err != nil {
 		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
@@ -553,29 +564,147 @@ type resolvedVideo struct {
 }
 
 type cachedLiveClipMeta struct {
+	uri         string
 	fingerprint string
 	meta        *vod.Metafile
 	inits       map[string][]byte
 }
 
+type liveClipMetaCache struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	lru     list.List
+}
+
+func (c *liveClipMetaCache) get(uri, fp string) (*vod.Metafile, map[string][]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.entries[uri]; el != nil {
+		entry := el.Value.(*cachedLiveClipMeta)
+		if entry.fingerprint == fp {
+			c.lru.MoveToFront(el)
+			return entry.meta, entry.inits, true
+		}
+	}
+	return nil, nil, false
+}
+
+func (c *liveClipMetaCache) put(uri string, entry *cachedLiveClipMeta) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry.uri = uri
+	if c.entries == nil {
+		c.entries = make(map[string]*list.Element)
+	}
+	if el := c.entries[uri]; el != nil {
+		el.Value = entry
+		c.lru.MoveToFront(el)
+		return
+	}
+	c.entries[uri] = c.lru.PushFront(entry)
+	if c.lru.Len() > vodPartsCacheSize {
+		back := c.lru.Back()
+		delete(c.entries, back.Value.(*cachedLiveClipMeta).uri)
+		c.lru.Remove(back)
+	}
+}
+
+func (c *liveClipMetaCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.lru.Init()
+}
+
 func (s *Server) resolveLiveClipMeta(ctx context.Context, uri string, clip *vod.Clip) (*vod.Metafile, map[string][]byte, error) {
 	fp := clip.PartsFingerprint()
-	if v, ok := s.liveClipCache.Load(uri); ok {
-		entry := v.(*cachedLiveClipMeta)
-		if entry.fingerprint == fp {
-			return entry.meta, entry.inits, nil
-		}
+	if meta, inits, ok := s.liveClipCache.get(uri, fp); ok {
+		return meta, inits, nil
 	}
 	meta, inits, err := clip.BuildVirtualMetafile(ctx)
 	if err != nil {
 		return nil, nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	s.liveClipCache.Store(uri, &cachedLiveClipMeta{
+	s.liveClipCache.put(uri, &cachedLiveClipMeta{
 		fingerprint: fp,
 		meta:        meta,
 		inits:       inits,
 	})
 	return meta, inits, nil
+}
+
+// isClipRecordPlayable reports whether a #sourceLivestream or #sourceClip record still resolves to playable media.
+func (s *Server) isClipRecordPlayable(ctx context.Context, uri string, rec *placestream.Video) bool {
+	if rec == nil {
+		return false
+	}
+	if src := rec.Source.MediaDefs_SourceLivestream; src != nil {
+		if src.Streamer == "" {
+			return false
+		}
+		if !strings.HasPrefix(src.Streamer, "did:") && s.ATSync == nil {
+			return false
+		}
+		streamerDID, err := s.resolveStreamer(ctx, src.Streamer)
+		if err != nil {
+			return false
+		}
+		start, serr := time.Parse(time.RFC3339, src.Start)
+		end, eerr := time.Parse(time.RFC3339, src.End)
+		if serr != nil || eerr != nil || !end.After(start) {
+			return false
+		}
+		clip, ferr := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
+		if ferr != nil {
+			return false
+		}
+		policy, perr := clip.ClippingPolicy(ctx)
+		if perr != nil {
+			return false
+		}
+		var clipAuthorDID string
+		if aturi, aerr := syntax.ParseATURI(uri); aerr == nil {
+			clipAuthorDID = aturi.Authority().String()
+		}
+		return s.checkClipAllowed(ctx, clipAuthorDID, streamerDID, policy) == nil
+	}
+	if clip := rec.Source.MediaDefs_SourceClip; clip != nil {
+		if clip.Video == "" || clip.Start < 0 || clip.End <= clip.Start {
+			return false
+		}
+		if s.playbackStore == nil || s.model == nil {
+			return true
+		}
+		parentRec, err := s.model.GetVideoByURI(ctx, clip.Video)
+		if err != nil || parentRec == nil || parentRec.Source.MediaDefs_SourceTracks == nil {
+			return false
+		}
+		blobCID, err := s.firstTrackBlob(ctx, parentRec.Source.MediaDefs_SourceTracks)
+		if err != nil || blobCID == "" {
+			return false
+		}
+		if s.statefulDB != nil {
+			if red, rerr := s.statefulDB.IsBlobRedacted(ctx, blobCID); rerr == nil && red {
+				return false
+			}
+		}
+		meta, merr := s.cachedMetafile(ctx, blobCID)
+		if merr != nil {
+			var he *echo.HTTPError
+			if errors.As(merr, &he) && he.Code == http.StatusNotFound {
+				return true
+			}
+			return false
+		}
+		ref := referenceMetafileTrack(meta)
+		if ref == nil || ref.Timescale == 0 {
+			return true
+		}
+		startMS, endMS := clip.Start, clip.End
+		segs, _ := filterSegments(ref.Segments, ref.Timescale, &startMS, &endMS)
+		return len(segs) > 0
+	}
+	return true
 }
 
 // resolveVideoBlob loads the place.stream.video record at uri and walks
@@ -682,6 +811,17 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
 		case err != nil:
 			return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		clipPolicy, err := clip.ClippingPolicy(ctx)
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		var clipAuthorDID string
+		if aturi, aerr := syntax.ParseATURI(uri); aerr == nil {
+			clipAuthorDID = aturi.Authority().String()
+		}
+		if err := s.checkClipAllowed(ctx, clipAuthorDID, streamerDID, clipPolicy); err != nil {
+			return nil, err
 		}
 		meta, inits, err := s.resolveLiveClipMeta(ctx, uri, clip)
 		if err != nil {

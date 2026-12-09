@@ -131,6 +131,9 @@ type MetafileSegment struct {
 	// (in the track's timescale) when earlier segments were excised via redaction,
 	// so existing timestamp-referenced clips do not shift across jump-cuts.
 	StartTicks *uint64 `json:"startTicks,omitempty"`
+	// WallStartMs records the original livestream wall-clock start timestamp (Unix ms)
+	// for segments finalized from live-rec/ objects so VOD and live-rec/ redactions stay linked.
+	WallStartMs *int64 `json:"wallStartMs,omitempty"`
 	// Discontinuity marks a segment that begins a new continuous timeline —
 	// its decode time jumped backward or forward across an excised gap.
 	Discontinuity bool `json:"discontinuity,omitempty"`
@@ -272,8 +275,8 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			if tfdt, ok := firstTFDT(chunk); ok {
 				if b.tfdtSeen[tid] {
 					expected := b.lastTFDT[tid] + b.lastDur[tid]
-					tolerance := max(b.lastDur[tid], uint64(1))
-					if tfdt < b.lastTFDT[tid] || (b.lastDur[tid] > 0 && tfdt > expected+tolerance) {
+					tolerance := max(b.lastDur[tid]/4, uint64(1))
+					if tfdt < b.lastTFDT[tid] || (b.lastDur[tid] > 0 && (tfdt+tolerance < expected || tfdt > expected+tolerance)) {
 						disc = true
 					}
 				}

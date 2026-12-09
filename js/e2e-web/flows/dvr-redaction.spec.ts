@@ -102,6 +102,9 @@ test.describe("live DVR and media redaction", () => {
       .getByText(/^(Save|Update) Metadata$/)
       .first()
       .click();
+    await expect(
+      page.getByText("Your settings have been saved successfully").first(),
+    ).toBeVisible({ timeout: 15_000 });
 
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
     await expectPlaying(page);
@@ -129,6 +132,9 @@ test.describe("live DVR and media redaction", () => {
       .getByText(/^(Save|Update) Metadata$/)
       .first()
       .click();
+    await expect(
+      page.getByText("Your settings have been saved successfully").first(),
+    ).toBeVisible({ timeout: 15_000 });
   });
 
   test("preserves livestream clips across livestream record updates and ripples live + VOD media redaction out to clips", async ({

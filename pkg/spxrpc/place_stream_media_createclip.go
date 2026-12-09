@@ -100,17 +100,15 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	// Re-clipping a #sourceLivestream clip flattens 1-hop onto the original livestream wall-clock timeline.
 	if videoRec.Source.MediaDefs_SourceLivestream != nil {
 		parent := videoRec.Source.MediaDefs_SourceLivestream
-		pStart, serr := time.Parse(time.RFC3339, parent.Start)
-		pEnd, eerr := time.Parse(time.RFC3339, parent.End)
-		if serr != nil || eerr != nil || !pEnd.After(pStart) {
-			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "invalid parent sourceLivestream timestamps")
+		resolved, err := s.resolveVideoBlob(ctx, uri)
+		if err != nil {
+			return nil, err
 		}
-		subStart := pStart.Add(time.Duration(startMS) * time.Millisecond)
-		subEnd := pStart.Add(time.Duration(endMS) * time.Millisecond)
-		if subEnd.After(pEnd) {
-			subEnd = pEnd
+		if resolved.liveClip == nil {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
 		}
-		if !subEnd.After(subStart) {
+		subStart, subEnd, ok := resolved.liveClip.MapPresentationRange(resolved.liveMeta, startMS, endMS)
+		if !ok || !subEnd.After(subStart) {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
 		}
 		title := strings.TrimSpace(deref(body.Title))

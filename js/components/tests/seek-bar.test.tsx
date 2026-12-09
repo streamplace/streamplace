@@ -10,7 +10,7 @@ import {
 } from "../src/components/mobile-player/ui/seek-bar";
 import { LivestreamContext } from "../src/livestream-store/context";
 import { PlayerContext } from "../src/player-store/context";
-import { PlayerProtocol } from "../src/player-store/player-state";
+import { PlayerProtocol, PlayerStatus } from "../src/player-store/player-state";
 import { makePlayerStore } from "../src/player-store/player-store";
 
 const native = vi.hoisted(() => ({
@@ -459,4 +459,21 @@ it("rewinds a live WebRTC stream into DVR HLS, restores WebRTC on jumpToLive, an
     }),
   );
   expect(container.children).toHaveLength(0);
+
+  // Paused native HLS (no DOM videoRef) resumes playback via togglePlayPause on jumpToLive.
+  const toggleSpy = vi.fn();
+  const seekSpy = vi.fn();
+  store.setState({
+    protocol: PlayerProtocol.HLS,
+    dvrReturnToWebRTC: false,
+    status: PlayerStatus.PAUSE,
+    duration: 120,
+    seekableStart: 20,
+    videoRef: null,
+    togglePlayPause: toggleSpy,
+    seekTo: seekSpy,
+  });
+  act(() => store.getState().jumpToLive());
+  expect(seekSpy).toHaveBeenCalledWith(118);
+  expect(toggleSpy).toHaveBeenCalledTimes(1);
 });

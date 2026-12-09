@@ -2,6 +2,7 @@ package director
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -35,6 +36,7 @@ const dvrReapInterval = 15 * time.Second
 type liveRecorder interface {
 	AddSegment(ctx context.Context, data []byte, start time.Time) error
 	Cutover(ctx context.Context) error
+	CutoverStrict(ctx context.Context) error
 	Close(ctx context.Context) error
 	SetLivestreamURI(uri string)
 }
@@ -91,27 +93,48 @@ func (ss *StreamSession) dvrPolicy(ctx context.Context, repoDID string) (enabled
 	return enabled, windowSeconds
 }
 
+type dvrModeRecorder struct {
+	state   *statedb.StatefulDB
+	dvrOnly func() bool
+}
+
+func (r dvrModeRecorder) RecordStart(ctx context.Context, userDID, bucket, key, livestreamURI string, started time.Time) (string, error) {
+	return r.state.RecordStartWithMode(ctx, userDID, bucket, key, livestreamURI, started, r.dvrOnly())
+}
+
+func (r dvrModeRecorder) RecordComplete(ctx context.Context, id string, parts int32, size int64, segments []s3.RecordedSegment) error {
+	return r.state.RecordComplete(ctx, id, parts, size, segments)
+}
+
+func (r dvrModeRecorder) RecordAbort(ctx context.Context, id string) error {
+	return r.state.RecordAbort(ctx, id)
+}
+
 func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) error {
 	recordVOD, err := ss.shouldRecordLivestream(ctx, repoDID)
 	if err != nil {
 		return err
 	}
 	dvrEnabled, _ := ss.dvrPolicy(ctx, repoDID)
-	if !recordVOD && !dvrEnabled {
-		log.Log(ctx, "live recording and DVR disabled for streamer", "repoDID", repoDID)
-		return errRoleDeclined
-	}
+	ss.dvrOnly.Store(!recordVOD)
+
 	keyPrefix := liveRecPrefix + repoDID + "/"
+	var rec s3.Recorder
+	if ss.statefulDB != nil {
+		rec = dvrModeRecorder{state: ss.statefulDB, dvrOnly: ss.dvrOnly.Load}
+	}
 	var u liveRecorder
 	switch {
 	case ss.cli.S3Configured():
-		u = s3.NewS3Uploader(ss.cli.S3Config(), repoDID, keyPrefix, s3.DefaultCutoverEvery, ss.statefulDB)
+		u = s3.NewS3Uploader(ss.cli.S3Config(), repoDID, keyPrefix, s3.DefaultCutoverEvery, rec)
 	case ss.vodStore != nil:
-		u = newStoreRecorder(ss.vodStore, repoDID, keyPrefix, storeCutoverEvery, ss.statefulDB)
+		u = newStoreRecorder(ss.vodStore, repoDID, keyPrefix, storeCutoverEvery, rec)
 	default:
 		return errRoleDeclined
 	}
-	ss.mm.RetainSegments(repoDID, s3.MaxOpenObjectAge)
+	if recordVOD || dvrEnabled {
+		ss.mm.RetainSegments(repoDID, s3.MaxOpenObjectAge)
+	}
 	if ls, err := ss.mod.GetLatestLivestreamForRepo(repoDID); err != nil {
 		log.Warn(ctx, "live recording: failed to resolve initial livestream URI; first object starts untagged", "error", err, "repoDID", repoDID)
 	} else if ls != nil {
@@ -120,8 +143,9 @@ func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) erro
 	ss.s3Mu.Lock()
 	ss.s3Uploader = u
 	ss.vodRecording = recordVOD
+	ss.lastVODCheck = time.Now()
 	ss.s3Mu.Unlock()
-	log.Log(ctx, "live segment recording enabled", "s3", ss.cli.S3Configured(), "vodRecording", recordVOD, "dvrEnabled", dvrEnabled, "repoDID", repoDID)
+	log.Log(ctx, "live segment recorder ready", "s3", ss.cli.S3Configured(), "vodRecording", recordVOD, "dvrEnabled", dvrEnabled, "repoDID", repoDID)
 	return nil
 }
 
@@ -160,6 +184,16 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 	}
 
 	ss.s3Mu.Lock()
+	if time.Since(ss.lastVODCheck) >= 5*time.Second {
+		ss.lastVODCheck = time.Now()
+		ss.s3Mu.Unlock()
+		if rec, err := ss.shouldRecordLivestream(ctx, notif.Segment.RepoDID); err == nil {
+			ss.s3Mu.Lock()
+			ss.vodRecording = rec
+		} else {
+			ss.s3Mu.Lock()
+		}
+	}
 	vodRec := ss.vodRecording
 	shouldReap := !vodRec && segDVRWindow > 0 && time.Since(ss.lastDVRReap) >= dvrReapInterval
 	if shouldReap {
@@ -172,7 +206,14 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 		return
 	}
 
+	wantDVROnly := !vodRec
+	modeFlipped := ss.dvrOnly.Swap(wantDVROnly) != wantDVROnly
+	ss.mm.RetainSegments(notif.Segment.RepoDID, s3.MaxOpenObjectAge)
+
 	ss.withUploader(ctx, func(u liveRecorder) error {
+		if modeFlipped {
+			_ = u.Cutover(ctx)
+		}
 		if err := u.AddSegment(ctx, notif.Muxl, notif.Segment.StartTime); err != nil {
 			return err
 		}
@@ -190,6 +231,17 @@ func (ss *StreamSession) s3Cutover(ctx context.Context) {
 	ss.withUploader(ctx, func(u liveRecorder) error {
 		return u.Cutover(ctx)
 	})
+}
+
+func (ss *StreamSession) s3CutoverSync(ctx context.Context) error {
+	ss.s3Mu.Lock()
+	u := ss.s3Uploader
+	ss.s3Mu.Unlock()
+	if u == nil {
+		return nil
+	}
+	ss.s3Pending.Wait()
+	return u.CutoverStrict(ctx)
 }
 
 func (ss *StreamSession) s3Close(ctx context.Context) {
@@ -220,6 +272,12 @@ func ReapExpiredDVRSegments(ctx context.Context, state *statedb.StatefulDB, stor
 	if state == nil || store == nil {
 		return 0, 0, nil
 	}
+	unlock, err := state.GetNamedLock("media-redact:" + repoDID)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
+
 	objs, err := state.ListCompletedS3SegmentsForRepo(ctx, repoDID)
 	if err != nil {
 		return 0, 0, err
@@ -263,10 +321,13 @@ func ReapExpiredDVRSegments(ctx context.Context, state *statedb.StatefulDB, stor
 			continue
 		}
 		if len(kept) == 0 {
-			if err := store.Delete(ctx, obj.Key); err != nil {
+			if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil {
+				if errors.Is(err, statedb.ErrStaleS3Segment) {
+					continue
+				}
 				return reaped, compacted, err
 			}
-			if err := state.DeleteS3Segment(ctx, obj.ID); err != nil {
+			if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 				return reaped, compacted, err
 			}
 			reaped++
@@ -277,11 +338,16 @@ func ReapExpiredDVRSegments(ctx context.Context, state *statedb.StatefulDB, stor
 		if err != nil {
 			return reaped, compacted, err
 		}
-		if err := state.UpdateS3SegmentObject(ctx, obj.ID, newKey, newSize, kept); err != nil {
+		if err := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, obj.Key, newKey, newSize, kept); err != nil {
 			_ = store.Delete(ctx, newKey)
+			if errors.Is(err, statedb.ErrStaleS3Segment) {
+				continue
+			}
 			return reaped, compacted, err
 		}
-		_ = store.Delete(ctx, obj.Key)
+		if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+			return reaped, compacted, err
+		}
 		compacted++
 	}
 	return reaped, compacted, nil
@@ -336,6 +402,7 @@ type storeRecCmd struct {
 	seg     []byte
 	start   time.Time
 	cutover bool
+	ack     chan error
 }
 
 type activeStoreUpload struct {
@@ -393,14 +460,26 @@ func (r *storeRecorder) AddSegment(ctx context.Context, data []byte, start time.
 }
 
 func (r *storeRecorder) Cutover(ctx context.Context) error {
+	return r.CutoverStrict(ctx)
+}
+
+func (r *storeRecorder) CutoverStrict(ctx context.Context) error {
 	r.closing.RLock()
-	defer r.closing.RUnlock()
 	if r.closed.Load() {
+		r.closing.RUnlock()
 		return nil
 	}
+	ack := make(chan error, 1)
 	select {
-	case r.segCh <- storeRecCmd{cutover: true}:
-		return nil
+	case r.segCh <- storeRecCmd{cutover: true, ack: ack}:
+		r.closing.RUnlock()
+	case <-ctx.Done():
+		r.closing.RUnlock()
+		return ctx.Err()
+	}
+	select {
+	case err := <-ack:
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -485,8 +564,12 @@ func (r *storeRecorder) loop(ctx context.Context) {
 
 	for cmd := range r.segCh {
 		if cmd.cutover {
-			if err := completeCurrent(); err != nil {
+			err := completeCurrent()
+			if err != nil {
 				log.Error(ctx, "storeRecorder: cutover failed", "error", err)
+			}
+			if cmd.ack != nil {
+				cmd.ack <- err
 			}
 			continue
 		}

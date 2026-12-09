@@ -89,6 +89,9 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
       if (current.duration > 0) {
         const target = Math.max(current.seekableStart, current.duration - 2);
         current.seekTo(target);
+        if (current.status !== PlayerStatus.PLAYING) {
+          current.togglePlayPause();
+        }
         const ref = current.videoRef;
         if (ref && typeof ref === "object" && "current" in ref && ref.current) {
           ref.current.play().catch(() => {});

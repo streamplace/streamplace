@@ -101,10 +101,37 @@ func TestRedactCanonicalSegmentAudioAndVideo(t *testing.T) {
 	require.NotEmpty(t, md.Video)
 	require.NotEmpty(t, md.Audio)
 
-	// 2. Video redaction: audio track bytes remain identical; video track is replaced with black frames and decodes across boundary.
+	// 2. Video redaction: audio track bytes remain identical; video track is replaced with black frames, preserves exact duration & timescale, and decodes across boundary.
+	num, den := rationalFramerate(60, 90000, 180180)
+	require.Equal(t, 30000, num)
+	require.Equal(t, 1001, den)
+
 	videoRedactedSeg1, err := RedactCanonicalSegment(ctx, segs[1], constants.RedactModeVideo, "did:plc:teststreamer", cert, keyPEM)
 	require.NoError(t, err)
 	require.Equal(t, constants.ClippingPolicyMods, ExtractSegmentClippingPolicy(ctx, videoRedactedSeg1), "redaction must preserve burned S2PA clippingPolicy")
+	origEvents1, err := unwrapMuxlEvents(ctx, segs[1])
+	require.NoError(t, err)
+	redEvents1, err := unwrapMuxlEvents(ctx, videoRedactedSeg1)
+	require.NoError(t, err)
+	origCat1, _ := catalogAndTracks(origEvents1)
+	redCat1, _ := catalogAndTracks(redEvents1)
+	var origTS, redTS uint32
+	for _, vc := range origCat1.Video.Renditions {
+		origTS = vc.Timescale()
+	}
+	for _, vc := range redCat1.Video.Renditions {
+		redTS = vc.Timescale()
+	}
+	require.Equal(t, origTS, redTS, "video redaction must preserve source video track timescale")
+	var origDurTicks, redDurTicks uint64
+	for _, ev := range origEvents1 {
+		origDurTicks += ev.Durations["1"]
+	}
+	for _, ev := range redEvents1 {
+		redDurTicks += ev.Durations["1"]
+	}
+	require.Equal(t, origDurTicks, redDurTicks, "video redaction must preserve exact video track tick duration")
+
 	origAudio1, err := ExtractTrackChunk(ctx, segs[1], "2")
 	require.NoError(t, err)
 	afterVideoAudio1, err := ExtractTrackChunk(ctx, videoRedactedSeg1, "2")

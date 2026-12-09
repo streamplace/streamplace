@@ -138,10 +138,14 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 // a new one, so a request still holding the old writer never reads bytes of
 // the other visibility appended after it was authorized.
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
-	mm.feedLiveWindowWithDVR(ctx, did, segment, start, published, nil, 0)
+	mm.feedLiveWindowInternal(ctx, did, segment, start, published, nil, 0, true)
 }
 
 func (mm *MediaManager) feedLiveWindowWithDVR(ctx context.Context, did string, segment []byte, start time.Time, published bool, dvrEnabled *bool, dvrWindowSeconds int64) {
+	mm.feedLiveWindowInternal(ctx, did, segment, start, published, dvrEnabled, dvrWindowSeconds, true)
+}
+
+func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, segment []byte, start time.Time, published bool, dvrEnabled *bool, dvrWindowSeconds int64, archived bool) {
 	// Segments are fed from concurrent goroutines, so the window's state
 	// change and the choice of writer happen under one lock. Nor is arrival
 	// order segment order: ignore older segments of the other visibility.
@@ -188,8 +192,14 @@ func (mm *MediaManager) feedLiveWindowWithDVR(ctx context.Context, did string, s
 		errCh <- err
 	}()
 	for ev := range eventCh {
-		if err := w.ObserveAt(ev, start); err != nil {
-			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", err)
+		var obsErr error
+		if archived {
+			obsErr = w.ObserveAt(ev, start)
+		} else {
+			obsErr = w.ObserveUnarchived(ev)
+		}
+		if obsErr != nil {
+			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", obsErr)
 		}
 	}
 	if err := <-errCh; err != nil {
@@ -219,7 +229,7 @@ func (mm *MediaManager) FeedLiveRenditions(ctx context.Context, did string, adde
 	if len(addendum) == 0 {
 		return
 	}
-	mm.feedLiveWindow(ctx, did, addendum, start, published)
+	mm.feedLiveWindowInternal(ctx, did, addendum, start, published, nil, 0, false)
 }
 
 // LiveRenditionNames lists the renditions the streamer's live window

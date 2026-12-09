@@ -10,6 +10,7 @@ import { spacing, typeScale } from "../src/lib/theme/tokens";
 const fixture = vi.hoisted(() => ({
   store: null as ReturnType<typeof makeLivestreamStore> | null,
   mode: "live",
+  player: {} as Record<string, any>,
 }));
 function View({ children, accessibilityLabel, style }: any) {
   return (
@@ -27,22 +28,37 @@ function Text({ children, accessibilityLabel }: any) {
 vi.mock("react-native", () => ({
   View,
   Text,
+  Pressable: ({ children, testID, onPress }: any) => (
+    <button data-testid={testID} onClick={onPress}>
+      {children}
+    </button>
+  ),
   StyleSheet: { create: (styles: unknown) => styles },
   Platform: { OS: "web", select: () => null },
 }));
-vi.mock("lucide-react-native", () => ({ UsersRound: () => null }));
+vi.mock("lucide-react-native", () => ({
+  UsersRound: () => null,
+  Pause: () => null,
+  Play: () => null,
+}));
 vi.mock("@streamplace/components", async () => {
   const atoms = await import("../src/lib/theme/atoms");
   return {
     Text,
     View,
+    IconButton: ({ children, testID, onPress }: any) => (
+      <button data-testid={testID} onClick={onPress}>
+        {children}
+      </button>
+    ),
     Badge: ({ children }: any) => (
       <span data-testid="live-status">{children}</span>
     ),
     LiveBadge: () => <span data-testid="live-status">LIVE</span>,
     zero: atoms,
     useLivestreamStore: (select: any) => useStore(fixture.store!, select),
-    usePlayerStore: (select: any) => select({ mode: fixture.mode }),
+    usePlayerStore: (select: any) =>
+      select({ mode: fixture.mode, ...fixture.player }),
     useViews: () => useStore(fixture.store!, (state) => state.viewers),
     useTranslation: () => ({
       t: (_key: string, values: any) => `${values.count} watching`,
@@ -61,6 +77,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-10-30T12:00:00Z"));
   fixture.mode = "live";
+  fixture.player = {};
   fixture.store = makeLivestreamStore();
   fixture.store.setState({
     viewers: 12,
@@ -177,4 +194,67 @@ it("does not show a live badge during recorded playback", async () => {
   fixture.mode = "vod";
   await act(async () => root.render(<LiveBubble />));
   expect(container.textContent).toBe("");
+});
+
+it("pins the behind-real-time counter during active 1x HLS DVR and counts down once ended", async () => {
+  fixture.player = {
+    protocol: "hls",
+    status: "playing",
+    playbackRate: 1,
+    duration: 120,
+    seekableStart: 0,
+    playTime: 55,
+    dvrSeekEpoch: 1,
+    pendingDvrBehindSec: null,
+  };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -1:05");
+
+  // ±1-2s HLS segment boundary jitter leaves the pinned counter steady at -1:05.
+  fixture.player = { ...fixture.player, duration: 121, playTime: 57 };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -1:05");
+
+  fixture.player = { ...fixture.player, duration: 123, playTime: 57 };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -1:05");
+
+  // Seeking to a new offset (dvrSeekEpoch increment) pins the new offset.
+  fixture.player = {
+    ...fixture.player,
+    duration: 125,
+    playTime: 95,
+    dvrSeekEpoch: 2,
+  };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -0:30");
+
+  // Once the livestream ends, the counter smoothly counts back toward zero.
+  await act(async () => {
+    const ls = fixture.store!.getState().livestream!;
+    fixture.store!.setState({
+      livestream: {
+        ...ls,
+        record: { ...ls.record, endedAt: new Date().toISOString() as any },
+      },
+    });
+  });
+  fixture.player = { ...fixture.player, duration: 125, playTime: 96 };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -0:29");
+  fixture.player = { ...fixture.player, duration: 125, playTime: 122 };
+  await render();
+  expect(
+    container.querySelector('[data-testid="player-live-badge"]')?.textContent,
+  ).toBe("LIVE · -0:03");
 });

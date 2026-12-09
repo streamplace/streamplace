@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/carstore"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/livepeer/go-livepeer/cmd/livepeer/starter"
@@ -578,7 +579,14 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		if vodStore == nil {
 			return "", "", fmt.Errorf("finalize-livestream-vod: no VOD store configured")
 		}
-		return vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, t.Publish.Record())
+		rec := t.Publish.Record()
+		uri, cid, err := vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, rec)
+		if err == nil && mod != nil && rec != nil {
+			if aturi, perr := syntax.ParseATURI(uri); perr == nil {
+				_ = mod.UpsertVideo(ctx, *rec, aturi)
+			}
+		}
+		return uri, cid, err
 	})
 	state.SetStoryboardGenerator(func(ctx context.Context, cid string) error {
 		if vodStore == nil {

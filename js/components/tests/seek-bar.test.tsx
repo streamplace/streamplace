@@ -477,3 +477,62 @@ it("rewinds a live WebRTC stream into DVR HLS, restores WebRTC on jumpToLive, an
   expect(seekSpy).toHaveBeenCalledWith(118);
   expect(toggleSpy).toHaveBeenCalledTimes(1);
 });
+
+it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or during pre-live with an old livestream record", async () => {
+  const lsStore = createStore<any>(() => ({
+    livestream: {
+      record: {
+        createdAt: "2026-12-08T01:00:00.000Z",
+        lastSeenAt: "2026-12-08T02:00:00.000Z",
+        endedAt: "2026-12-08T02:00:00.000Z",
+      },
+    },
+    segment: {
+      startTime: "2026-12-09T00:01:00.000Z",
+      distributionPolicy: { dvrEnabled: true },
+    },
+  }));
+  store.setState({
+    mode: "live",
+    protocol: PlayerProtocol.WEBRTC,
+    dvrDisabled: false,
+    duration: 0,
+    playTime: 0,
+  });
+
+  await act(async () =>
+    root.render(
+      <LivestreamContext.Provider value={{ store: lsStore }}>
+        <PlayerContext.Provider
+          value={{
+            players: { recording: store },
+            createPlayer: () => "recording",
+            removePlayer() {},
+          }}
+        >
+          <SeekBar />
+        </PlayerContext.Provider>
+      </LivestreamContext.Provider>,
+    ),
+  );
+  // Pre-live with ended prior livestream record must not show a 23-hour rewind bar.
+  expect(container.children).toHaveLength(0);
+
+  // Even with an active livestream, dvrDisabled (Live Dashboard monitor) hides DVR seekbar.
+  await act(async () => {
+    lsStore.setState({
+      livestream: {
+        record: {
+          createdAt: "2026-12-09T00:00:00.000Z",
+          lastSeenAt: "2026-12-09T00:01:00.000Z",
+        },
+      },
+      segment: {
+        startTime: "2026-12-09T00:01:00.000Z",
+        distributionPolicy: { dvrEnabled: true },
+      },
+    });
+    store.setState({ dvrDisabled: true });
+  });
+  expect(container.children).toHaveLength(0);
+});

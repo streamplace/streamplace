@@ -47,6 +47,9 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     pendingDvrBehindSec: null,
     setPendingDvrBehindSec: (pendingDvrBehindSec) =>
       set(() => ({ pendingDvrBehindSec })),
+    dvrDisabled: false,
+    setDvrDisabled: (dvrDisabled: boolean) => set(() => ({ dvrDisabled })),
+    dvrSeekEpoch: 0,
     dvrReturnToWebRTC: false,
     requestLiveRewind: (behindSec: number) => {
       const current = store.getState();
@@ -55,11 +58,12 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         return;
       }
       if (current.protocol !== PlayerProtocol.HLS) {
-        set({
+        set((state) => ({
           protocol: PlayerProtocol.HLS,
           dvrReturnToWebRTC: current.protocol === PlayerProtocol.WEBRTC,
           pendingDvrBehindSec: behindSec,
-        });
+          dvrSeekEpoch: state.dvrSeekEpoch + 1,
+        }));
         return;
       }
       if (current.duration > 0) {
@@ -69,23 +73,30 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         );
         current.seekTo(target);
       } else {
-        set({ pendingDvrBehindSec: behindSec });
+        set((state) => ({
+          pendingDvrBehindSec: behindSec,
+          dvrSeekEpoch: state.dvrSeekEpoch + 1,
+        }));
       }
     },
     jumpToLive: () => {
       const current = store.getState();
       if (current.dvrReturnToWebRTC && !current.streamForcesHLS) {
-        set({
+        set((state) => ({
           protocol: PlayerProtocol.WEBRTC,
           dvrReturnToWebRTC: false,
           pendingDvrBehindSec: null,
+          dvrSeekEpoch: state.dvrSeekEpoch + 1,
           duration: 0,
           seekableStart: 0,
           playTime: 0,
-        });
+        }));
         return;
       }
-      set({ pendingDvrBehindSec: null });
+      set((state) => ({
+        pendingDvrBehindSec: null,
+        dvrSeekEpoch: state.dvrSeekEpoch + 1,
+      }));
       if (current.duration > 0) {
         const target = Math.max(current.seekableStart, current.duration - 2);
         current.seekTo(target);
@@ -230,7 +241,7 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         if (ref && typeof ref === "object" && "current" in ref && ref.current) {
           ref.current.currentTime = time;
         }
-        return { playTime: time };
+        return { playTime: time, dvrSeekEpoch: state.dvrSeekEpoch + 1 };
       }),
     setSeekTo: (fn) => set(() => ({ seekTo: fn })),
 

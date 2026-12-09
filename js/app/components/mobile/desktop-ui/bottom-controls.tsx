@@ -99,10 +99,13 @@ function DanmuButton() {
 function ClipButton() {
   const mode = usePlayerStore((x) => x.mode);
   const embedded = usePlayerStore((x) => x.embedded);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled);
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
-  const isLive = useLiveStatus();
+  const { isLive } = useLiveStatus();
   const canClip = useCanClip();
-  if (embedded || !canClip || (mode !== "vod" && !isLive)) return null;
+  if (embedded || !canClip || (mode !== "vod" && (!isLive || dvrDisabled))) {
+    return null;
+  }
   return (
     <IconButton
       testID="player-clip-button"

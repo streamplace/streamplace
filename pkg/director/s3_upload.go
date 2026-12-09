@@ -70,13 +70,13 @@ func (ss *StreamSession) shouldRecordLivestream(ctx context.Context, repoDID str
 	return spsettings.LivestreamRecording == nil || *spsettings.LivestreamRecording, nil
 }
 
-func (ss *StreamSession) dvrPolicy(ctx context.Context, repoDID string) (enabled bool, windowSeconds int64) {
+func dvrPolicyForRepo(ctx context.Context, mod model.Model, repoDID string) (enabled bool, windowSeconds int64) {
 	enabled = constants.DefaultDVREnabled
 	windowSeconds = int64(constants.DefaultDVRWindowSeconds)
-	if ss.mod == nil {
+	if mod == nil {
 		return enabled, windowSeconds
 	}
-	meta, err := ss.mod.GetMetadataConfiguration(ctx, repoDID)
+	meta, err := mod.GetMetadataConfiguration(ctx, repoDID)
 	if err != nil || meta == nil {
 		return enabled, windowSeconds
 	}
@@ -91,6 +91,10 @@ func (ss *StreamSession) dvrPolicy(ctx context.Context, repoDID string) (enabled
 		windowSeconds = *cfg.DistributionPolicy.DvrWindowSeconds
 	}
 	return enabled, windowSeconds
+}
+
+func (ss *StreamSession) dvrPolicy(ctx context.Context, repoDID string) (enabled bool, windowSeconds int64) {
+	return dvrPolicyForRepo(ctx, ss.mod, repoDID)
 }
 
 type dvrModeRecorder struct {
@@ -263,6 +267,46 @@ func (ss *StreamSession) s3Close(ctx context.Context) {
 		if win > 0 {
 			cutoff := time.Now().Add(-time.Duration(win) * time.Second)
 			_, _, _ = ReapExpiredDVRSegments(context.Background(), ss.statefulDB, ss.vodStore, ss.mod, ss.repoDID, cutoff)
+		}
+	}
+}
+
+// ReapIdleDVRRecordings sweeps completed DVR-only objects across all repos with a finite
+// dvrWindowSeconds so recordings left behind when a stream ends still expire on schedule.
+func (d *Director) ReapIdleDVRRecordings(ctx context.Context) {
+	if d.statefulDB == nil || d.vodStore == nil {
+		return
+	}
+	repos, err := d.statefulDB.ListCompletedDVROnlyRepos(ctx)
+	if err != nil {
+		log.Warn(ctx, "DVR expiry sweep: list repos failed", "error", err)
+		return
+	}
+	now := time.Now()
+	for _, repoDID := range repos {
+		if ctx.Err() != nil {
+			return
+		}
+		_, win := dvrPolicyForRepo(ctx, d.mod, repoDID)
+		if win <= 0 {
+			continue
+		}
+		cutoff := now.Add(-time.Duration(win) * time.Second)
+		if _, _, rerr := ReapExpiredDVRSegments(ctx, d.statefulDB, d.vodStore, d.mod, repoDID, cutoff); rerr != nil {
+			log.Warn(ctx, "DVR expiry sweep failed", "repoDID", repoDID, "error", rerr)
+		}
+	}
+}
+
+func (d *Director) runDVRExpiryLoop(ctx context.Context) error {
+	ticker := time.NewTicker(dvrReapInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			d.ReapIdleDVRRecordings(ctx)
 		}
 	}
 }

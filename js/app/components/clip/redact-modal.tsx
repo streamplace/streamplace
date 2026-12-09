@@ -498,6 +498,8 @@ export function RedactModal() {
       title={mode === "vod" ? "Redact Video Segment" : "Redact Stream Segment"}
       description="Select In and Out points to permanently delete video, audio, or both. Changes ripple out to all clips."
       size="lg"
+      dismissible={false}
+      showCloseButton
     >
       <View testID="redact-modal" style={{ gap: spacing[3] }}>
         {redactedCount !== null ? (
@@ -535,6 +537,7 @@ export function RedactModal() {
             </Text>
             <Button
               testID="redact-done-button"
+              width="min"
               variant="primary"
               onPress={() => {
                 setOpen(false);
@@ -620,6 +623,7 @@ export function RedactModal() {
                   {mode === "live" && (
                     <Button
                       size="sm"
+                      width="min"
                       variant="secondary"
                       onPress={() => setRefreshNonce((n) => n + 1)}
                     >
@@ -863,6 +867,7 @@ export function RedactModal() {
                   }}
                 >
                   <Button
+                    width="min"
                     variant="secondary"
                     size="sm"
                     disabled={isRedacting}
@@ -872,6 +877,7 @@ export function RedactModal() {
                   </Button>
                   <Button
                     testID="redact-confirm-button"
+                    width="min"
                     variant="danger"
                     size="sm"
                     loading={isRedacting}
@@ -893,11 +899,17 @@ export function RedactModal() {
               </View>
             ) : (
               <DialogFooter>
-                <Button variant="secondary" onPress={() => setOpen(false)}>
+                <Button
+                  testID="redact-cancel-button"
+                  width="min"
+                  variant="secondary"
+                  onPress={() => setOpen(false)}
+                >
                   <Text>Cancel</Text>
                 </Button>
                 <Button
                   testID="redact-submit-button"
+                  width="min"
                   variant="danger"
                   disabled={duration <= 0 || !!previewError || previewLoading}
                   onPress={() => setConfirming(true)}

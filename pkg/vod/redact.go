@@ -2,6 +2,7 @@ package vod
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -266,6 +267,7 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 type RedactVODInput struct {
 	RepoDID     string
 	VideoURI    string
+	UploadID    string
 	VideoRecord *placestream.Video
 	OldBlobCID  string
 	OldMeta     *Metafile
@@ -301,9 +303,15 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 	if in.OldMeta == nil || len(in.OldMeta.Tracks) == 0 {
 		return nil, ErrClipNotFound
 	}
-	aturi, err := syntax.ParseATURI(in.VideoURI)
-	if err != nil {
-		return nil, fmt.Errorf("parse video URI: %w", err)
+	var aturi syntax.ATURI
+	if in.VideoURI != "" {
+		var err error
+		aturi, err = syntax.ParseATURI(in.VideoURI)
+		if err != nil {
+			return nil, fmt.Errorf("parse video URI: %w", err)
+		}
+	} else if in.UploadID == "" {
+		return nil, fmt.Errorf("video URI or upload ID is required")
 	}
 
 	// Pick lowest-ID track (matching canonical segment storage order) and reference video/first track for timing.
@@ -402,6 +410,7 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 	}
 
 	var cert, keyPEM []byte
+	var err error
 	if in.Mode != constants.RedactModeBoth {
 		if mm != nil {
 			cert, keyPEM, err = mm.RedactionSigner()
@@ -560,49 +569,63 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		}
 	}
 
-	client, err := getUserXRPCClient(ctx, state, in.RepoDID)
-	if err != nil {
-		return nil, fmt.Errorf("get streamer xrpc client: %w", err)
-	}
-
 	probe := metafileToVODResult(newMeta)
-	var trackRefs []comatproto.RepoStrongRef
 	var publishedTracks []PublishedTrack
-	if probe.Video != nil {
-		ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, probe.Video.TrackID, "video", in.SigningKey, probe.Video, nil)
+	var videoURI, videoCID string
+	var updatedVideoPtr *placestream.Video
+	if in.VideoURI != "" {
+		client, err := getUserXRPCClient(ctx, state, in.RepoDID)
+		if err != nil {
+			return nil, fmt.Errorf("get streamer xrpc client: %w", err)
+		}
+		var trackRefs []comatproto.RepoStrongRef
+		if probe.Video != nil {
+			ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, probe.Video.TrackID, "video", in.SigningKey, probe.Video, nil)
+			if err != nil {
+				return nil, err
+			}
+			trackRefs = append(trackRefs, *ref)
+			publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
+		}
+		for i := range probe.Audio {
+			a := &probe.Audio[i]
+			ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, a.TrackID, "audio", in.SigningKey, nil, a)
+			if err != nil {
+				return nil, err
+			}
+			trackRefs = append(trackRefs, *ref)
+			publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
+		}
+
+		updatedVideo := *in.VideoRecord
+		updatedVideo.DurationMs = probe.DurationMS
+		updatedVideo.Source = placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				LexiconTypeID: "place.stream.media.defs#sourceTracks",
+				Tracks:        trackRefs,
+			},
+		}
+		if in.Mode != constants.RedactModeAudio {
+			if thumb, terr := generateAndUploadThumbnailAt(ctx, client, store, newCID, -1); terr == nil && thumb != nil {
+				updatedVideo.Thumb = thumb
+			}
+		}
+
+		videoURI, videoCID, err = putVideoRecordWithRkey(ctx, client, in.RepoDID, aturi.RecordKey().String(), &updatedVideo)
 		if err != nil {
 			return nil, err
 		}
-		trackRefs = append(trackRefs, *ref)
-		publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
-	}
-	for i := range probe.Audio {
-		a := &probe.Audio[i]
-		ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, a.TrackID, "audio", in.SigningKey, nil, a)
-		if err != nil {
-			return nil, err
+		updatedVideoPtr = &updatedVideo
+	} else if state != nil && in.UploadID != "" {
+		probeJSON, merr := json.Marshal(probe)
+		if merr != nil {
+			return nil, fmt.Errorf("marshal redacted upload probe: %w", merr)
 		}
-		trackRefs = append(trackRefs, *ref)
-		publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
-	}
-
-	updatedVideo := *in.VideoRecord
-	updatedVideo.DurationMs = probe.DurationMS
-	updatedVideo.Source = placestream.Video_Source{
-		MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
-			LexiconTypeID: "place.stream.media.defs#sourceTracks",
-			Tracks:        trackRefs,
-		},
-	}
-	if in.Mode != constants.RedactModeAudio {
-		if thumb, terr := generateAndUploadThumbnailAt(ctx, client, store, newCID, -1); terr == nil && thumb != nil {
-			updatedVideo.Thumb = thumb
+		if err := state.SetUploadProcessed(ctx, in.UploadID, probe.DurationMS, newCID, in.SigningKey, string(probeJSON), blobSize); err != nil {
+			return nil, fmt.Errorf("update redacted upload %s: %w", in.UploadID, err)
 		}
-	}
-
-	videoURI, videoCID, err := putVideoRecordWithRkey(ctx, client, in.RepoDID, aturi.RecordKey().String(), &updatedVideo)
-	if err != nil {
-		return nil, err
+		_ = state.SetUploadTrackURIs(ctx, in.UploadID, "")
+		_ = state.SyncDraftFromUpload(ctx, in.UploadID)
 	}
 
 	// Block direct access to the superseded CID in statedb first, then physically purge the unredacted blob + sidecars.
@@ -631,7 +654,7 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		NewBlobCID:       newCID,
 		VideoURI:         videoURI,
 		VideoCID:         videoCID,
-		VideoRecord:      &updatedVideo,
+		VideoRecord:      updatedVideoPtr,
 		Tracks:           publishedTracks,
 		BlobSize:         blobSize,
 		WallStartMs:      minWallStartMs,

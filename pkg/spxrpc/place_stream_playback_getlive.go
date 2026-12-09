@@ -246,6 +246,13 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	isInit := seg == "init"
 	if isInit {
 		data = w.InitSegment(track)
+	} else if strings.HasPrefix(seg, "init-") {
+		rev, rerr := strconv.Atoi(strings.TrimPrefix(seg, "init-"))
+		if rerr != nil || rev < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid init revision")
+		}
+		isInit = true
+		data = w.InitSegmentRev(track, rev)
 	} else {
 		seqStr := seg
 		if rIdx := strings.IndexByte(seqStr, 'r'); rIdx > 0 {

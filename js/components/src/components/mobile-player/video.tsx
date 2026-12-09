@@ -456,11 +456,23 @@ function useVideoBehavior(
 
 const VideoElement = forwardRef<
   HTMLVideoElement,
-  VideoProps & { videoRef?: React.RefObject<HTMLVideoElement | null> }
+  VideoProps & {
+    videoRef?: React.RefObject<HTMLVideoElement | null>;
+    omitSrc?: boolean;
+    suppressErrorStatus?: () => boolean;
+  }
 >((props, ref) => {
   const ingest = usePlayerStore((x) => x.ingestConnectionState !== null);
+  const setStatus = usePlayerStore((x) => x.setStatus);
   const localVideoRef = props.videoRef ?? useRef<HTMLVideoElement | null>(null);
   const { handlers: on, muted } = useVideoBehavior(localVideoRef);
+  const handleError = () => {
+    if (props.suppressErrorStatus?.()) {
+      setStatus(PlayerStatus.WAITING);
+      return;
+    }
+    on.error();
+  };
 
   const handleVideoRef = (videoElement: HTMLVideoElement | null) => {
     if (typeof ref === "function") {
@@ -478,7 +490,7 @@ const VideoElement = forwardRef<
       playsInline={true}
       ref={handleVideoRef}
       controls={false}
-      src={ingest ? undefined : props.url}
+      src={ingest || props.omitSrc ? undefined : props.url}
       muted={muted}
       crossOrigin="anonymous"
       onMouseMove={on.mousemove}
@@ -489,7 +501,7 @@ const VideoElement = forwardRef<
       onEmptied={on.emptied}
       onEncrypted={on.encrypted}
       onEnded={on.ended}
-      onError={on.error}
+      onError={handleError}
       onLoadedData={on.loadeddata}
       onLoadedMetadata={on.loadedmetadata}
       onLoadStart={on.loadstart}
@@ -532,6 +544,7 @@ export function ProgressiveWebMPlayer(props: VideoProps) {
 export function HLSPlayer(props: VideoProps) {
   const localRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const recoveringMediaRef = useRef(false);
   const setVodLevels = usePlayerStore((x) => x.setVodLevels);
   const setPlayingVODRendition = usePlayerStore(
     (x) => x.setPlayingVODRendition,
@@ -608,12 +621,18 @@ export function HLSPlayer(props: VideoProps) {
           l.height > 0 ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`;
         setPlayingVODRendition(name);
       });
+      hls.on(HlsClass.Events.FRAG_BUFFERED, () => {
+        recoveringMediaRef.current = false;
+      });
       // Before a stream is live its playlist is a 404, and a live window
       // can briefly have nothing to serve; hls.js treats both as fatal and
       // stops. Keep asking (every couple of seconds) until the stream is
       // there, so a viewer waiting on the page starts playing when it
       // begins — the same "pre-live" wait WebRTC gets from its reconnects.
       let retry: ReturnType<typeof setTimeout> | null = null;
+      let mediaErrorCount = 0;
+      let lastMediaErrorAt = 0;
+      let lastMediaErrorTime = -1;
       hls.on(HlsClass.Events.ERROR, (_, data) => {
         if (!data.fatal || hlsRef.current !== hls) return;
         if (data.type === HlsClass.ErrorTypes.NETWORK_ERROR) {
@@ -627,11 +646,57 @@ export function HLSPlayer(props: VideoProps) {
             hls.startLoad();
           }, 2000);
         } else if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
+          const now = Date.now();
+          const curTime = Number.isFinite(video.currentTime)
+            ? video.currentTime
+            : 0;
+          if (now - lastMediaErrorAt > 12000) {
+            mediaErrorCount = 0;
+          }
+          mediaErrorCount++;
+          lastMediaErrorAt = now;
+          if (mediaErrorCount === 1) {
+            recoveringMediaRef.current = true;
+            lastMediaErrorTime = curTime;
+            hls.recoverMediaError();
+          } else if (mediaErrorCount === 2) {
+            recoveringMediaRef.current = true;
+            const stuckAtSameFragment =
+              Math.abs(curTime - lastMediaErrorTime) < 3;
+            hls.swapAudioCodec();
+            hls.recoverMediaError();
+            if (mode === "live" && stuckAtSameFragment) {
+              const skipPast = () => {
+                video.removeEventListener("loadedmetadata", skipPast);
+                if (video.seekable && video.seekable.length > 0) {
+                  const sEnd = video.seekable.end(video.seekable.length - 1);
+                  video.currentTime = Math.min(
+                    Math.max(0, sEnd - 1),
+                    curTime + 2.5,
+                  );
+                }
+              };
+              video.addEventListener("loadedmetadata", skipPast);
+            }
+          } else {
+            recoveringMediaRef.current = false;
+            setStatus(PlayerStatus.ERROR);
+            if (mode === "live") {
+              if (retry) clearTimeout(retry);
+              retry = setTimeout(() => {
+                retry = null;
+                if (hlsRef.current !== hls) return;
+                mediaErrorCount = 0;
+                hls.loadSource(props.url);
+                hls.startLoad(-1);
+              }, 3000);
+            }
+          }
         }
       });
       return () => {
         if (retry) clearTimeout(retry);
+        recoveringMediaRef.current = false;
         hls.stopLoad();
         hls.destroy();
         hlsRef.current = null;
@@ -711,7 +776,16 @@ export function HLSPlayer(props: VideoProps) {
     hls.currentLevel = levelFor(hls, selectedRendition);
   }, [selectedRendition, mode]);
 
-  return <VideoElement {...props} ref={localRef} />;
+  return (
+    <VideoElement
+      {...props}
+      omitSrc={true}
+      ref={localRef}
+      suppressErrorStatus={() =>
+        hlsRef.current !== null && recoveringMediaRef.current
+      }
+    />
+  );
 }
 
 // The level a quality-menu pick pins, or -1 to leave the choice to ABR.

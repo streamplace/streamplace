@@ -55,7 +55,8 @@ type MediaManager struct {
 	liveWindowLatest map[string]time.Time
 	// prelivePlayback is, per streamer, the one playback that may play their
 	// pre-live stream; guarded by liveWindowsMut.
-	prelivePlayback map[string]prelivePlay
+	prelivePlayback  map[string]prelivePlay
+	liveWindowQueues map[string]*liveWindowFeedQueue
 	// segBuffers holds each stream's recent canonical segments in memory: the
 	// part of a stream this node can clip that no recording holds yet. Keyed
 	// by repoDID. See segment_buffer.go.

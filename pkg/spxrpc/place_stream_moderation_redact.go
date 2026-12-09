@@ -317,6 +317,8 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 	startMs, endMs := start.UnixMilli(), end.UnixMilli()
 	totalRedacted := 0
 	handledBlobs := map[string]bool{}
+	// Old blob CID -> its redacted replacement, so every upload sharing that blob is repointed.
+	replaced := map[string]*vod.RedactVODResult{}
 
 	for _, row := range videos {
 		rec, rerr := row.ToRecord()
@@ -373,6 +375,7 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 			return totalRedacted, xerr
 		}
 		handledBlobs[res.NewBlobCID] = true
+		replaced[oldBlobCID] = res
 		totalRedacted += res.RedactedSegments
 	}
 
@@ -380,7 +383,16 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 	if s.statefulDB != nil {
 		if uploads, uerr := s.statefulDB.ListUploadsForRepo(ctx, streamerDID); uerr == nil {
 			for _, u := range uploads {
-				if u.ProcessingStatus != "done" || u.ContentCID == "" || handledBlobs[u.ContentCID] {
+				if u.ProcessingStatus != "done" || u.ContentCID == "" {
+					continue
+				}
+				if prev := replaced[u.ContentCID]; prev != nil {
+					if err := vod.RepointUpload(ctx, s.statefulDB, u.ID, u.SigningKey, prev); err != nil {
+						return totalRedacted, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+					}
+					continue
+				}
+				if handledBlobs[u.ContentCID] {
 					continue
 				}
 				oldMeta, merr := s.cachedMetafile(ctx, u.ContentCID)
@@ -420,6 +432,7 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 				}
 				handledBlobs[u.ContentCID] = true
 				handledBlobs[res.NewBlobCID] = true
+				replaced[u.ContentCID] = res
 				totalRedacted += res.RedactedSegments
 			}
 		}

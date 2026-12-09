@@ -286,8 +286,20 @@ type RedactVODResult struct {
 	VideoRecord      *placestream.Video
 	Tracks           []PublishedTrack
 	BlobSize         int64
+	DurationMS       int64
+	ProbeJSON        string
 	WallStartMs      *int64
 	WallEndMs        *int64
+}
+
+// RepointUpload points an upload (and its draft) at a redacted replacement blob.
+func RepointUpload(ctx context.Context, state *statedb.StatefulDB, uploadID, signingKey string, res *RedactVODResult) error {
+	if err := state.SetUploadProcessed(ctx, uploadID, res.DurationMS, res.NewBlobCID, signingKey, res.ProbeJSON, res.BlobSize); err != nil {
+		return fmt.Errorf("update redacted upload %s: %w", uploadID, err)
+	}
+	_ = state.SetUploadTrackURIs(ctx, uploadID, "")
+	_ = state.SyncDraftFromUpload(ctx, uploadID)
+	return nil
 }
 
 // RedactVOD rewrites a root sourceTracks VOD blob with the specified range redacted ("both", "audio",
@@ -570,6 +582,19 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 	}
 
 	probe := metafileToVODResult(newMeta)
+	probeJSON, err := json.Marshal(probe)
+	if err != nil {
+		return nil, fmt.Errorf("marshal redacted probe: %w", err)
+	}
+	result := &RedactVODResult{
+		RedactedSegments: redactedCount,
+		NewBlobCID:       newCID,
+		BlobSize:         blobSize,
+		DurationMS:       probe.DurationMS,
+		ProbeJSON:        string(probeJSON),
+		WallStartMs:      minWallStartMs,
+		WallEndMs:        maxWallEndMs,
+	}
 	var publishedTracks []PublishedTrack
 	var videoURI, videoCID string
 	var updatedVideoPtr *placestream.Video
@@ -617,15 +642,9 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		}
 		updatedVideoPtr = &updatedVideo
 	} else if state != nil && in.UploadID != "" {
-		probeJSON, merr := json.Marshal(probe)
-		if merr != nil {
-			return nil, fmt.Errorf("marshal redacted upload probe: %w", merr)
+		if err := RepointUpload(ctx, state, in.UploadID, in.SigningKey, result); err != nil {
+			return nil, err
 		}
-		if err := state.SetUploadProcessed(ctx, in.UploadID, probe.DurationMS, newCID, in.SigningKey, string(probeJSON), blobSize); err != nil {
-			return nil, fmt.Errorf("update redacted upload %s: %w", in.UploadID, err)
-		}
-		_ = state.SetUploadTrackURIs(ctx, in.UploadID, "")
-		_ = state.SyncDraftFromUpload(ctx, in.UploadID)
 	}
 
 	// Block direct access to the superseded CID in statedb first, then physically purge the unredacted blob + sidecars.
@@ -649,17 +668,9 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		}
 	}
 
-	return &RedactVODResult{
-		RedactedSegments: redactedCount,
-		NewBlobCID:       newCID,
-		VideoURI:         videoURI,
-		VideoCID:         videoCID,
-		VideoRecord:      updatedVideoPtr,
-		Tracks:           publishedTracks,
-		BlobSize:         blobSize,
-		WallStartMs:      minWallStartMs,
-		WallEndMs:        maxWallEndMs,
-	}, nil
+	result.VideoURI, result.VideoCID = videoURI, videoCID
+	result.VideoRecord, result.Tracks = updatedVideoPtr, publishedTracks
+	return result, nil
 }
 
 func isValidRedactMode(mode string) bool {

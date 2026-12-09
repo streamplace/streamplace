@@ -13,6 +13,7 @@ import {
   useAuthor,
   useAvatar,
   useCameraToggle,
+  useCanClip,
   useLivestream,
   useLivestreamInfo,
   useLivestreamStore,
@@ -157,6 +158,7 @@ export function MobileUi({
   const setMuted = useSetMuted();
   const ls = useLivestream();
   const isLive = useLiveStatus();
+  const canClip = useCanClip();
   const segment = useLivestreamStore((x) => x.segment);
   const contentWarnings =
     (segment?.contentWarnings?.warnings as string[]) || [];
@@ -451,7 +453,7 @@ export function MobileUi({
                         mode !== "vod" ? px[2] : px[0],
                       ]}
                     >
-                      {mode !== "vod" && !embed && isLive && (
+                      {mode !== "vod" && !embed && isLive && canClip && (
                         <IconButton
                           testID="player-clip-button"
                           size="sm"
@@ -721,7 +723,7 @@ export function MobileUi({
             />
             <PlayerUI.VodControls>
               <View style={{ flex: 1 }} />
-              {!embed && (
+              {!embed && canClip && (
                 <IconButton
                   testID="player-clip-button"
                   size="sm"

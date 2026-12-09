@@ -18,7 +18,7 @@ type videoPlayback struct {
 	queryStart, queryEnd, start, end *int64
 }
 
-func (s *Server) gateVideo(uri, did string) error {
+func (s *Server) gateVideo(ctx context.Context, uri, did string) error {
 	if labeled, err := s.recordLabeled(uri); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	} else if labeled {
@@ -28,6 +28,9 @@ func (s *Server) gateVideo(uri, did string) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	} else if banned {
 		return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+	}
+	if err := s.gateClip(ctx, uri); err != nil {
+		return err
 	}
 	return nil
 }
@@ -64,7 +67,7 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 		return nil, errBadSession
 	}
 	uri, did := aturi.String(), aturi.Authority().String()
-	if err := s.gateVideo(uri, did); err != nil {
+	if err := s.gateVideo(ctx, uri, did); err != nil {
 		return nil, err
 	}
 	session, err := s.resolveSession(ctx, sid, did, sessionClient(c), redirect)
@@ -94,7 +97,7 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	if aturi.Authority().String() != did || aturi.Collection() != videoCollection || aturi.RecordKey().String() != rkey {
 		return nil, errBadSession
 	}
-	if err := s.gateVideo(aturi.String(), did); err != nil {
+	if err := s.gateVideo(ctx, aturi.String(), did); err != nil {
 		return nil, err
 	}
 	// VOD sessions are public-scope and unbound to an HTTP client.

@@ -31,6 +31,38 @@ export const useGetBroadcasterDID = () => {
   };
 };
 
+function isRecordNotFoundError(error: unknown): boolean {
+  const errAny = error as Record<string, any> | null | undefined;
+  if (!errAny) return false;
+  const nested =
+    typeof errAny.error === "object" && errAny.error !== null
+      ? (errAny.error as Record<string, any>)
+      : null;
+  const status: number | undefined = errAny.status ?? nested?.status;
+  if (status && status >= 500) return false;
+  const code: string | undefined =
+    typeof errAny.error === "string"
+      ? errAny.error
+      : (nested?.data?.error ?? errAny.body?.error);
+  if (code === "RecordNotFound" || status === 404) return true;
+  const msg = [
+    errAny.message,
+    nested?.message,
+    nested?.data?.error,
+    nested?.data?.message,
+    errAny.body?.message,
+  ]
+    .filter((s): s is string => typeof s === "string")
+    .join(" ")
+    .toLowerCase();
+  return (
+    msg.includes("recordnotfound") ||
+    msg.includes("record not found") ||
+    msg.includes("could not locate record") ||
+    msg.includes("mst: not found")
+  );
+}
+
 export const useSaveContentMetadata = () => {
   const pdsAgent = usePDSAgent();
   const did = useDID();
@@ -60,13 +92,7 @@ export const useSaveContentMetadata = () => {
       return contentMetadata;
     } catch (error) {
       // If record doesn't exist, create it
-      if (
-        error instanceof Error &&
-        (error.message?.includes("not found") ||
-          error.message?.includes("RecordNotFound") ||
-          error.message?.includes("mst: not found") ||
-          (error as any)?.status === 404)
-      ) {
+      if (isRecordNotFoundError(error)) {
         const createResult = await pdsAgent.client.create(
           place.stream.metadata.configuration,
           metadataRecord,
@@ -122,8 +148,7 @@ export const useGetContentMetadata = () => {
       setContentMetadata(contentMetadata);
       return contentMetadata;
     } catch (error) {
-      // Handle record not found - this is normal for new users
-      if ((error as { error?: string })?.error === "RecordNotFound") {
+      if (isRecordNotFoundError(error)) {
         return null;
       }
       throw error;

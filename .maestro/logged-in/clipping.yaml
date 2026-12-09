@@ -184,5 +184,55 @@ appId: ${APP_ID}
     timeout: 30000
 - takeScreenshot: clip-live-watch
 
-# --- 4. Verify all three clip records stored in the PDS ---
+# --- 4. Gate ("delete") the live clip via place.stream.clip.gate ---
+- tapOn:
+    id: "vod-delete-clip-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "vod-confirm-delete-clip-button"
+    timeout: 15000
+- tapOn:
+    id: "vod-confirm-delete-clip-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "vod-clip-deleted-banner"
+    timeout: 15000
+- takeScreenshot: clip-gated-deleted
+
+# --- 5. Toggle VOD clipping policy Off and back to Everyone ---
+- openLink: ${APP_ID}://${output.watchPath}
+- extendedWaitUntil:
+    visible:
+      id: "vod-clip-policy-button"
+    timeout: 30000
+- tapOn:
+    id: "vod-clip-policy-button"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    text: "Off"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    id: "vod-save-clip-policy-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    notVisible:
+      id: "vod-clip-button"
+    timeout: 15000
+- tapOn:
+    id: "vod-clip-policy-button"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    text: "Everyone"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    id: "vod-save-clip-policy-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "vod-clip-button"
+    timeout: 15000
+
+# --- 6. Verify clip records, place.stream.clip.gate, list hiding, and HLS 403 ---
 - runScript: clipping.js

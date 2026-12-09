@@ -8,6 +8,7 @@ export const MODERATION_PERMISSION_COLLECTION =
 
 export interface ModerationPermissions {
   canBan: boolean;
+  canClip: boolean;
   canHide: boolean;
   canPin: boolean;
   canManageLivestream: boolean;
@@ -112,6 +113,7 @@ export function moderationPermissionsFor(
   if (isOwner || !userDid || !streamerDid) {
     return {
       canBan: isOwner,
+      canClip: isOwner,
       canHide: isOwner,
       canPin: isOwner,
       canManageLivestream: isOwner,
@@ -135,6 +137,7 @@ export function moderationPermissionsFor(
 
   return {
     canBan: granted.has("ban"),
+    canClip: granted.has("clip"),
     canHide: granted.has("hide"),
     canPin: granted.has("message.pin"),
     canManageLivestream: granted.has("livestream.manage"),

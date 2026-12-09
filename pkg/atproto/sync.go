@@ -1185,6 +1185,37 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return fmt.Errorf("failed to create VOD gate: %w", err)
 		}
 
+	case *placestream.ClipGate:
+		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to sync bluesky repo: %w", err)
+		}
+		if r == nil {
+			return nil
+		}
+		hiddenClip := rec.HiddenClip
+		if parsed, perr := syntax.ParseATURI(hiddenClip); perr == nil {
+			if _, derr := parsed.Authority().AsDID(); derr != nil {
+				if targetRepo, rerr := atsync.Model.GetRepoByHandleOrDID(parsed.Authority().String()); rerr == nil && targetRepo != nil {
+					hiddenClip = fmt.Sprintf("at://%s/%s/%s", targetRepo.DID, parsed.Collection(), parsed.RecordKey())
+				}
+			}
+		}
+		log.Debug(ctx, "creating clip gate", "userDID", userDID, "hiddenClip", hiddenClip)
+		gate := &model.ClipGate{
+			URI:        aturi.String(),
+			RKey:       rkey.String(),
+			RepoDID:    userDID,
+			HiddenClip: hiddenClip,
+			CID:        cid,
+			CreatedAt:  now,
+			Repo:       repo,
+		}
+		err = atsync.Model.CreateClipGate(ctx, gate)
+		if err != nil && !errors.Is(err, model.ErrAlreadyIndexed) {
+			return fmt.Errorf("failed to create clip gate: %w", err)
+		}
+
 	default:
 		log.Debug(ctx, "unhandled record type", "type", reflect.TypeOf(rec))
 	}

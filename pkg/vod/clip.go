@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
@@ -29,10 +30,11 @@ var (
 // clipPart is one canonical segment: bytes held in memory, or a byte range of
 // a completed recording object.
 type clipPart struct {
-	startMs   int64
-	data      []byte
-	key       string
-	off, size int64
+	startMs        int64
+	clippingPolicy string
+	data           []byte
+	key            string
+	off, size      int64
 }
 
 // Clip is a stream between two instants, as the canonical segments starting
@@ -93,13 +95,75 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 		if ms < fromMs || ms > toMs || recorded[ms] || (!seg.Published && !moderation) {
 			continue
 		}
-		c.parts = append(c.parts, clipPart{startMs: ms, data: seg.Data, size: int64(len(seg.Data))})
+		c.parts = append(c.parts, clipPart{startMs: ms, clippingPolicy: seg.ClippingPolicy, data: seg.Data, size: int64(len(seg.Data))})
 	}
 	sort.SliceStable(c.parts, func(i, j int) bool { return c.parts[i].startMs < c.parts[j].startMs })
 	if len(c.parts) == 0 {
 		return nil, ErrClipNotFound
 	}
 	return c, nil
+}
+
+// RestrictiveClippingPolicy returns the stricter of two clipping policy values ("off" > "mods" > "everyone").
+func RestrictiveClippingPolicy(a, b string) string {
+	rank := func(p string) int {
+		switch p {
+		case constants.ClippingPolicyOff:
+			return 2
+		case constants.ClippingPolicyMods:
+			return 1
+		default:
+			return 0
+		}
+	}
+	if rank(b) > rank(a) {
+		return b
+	}
+	if a == "" {
+		return constants.DefaultClippingPolicy
+	}
+	return a
+}
+
+// ClippingPolicy resolves the most restrictive S2PA-burned clipping policy across every segment in c.
+func (c *Clip) ClippingPolicy(ctx context.Context) (string, error) {
+	effective := constants.DefaultClippingPolicy
+	opened := map[string]blob.Reader{}
+	var closers []io.Closer
+	defer func() { closeAll(closers) }()
+
+	for i := range c.parts {
+		p := &c.parts[i]
+		policy := p.clippingPolicy
+		if policy == "" {
+			var buf []byte
+			if p.key == "" {
+				buf = p.data
+			} else if c.store != nil {
+				r, ok := opened[p.key]
+				if !ok {
+					var err error
+					r, err = c.store.Open(ctx, p.key)
+					if err != nil {
+						return "", fmt.Errorf("open recording %s: %w", p.key, err)
+					}
+					opened[p.key] = r
+					closers = append(closers, r)
+				}
+				buf = make([]byte, p.size)
+				if _, err := r.ReadAt(buf, p.off); err != nil && !errors.Is(err, io.EOF) {
+					return "", fmt.Errorf("read recording %s: %w", p.key, err)
+				}
+			}
+			policy = media.ExtractSegmentClippingPolicy(ctx, buf)
+			p.clippingPolicy = policy
+		}
+		effective = RestrictiveClippingPolicy(effective, policy)
+		if effective == constants.ClippingPolicyOff {
+			return effective, nil
+		}
+	}
+	return effective, nil
 }
 
 // checkOpenRecording fails with ErrClipUnavailable when the range reaches into

@@ -23,6 +23,8 @@ type MetadataDistributionPolicy struct {
 	AllowGenAiTraining *bool `json:"allowGenAiTraining,omitempty"`
 	// allowedBroadcasters: List of did:webs of the broadcasters you want to allow to distribute your content. "*" allows anyone. Starting a line with a "!" bans that broadcaster.
 	AllowedBroadcasters []string `json:"allowedBroadcasters,omitempty"`
+	// clippingPolicy: Who may create clips from this content: 'everyone' (any signed-in user; default when undeclared), 'mods' (only the creator and moderators holding the 'clip' permission), or 'off' (clipping disabled). Stamped into every minted segment's S2PA manifest.
+	ClippingPolicy *string `json:"clippingPolicy,omitempty"`
 	// deleteAfter: Duration in seconds after which segments should be deleted. Each segment will expire N seconds after its creation time. -1 to allow indefinite archival.
 	DeleteAfter *int64 `json:"deleteAfter,omitempty"`
 }

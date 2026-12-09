@@ -26,7 +26,8 @@ func (s *Server) handlePlaceStreamLiveGetClip(ctx context.Context, end string, s
 // is how a third-party app holding the rpc scope calls it through its PDS.
 func (s *Server) HandleGetClip(c echo.Context) error {
 	ctx := c.Request().Context()
-	if GetCaller(ctx) == nil {
+	caller := GetCaller(ctx)
+	if caller == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "AuthenticationRequired")
 	}
 	start, err := time.Parse(time.RFC3339, c.QueryParam("start"))
@@ -58,6 +59,13 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	policy, err := clip.ClippingPolicy(ctx)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if err := s.checkClipAllowed(ctx, caller.DID, did, policy); err != nil {
+		return err
 	}
 	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
 	if s.mm != nil {

@@ -34,6 +34,7 @@ import (
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -89,6 +90,9 @@ type Input struct {
 	// "s3://bucket/key" URL) the upload landed at. Translated to a
 	// Store key via Store.ParseLocation.
 	Location string
+	// Metadata is the uploader's place.stream.metadata.configuration at processing
+	// time, stamped into the signed VOD's S2PA segment manifests.
+	Metadata *placestream.MetadataConfiguration
 }
 
 // StagingPrefix is where in-progress VOD outputs land before being
@@ -156,7 +160,7 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 	defer close(progressDone)
 	go reportProgress(ctx, state, in.UploadID, counter, size, progressDone, 2*time.Second)
 
-	res, err := buildContentBlob(ctx, span, store, src, size, stagingKey, counter, func(pct int) {
+	res, err := buildContentBlob(ctx, span, store, src, size, stagingKey, in.RepoDID, in.Metadata, counter, func(pct int) {
 		_ = state.SetUploadProgress(ctx, in.UploadID, pct)
 	})
 	if err != nil {
@@ -211,7 +215,7 @@ type ImportResult struct {
 // buildContentBlob runs src through the pipeline into store: staged fragments,
 // flat header, content blob at BlobsPrefix+<cid>.mp4, and the metafile. counter
 // tallies bytes written (for a progress reporter); progress is told 85/90/95.
-func buildContentBlob(ctx context.Context, span trace.Span, store blob.Store, src io.ReaderAt, size int64, stagingKey string, counter *countingWriter, progress func(pct int)) (*ImportResult, error) {
+func buildContentBlob(ctx context.Context, span trace.Span, store blob.Store, src io.ReaderAt, size int64, stagingKey, repoDID string, metadata *placestream.MetadataConfiguration, counter *countingWriter, progress func(pct int)) (*ImportResult, error) {
 	staging, err := store.NewWriter(ctx, stagingKey, "video/mp4")
 	if err != nil {
 		recordErr(span, stageStaging, err)
@@ -226,7 +230,7 @@ func buildContentBlob(ctx context.Context, span trace.Span, store blob.Store, sr
 	// used to C2PA-sign every segment, and dropped when this function
 	// returns — so once the upload is processed nobody can mint more
 	// signatures under its did:key.
-	signer, err := newUploadSigner(time.Now())
+	signer, err := newUploadSignerWithMetadata(time.Now(), repoDID, metadata)
 	if err != nil {
 		recordErr(span, stageSigner, err)
 		return nil, fmt.Errorf("create upload signer: %w", err)
@@ -312,6 +316,7 @@ func buildContentBlob(ctx context.Context, span trace.Span, store blob.Store, sr
 
 	metafile := metaBuilder.Finalize(muxlCID, fragSize)
 	metafile.FlatHeaderSize = int64(len(flatHeader))
+	populateMetafileFromStore(ctx, store, muxlCID, metafile)
 	if err := runVODStage(ctx, stageMetafile, func(ctx context.Context) error {
 		return writeMetafile(ctx, store, muxlCID, metafile)
 	}); err != nil {

@@ -88,6 +88,11 @@
               "maxLength": 640,
               "maxGraphemes": 64
             }
+          },
+          "clippingPolicy": {
+            "type": "string",
+            "enum": ["everyone", "mods", "off"],
+            "description": "Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies."
           }
         }
       }

@@ -32,10 +32,11 @@ type PublishedTrack struct {
 
 // PublishClipResult carries the published place.stream.video identity and any tracks created for it.
 type PublishClipResult struct {
-	URI    string
-	CID    string
-	Record *placestream.Video
-	Tracks []PublishedTrack
+	URI               string
+	CID               string
+	Record            *placestream.Video
+	Tracks            []PublishedTrack
+	SourceStreamerDID string
 }
 
 // PublishVODClip writes a zero-copy sourceClip place.stream.video record into callerDID's repo.
@@ -73,7 +74,7 @@ func PublishVODClip(ctx context.Context, state *statedb.StatefulDB, store blob.S
 
 // PublishLiveClip materializes a livestream Clip into the playback blob store (preserving live C2PA signatures)
 // and publishes media.origin, media.track, and place.stream.video records.
-func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, callerDID, streamerDID, signingKey string, clip *Clip, title, description string) (*PublishClipResult, error) {
+func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, callerDID, streamerDID, signingKey string, livestreamRef *comatproto.RepoStrongRef, clip *Clip, title, description string) (*PublishClipResult, error) {
 	client, err := getUserXRPCClient(ctx, state, callerDID)
 	if err != nil {
 		return nil, fmt.Errorf("get user xrpc client: %w", err)
@@ -137,9 +138,15 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 	if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, contentKey); err != nil {
 		return nil, fmt.Errorf("assemble clip content blob: %w", err)
 	}
+	rkey := spid.TIDClock.Next().String()
+	clipURI := fmt.Sprintf("at://%s/%s/%s", callerDID, constants.PLACE_STREAM_VIDEO, rkey)
 	metafile := mb.Finalize(muxlCID, fragSize)
 	metafile.FlatHeaderSize = int64(len(flatHeader))
 	metafile.SourceDID = streamerDID
+	metafile.SourceSigningKey = signingKey
+	metafile.IsClip = true
+	metafile.ClipURI = clipURI
+	populateMetafileFromStore(ctx, store, muxlCID, metafile)
 	if err := writeMetafile(ctx, store, muxlCID, metafile); err != nil {
 		return nil, fmt.Errorf("write clip metafile: %w", err)
 	}
@@ -184,21 +191,33 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 			Tracks:        trackRefs,
 		},
 	}
+	if livestreamRef != nil && livestreamRef.Uri != "" && livestreamRef.Cid != "" {
+		refCopy := *livestreamRef
+		video.Connections = []placestream.Video_Connections_Elem{
+			{
+				Video_Connection: &placestream.Video_Connection{
+					LexiconTypeID: "place.stream.video#connection",
+					Ref:           &refCopy,
+				},
+			},
+		}
+	}
 	if thumb, terr := generateAndUploadThumbnailAt(ctx, client, store, muxlCID, -1); terr != nil {
 		log.Warn(ctx, "publishLiveClip: thumbnail generation failed; publishing without thumb", "error", terr)
 	} else {
 		video.Thumb = thumb
 	}
 
-	uri, cid, err := putVideoRecord(ctx, client, callerDID, video)
+	uri, cid, err := putVideoRecordWithRkey(ctx, client, callerDID, rkey, video)
 	if err != nil {
 		return nil, err
 	}
 	return &PublishClipResult{
-		URI:    uri,
-		CID:    cid,
-		Record: video,
-		Tracks: publishedTracks,
+		URI:               uri,
+		CID:               cid,
+		Record:            video,
+		Tracks:            publishedTracks,
+		SourceStreamerDID: streamerDID,
 	}, nil
 }
 
@@ -269,7 +288,10 @@ func buildClipVideoRecord(title, description string, durationMS int64) *placestr
 }
 
 func putVideoRecord(ctx context.Context, client XRPCClient, did string, video *placestream.Video) (string, string, error) {
-	rkey := spid.TIDClock.Next().String()
+	return putVideoRecordWithRkey(ctx, client, did, spid.TIDClock.Next().String(), video)
+}
+
+func putVideoRecordWithRkey(ctx context.Context, client XRPCClient, did, rkey string, video *placestream.Video) (string, string, error) {
 	inp := comatproto.RepoPutRecord_Input{
 		Collection: constants.PLACE_STREAM_VIDEO,
 		Record:     &glex.LexiconTypeDecoder{Val: video},

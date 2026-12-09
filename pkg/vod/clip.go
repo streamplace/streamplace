@@ -104,23 +104,38 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 	return c, nil
 }
 
+func clippingPolicyRank(p string) int {
+	switch p {
+	case constants.ClippingPolicyOff:
+		return 2
+	case constants.ClippingPolicyMods:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // RestrictiveClippingPolicy returns the stricter of two clipping policy values ("off" > "mods" > "everyone").
 func RestrictiveClippingPolicy(a, b string) string {
-	rank := func(p string) int {
-		switch p {
-		case constants.ClippingPolicyOff:
-			return 2
-		case constants.ClippingPolicyMods:
-			return 1
-		default:
-			return 0
-		}
-	}
-	if rank(b) > rank(a) {
+	if clippingPolicyRank(b) > clippingPolicyRank(a) {
 		return b
 	}
 	if a == "" {
 		return constants.DefaultClippingPolicy
+	}
+	return a
+}
+
+// PermissiveClippingPolicy returns the more permissive of two clipping policy values ("everyone" < "mods" < "off").
+func PermissiveClippingPolicy(a, b string) string {
+	if a == "" {
+		a = constants.DefaultClippingPolicy
+	}
+	if b == "" {
+		b = constants.DefaultClippingPolicy
+	}
+	if clippingPolicyRank(b) < clippingPolicyRank(a) {
+		return b
 	}
 	return a
 }
@@ -159,11 +174,52 @@ func (c *Clip) ClippingPolicy(ctx context.Context) (string, error) {
 			p.clippingPolicy = policy
 		}
 		effective = RestrictiveClippingPolicy(effective, policy)
-		if effective == constants.ClippingPolicyOff {
-			return effective, nil
-		}
 	}
 	return effective, nil
+}
+
+// FilterTrailingAllowedParts trims c to the latest contiguous suffix of segments whose
+// S2PA-burned clippingPolicy satisfies allow. If the newest segment in c is disallowed,
+// that error is returned immediately so active restrictions are enforced strictly while
+// an earlier restricted prefix does not poison subsequent live buffer requests.
+func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy string) error) (*Clip, error) {
+	if len(c.parts) == 0 {
+		return nil, ErrClipNotFound
+	}
+	if _, err := c.ClippingPolicy(ctx); err != nil {
+		return nil, err
+	}
+	firstAllowed := len(c.parts)
+	var lastErr error
+	for i := len(c.parts) - 1; i >= 0; i-- {
+		pol := c.parts[i].clippingPolicy
+		if pol == "" {
+			pol = constants.DefaultClippingPolicy
+		}
+		if err := allow(pol); err != nil {
+			lastErr = err
+			break
+		}
+		firstAllowed = i
+	}
+	if firstAllowed == len(c.parts) {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, ErrClipNotFound
+	}
+	return c.SliceParts(firstAllowed, len(c.parts)-firstAllowed)
+}
+
+// SliceParts returns a sub-Clip over [firstIdx, firstIdx+count) parts of c.
+func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
+	if firstIdx < 0 || count <= 0 || firstIdx >= len(c.parts) {
+		return nil, ErrClipNotFound
+	}
+	end := min(len(c.parts), firstIdx+count)
+	sub := make([]clipPart, end-firstIdx)
+	copy(sub, c.parts[firstIdx:end])
+	return &Clip{store: c.store, parts: sub}, nil
 }
 
 // checkOpenRecording fails with ErrClipUnavailable when the range reaches into

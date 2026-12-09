@@ -159,6 +159,7 @@ type Model interface {
 	DeleteVideo(ctx context.Context, uri string) error
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
 	GetVideoRowByURI(ctx context.Context, uri string) (*Video, error)
+	GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error)
 	GetLatestVideosForRepo(ctx context.Context, repoDID string, limit int) ([]*Video, error)
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error

@@ -60,13 +60,17 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	policy, err := clip.ClippingPolicy(ctx)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
+		return s.checkClipAllowed(ctx, caller.DID, did, policy)
+	})
+	if ferr != nil {
+		var he *echo.HTTPError
+		if errors.As(ferr, &he) {
+			return he
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
 	}
-	if err := s.checkClipAllowed(ctx, caller.DID, did, policy); err != nil {
-		return err
-	}
+	clip = filtered
 	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
 	if s.mm != nil {
 		s.mm.RetainSegments(did, 10*time.Minute)

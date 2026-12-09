@@ -34,7 +34,7 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	streamerDID, policy := s.effectiveVideoClippingPolicy(ctx, playback.did, videoRec, playback.meta)
+	streamerDID, policy := s.effectiveVideoRangeClippingPolicy(ctx, playback.did, videoRec, playback.meta, playback.start, playback.end, true)
 	if err := s.checkClipAllowed(ctx, caller.DID, streamerDID, policy); err != nil {
 		return err
 	}
@@ -76,26 +76,7 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 }
 
 func clipSegmentRange(meta *vod.Metafile, startMS, endMS *int64) (int, int, bool) {
-	if meta == nil {
-		return 0, 0, false
-	}
-	var ref *vod.MetafileTrack
-	for tid := range meta.Tracks {
-		tr := meta.Tracks[tid]
-		if tr.Type == "video" && len(tr.Segments) > 0 {
-			ref = &tr
-			break
-		}
-	}
-	if ref == nil {
-		for tid := range meta.Tracks {
-			tr := meta.Tracks[tid]
-			if len(tr.Segments) > 0 {
-				ref = &tr
-				break
-			}
-		}
-	}
+	ref := referenceMetafileTrack(meta)
 	if ref == nil {
 		return 0, 0, false
 	}

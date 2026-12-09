@@ -138,14 +138,11 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 	if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, contentKey); err != nil {
 		return nil, fmt.Errorf("assemble clip content blob: %w", err)
 	}
-	rkey := spid.TIDClock.Next().String()
-	clipURI := fmt.Sprintf("at://%s/%s/%s", callerDID, constants.PLACE_STREAM_VIDEO, rkey)
 	metafile := mb.Finalize(muxlCID, fragSize)
 	metafile.FlatHeaderSize = int64(len(flatHeader))
 	metafile.SourceDID = streamerDID
 	metafile.SourceSigningKey = signingKey
 	metafile.IsClip = true
-	metafile.ClipURI = clipURI
 	populateMetafileFromStore(ctx, store, muxlCID, metafile)
 	if err := writeMetafile(ctx, store, muxlCID, metafile); err != nil {
 		return nil, fmt.Errorf("write clip metafile: %w", err)
@@ -208,7 +205,7 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 		video.Thumb = thumb
 	}
 
-	uri, cid, err := putVideoRecordWithRkey(ctx, client, callerDID, rkey, video)
+	uri, cid, err := putVideoRecord(ctx, client, callerDID, video)
 	if err != nil {
 		return nil, err
 	}
@@ -288,14 +285,10 @@ func buildClipVideoRecord(title, description string, durationMS int64) *placestr
 }
 
 func putVideoRecord(ctx context.Context, client XRPCClient, did string, video *placestream.Video) (string, string, error) {
-	return putVideoRecordWithRkey(ctx, client, did, spid.TIDClock.Next().String(), video)
-}
-
-func putVideoRecordWithRkey(ctx context.Context, client XRPCClient, did, rkey string, video *placestream.Video) (string, string, error) {
 	inp := comatproto.RepoPutRecord_Input{
 		Collection: constants.PLACE_STREAM_VIDEO,
 		Record:     &glex.LexiconTypeDecoder{Val: video},
-		Rkey:       rkey,
+		Rkey:       spid.TIDClock.Next().String(),
 		Repo:       did,
 	}
 	var out comatproto.RepoPutRecord_Output

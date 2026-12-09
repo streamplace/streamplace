@@ -111,10 +111,6 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if s.cli != nil && s.model != nil {
 		_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), resolved.blobCID, meta.FlatHeaderSize+meta.BlobSize, "video/mp4")
 	}
-	streamerDID, policy := s.effectiveVideoClippingPolicy(ctx, ownerDID, videoRec, meta)
-	if err := s.checkClipAllowed(ctx, callerDID, streamerDID, policy); err != nil {
-		return nil, err
-	}
 
 	// Flatten clip-of-clip onto the root sourceTracks video so playback stays 1-hop.
 	rootURI := uri
@@ -133,6 +129,11 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs exceeds source video duration")
 		}
 		absEnd = videoRec.DurationMs
+	}
+
+	streamerDID, policy := s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &absStart, &absEnd, true)
+	if err := s.checkClipAllowed(ctx, callerDID, streamerDID, policy); err != nil {
+		return nil, err
 	}
 
 	title := strings.TrimSpace(deref(body.Title))

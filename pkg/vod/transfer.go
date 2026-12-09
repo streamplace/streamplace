@@ -415,7 +415,7 @@ func populateMetafileFromStore(ctx context.Context, store blob.Store, cid string
 }
 
 // populateMetafileSource extracts the C2PA-signed creator DID, signing key, and
-// burned clippingPolicy from the first canonical segment of a content blob.
+// per-segment S2PA clippingPolicy across every canonical segment of a content blob.
 func populateMetafileSource(ctx context.Context, r io.ReaderAt, totalSize int64, meta *Metafile) {
 	var first *MetafileTrack
 	var firstID string
@@ -426,38 +426,62 @@ func populateMetafileSource(ctx context.Context, r io.ReaderAt, totalSize int64,
 		}
 		if firstID == "" || len(tid) < len(firstID) || (len(tid) == len(firstID) && tid < firstID) {
 			firstID = tid
-			first = &tr
+			tCopy := tr
+			first = &tCopy
 		}
 	}
 	if first == nil {
 		return
 	}
-	segStart := meta.FlatHeaderSize + first.Segments[0].Offset
-	segEnd := totalSize
-	if len(first.Segments) > 1 {
-		segEnd = meta.FlatHeaderSize + first.Segments[1].Offset
-	}
 	const maxInspectBytes = 32 * 1024 * 1024
-	if segStart < 0 || segEnd <= segStart || segEnd > totalSize || segEnd-segStart > maxInspectBytes {
-		return
+	needPolicies := !meta.HasSegmentClippingPolicies()
+	limit := 1
+	if needPolicies {
+		limit = len(first.Segments)
 	}
-	buf := make([]byte, segEnd-segStart)
-	if _, err := r.ReadAt(buf, segStart); err != nil && !errors.Is(err, io.EOF) {
-		return
-	}
-	if cp := media.ExtractSegmentClippingPolicy(ctx, buf); cp != "" && meta.ClippingPolicy == "" {
-		meta.ClippingPolicy = cp
-	}
-	valid, err := media.ValidateMP4MediaC2PA(ctx, buf)
-	if err != nil || valid == nil || valid.Meta == nil || valid.Pub == nil {
-		return
-	}
-	if valid.Meta.Creator != "" && !strings.HasPrefix(valid.Meta.Creator, "did:key:") {
-		if meta.SourceDID == "" {
-			meta.SourceDID = valid.Meta.Creator
+	summaryPolicy := ""
+	for i := 0; i < limit && i < len(first.Segments); i++ {
+		segStart := meta.FlatHeaderSize + first.Segments[i].Offset
+		segEnd := totalSize
+		if i+1 < len(first.Segments) {
+			segEnd = meta.FlatHeaderSize + first.Segments[i+1].Offset
 		}
-		if meta.SourceSigningKey == "" {
-			meta.SourceSigningKey = valid.Pub.DIDKey()
+		if segStart < 0 || segEnd <= segStart || segEnd > totalSize || segEnd-segStart > maxInspectBytes {
+			continue
 		}
+		buf := make([]byte, segEnd-segStart)
+		if _, err := r.ReadAt(buf, segStart); err != nil && !errors.Is(err, io.EOF) {
+			continue
+		}
+		if needPolicies {
+			if cp := media.ExtractSegmentClippingPolicy(ctx, buf); cp != "" {
+				for tid, tr := range meta.Tracks {
+					if i < len(tr.Segments) {
+						tr.Segments[i].ClippingPolicy = cp
+						meta.Tracks[tid] = tr
+					}
+				}
+				if summaryPolicy == "" {
+					summaryPolicy = cp
+				} else {
+					summaryPolicy = PermissiveClippingPolicy(summaryPolicy, cp)
+				}
+			}
+		}
+		if i == 0 && (meta.SourceDID == "" || meta.SourceSigningKey == "") {
+			if valid, err := media.ValidateMP4MediaC2PA(ctx, buf); err == nil && valid != nil && valid.Meta != nil && valid.Pub != nil {
+				if valid.Meta.Creator != "" && !strings.HasPrefix(valid.Meta.Creator, "did:key:") {
+					if meta.SourceDID == "" {
+						meta.SourceDID = valid.Meta.Creator
+					}
+					if meta.SourceSigningKey == "" {
+						meta.SourceSigningKey = valid.Pub.DIDKey()
+					}
+				}
+			}
+		}
+	}
+	if summaryPolicy != "" {
+		meta.ClippingPolicy = summaryPolicy
 	}
 }

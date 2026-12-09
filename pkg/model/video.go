@@ -43,6 +43,10 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 	if rec.Source.MediaDefs_SourceClip != nil {
 		parentURI, err := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video)
 		if err == nil {
+			var parentRow Video
+			if perr := m.DB.Select("source_streamer_did").Where("uri = ?", parentURI.String()).First(&parentRow).Error; perr == nil && parentRow.SourceStreamerDID != "" {
+				return parentRow.SourceStreamerDID
+			}
 			if did, derr := parentURI.Authority().AsDID(); derr == nil {
 				return did.String()
 			}
@@ -119,6 +123,17 @@ func (m *DBModel) GetVideoRowByURI(ctx context.Context, uri string) (*Video, err
 		return nil, fmt.Errorf("get video row by uri: %w", err)
 	}
 	return &v, nil
+}
+
+func (m *DBModel) GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error) {
+	if len(repoDIDs) == 0 {
+		return nil, nil
+	}
+	var out []*Video
+	if err := m.DB.WithContext(ctx).Where("repo_did IN ?", repoDIDs).Find(&out).Error; err != nil {
+		return nil, fmt.Errorf("list videos for repos: %w", err)
+	}
+	return out, nil
 }
 
 func (m *DBModel) GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error) {

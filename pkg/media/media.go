@@ -530,12 +530,14 @@ func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
 	if err != nil || len(segs) == 0 {
 		return ""
 	}
-	cfg := extractMetadataConfiguration(&segs[0].Manifest)
-	if cfg == nil || cfg.DistributionPolicy == nil || cfg.DistributionPolicy.ClippingPolicy == nil {
-		return ""
-	}
-	if cp := *cfg.DistributionPolicy.ClippingPolicy; IsValidClippingPolicy(cp) {
-		return cp
+	for i := range segs {
+		cfg := extractMetadataConfiguration(&segs[i].Manifest)
+		if cfg == nil || cfg.DistributionPolicy == nil || cfg.DistributionPolicy.ClippingPolicy == nil {
+			continue
+		}
+		if cp := *cfg.DistributionPolicy.ClippingPolicy; IsValidClippingPolicy(cp) {
+			return cp
+		}
 	}
 	return ""
 }

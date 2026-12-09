@@ -92,6 +92,9 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	if err := s.gateVideoBlob(ctx, cid); err != nil {
 		return err
 	}
+	if err := s.gateDirectClipBlob(ctx, cid, did); err != nil {
+		return err
+	}
 
 	if s.playbackStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
@@ -135,36 +138,142 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 			}
 			return err
 		}
-		if meta != nil && meta.SourceDID != "" {
-			verifiedSource := true
-			if meta.SourceSigningKey != "" {
-				if s.ATSync != nil {
-					_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
-				}
-				hasKey, kerr := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
-				if kerr != nil {
-					log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", kerr)
-					return echo.NewHTTPError(http.StatusInternalServerError, kerr.Error())
-				}
-				verifiedSource = hasKey
-			}
-			if verifiedSource {
-				if banned, err := s.accountBanned(meta.SourceDID); err != nil {
-					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-				} else if banned {
-					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-				}
-				if meta.IsClip && meta.ClipURI != "" && s.model != nil {
-					if gated, gerr := s.model.IsClipGated(ctx, meta.ClipURI, meta.SourceDID); gerr != nil {
-						return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
-					} else if gated {
-						return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
-					}
-				}
+		sourceDID, serr := s.verifiedMetaSourceDID(ctx, meta)
+		if serr != nil {
+			return serr
+		}
+		if sourceDID != "" {
+			if banned, err := s.accountBanned(sourceDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 			}
 		}
 	}
 	return nil
+}
+
+func (s *Server) verifiedMetaSourceDID(ctx context.Context, meta *vod.Metafile) (string, error) {
+	if meta == nil || meta.SourceDID == "" {
+		return "", nil
+	}
+	if meta.SourceSigningKey != "" {
+		if s.ATSync != nil {
+			_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
+		}
+		hasKey, err := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
+		if err != nil {
+			log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", err)
+			return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if !hasKey {
+			return "", nil
+		}
+	}
+	return meta.SourceDID, nil
+}
+
+// gateDirectClipBlob enforces record-specific clip gates on direct getVideoBlob?cid=...&did=...
+// requests without storing a single ClipURI on a shared content-addressed metafile: when two clip
+// records reference the same content hash, hiding one rejects that record while leaving any ungated
+// clip record playable.
+func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error {
+	if s.playbackStore == nil || s.model == nil {
+		return nil
+	}
+	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if len(tracks) == 0 {
+		return nil
+	}
+	meta, err := s.cachedMetafile(ctx, cid)
+	if err != nil {
+		var he *echo.HTTPError
+		if errors.As(err, &he) && he.Code == http.StatusNotFound {
+			return nil
+		}
+		return err
+	}
+	if meta == nil || !meta.IsClip {
+		return nil
+	}
+	sourceDID, err := s.verifiedMetaSourceDID(ctx, meta)
+	if err != nil {
+		return err
+	}
+	if sourceDID == "" {
+		return nil
+	}
+	trackSet := make(map[string]bool, len(tracks))
+	repoSet := map[string]bool{did: true}
+	repos := []string{did}
+	for _, tr := range tracks {
+		trackSet[tr.URI] = true
+		if !repoSet[tr.RepoDID] {
+			repoSet[tr.RepoDID] = true
+			repos = append(repos, tr.RepoDID)
+		}
+	}
+	videos, err := s.model.GetVideosForRepos(ctx, repos)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	rootClipUngated := map[string]bool{}
+	anyRootClip := false
+	for _, v := range videos {
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceTracks == nil {
+			continue
+		}
+		matchesBlob := false
+		for _, ref := range rec.Source.MediaDefs_SourceTracks.Tracks {
+			if trackSet[ref.Uri] {
+				matchesBlob = true
+				break
+			}
+		}
+		if !matchesBlob {
+			continue
+		}
+		anyRootClip = true
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, sourceDID)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		rootClipUngated[v.URI] = !gated
+	}
+	if !anyRootClip {
+		return nil
+	}
+	for _, v := range videos {
+		if v.RepoDID != did {
+			continue
+		}
+		if ungated, ok := rootClipUngated[v.URI]; ok && ungated {
+			return nil
+		}
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceClip == nil {
+			continue
+		}
+		parentURI := rec.Source.MediaDefs_SourceClip.Video
+		if pNorm, nerr := s.normalizeURI(ctx, parentURI); nerr == nil {
+			parentURI = pNorm.String()
+		}
+		if !rootClipUngated[parentURI] {
+			continue
+		}
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, sourceDID)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		if !gated {
+			return nil
+		}
+	}
+	return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
 }
 
 // parseRangeForLog is the lenient counterpart of parseSingleRange used
@@ -478,7 +587,7 @@ func (s *Server) fetchMetafile(ctx context.Context, cid string) (*vod.Metafile, 
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			fmt.Sprintf("malformed metafile for cid %s: %v", cid, err))
 	}
-	if meta.ClippingPolicy == "" {
+	if meta.ClippingPolicy == "" || !meta.HasSegmentClippingPolicies() {
 		if br, berr := s.playbackStore.Open(ctx, vod.BlobsPrefix+cid+".mp4"); berr == nil {
 			vod.PopulateMetafileFromReader(ctx, br, br.Size(), &meta)
 			_ = br.Close()

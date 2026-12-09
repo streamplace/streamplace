@@ -61,3 +61,56 @@ func TestMostRecentChatMessagesRetention(t *testing.T) {
 	require.Equal(t, int64(2), countRows(t, mod, &ChatMessage{}),
 		"withholding history must not delete it")
 }
+
+func TestChatReplyRequiresExactParentVersion(t *testing.T) {
+	ctx := context.Background()
+	mod := indexedTestDB(t)
+	now := time.Now().UTC()
+	rec := &placestream.ChatMessage{
+		LexiconTypeID: "place.stream.chat.message",
+		Text:          "parent",
+		CreatedAt:     now.Format(time.RFC3339),
+		Streamer:      "did:plc:streamer",
+	}
+	var buf bytes.Buffer
+	require.NoError(t, rec.MarshalCBOR(&buf))
+	body := buf.Bytes()
+	parent := ChatMessage{
+		URI:             "at://did:plc:chatter/place.stream.chat.message/3lparent",
+		CID:             "bafyparent",
+		RepoRev:         "1",
+		CreatedAt:       now,
+		IndexedAt:       &now,
+		RepoDID:         "did:plc:chatter",
+		StreamerRepoDID: rec.Streamer,
+		ChatMessage:     &body,
+	}
+	sibling := parent
+	sibling.URI += "copy"
+	reply := parent
+	reply.URI += "reply"
+	reply.CID = "bafyreply"
+	// Keep the original strong reference when the parent is edited.
+	reply.ReplyToURI = &parent.URI
+	reply.ReplyToCID = &parent.CID
+	for _, message := range []*ChatMessage{&sibling, &parent, &reply} {
+		require.NoError(t, mod.CreateChatMessage(ctx, message))
+	}
+	view := func() *placestream.ChatDefs_MessageView {
+		msg, err := mod.GetChatMessage(reply.URI)
+		require.NoError(t, err)
+		require.NotNil(t, msg)
+		view, err := msg.ToStreamplaceMessageView()
+		require.NoError(t, err)
+		return view
+	}
+	got := view()
+	require.NotNil(t, got.ReplyTo)
+	require.Equal(t, parent.URI, got.ReplyTo.ChatDefs_MessageView.Uri)
+
+	edited := parent
+	edited.CID = "bafyedited"
+	edited.RepoRev = "2"
+	require.NoError(t, mod.CreateChatMessage(ctx, &edited))
+	require.Nil(t, view().ReplyTo, "neither the edit nor the same-CID sibling is the quoted version")
+}

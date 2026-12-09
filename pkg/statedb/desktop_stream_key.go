@@ -12,6 +12,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
@@ -90,7 +91,7 @@ func (state *StatefulDB) DesktopStreamKey(ctx context.Context, did string) (stri
 		}
 		createdBy := "Streamplace Desktop"
 		record := &placestream.Key{SigningKey: key.SigningKey, CreatedAt: key.CreatedAt.Format(time.RFC3339Nano), CreatedBy: &createdBy}
-		input := comatproto.RepoPutRecord_Input{Repo: did, Collection: "place.stream.key", Rkey: key.RKey, Record: &glex.LexiconTypeDecoder{Val: record}}
+		input := comatproto.RepoPutRecord_Input{Repo: did, Collection: constants.PLACE_STREAM_KEY, Rkey: key.RKey, Record: &glex.LexiconTypeDecoder{Val: record}}
 		var out comatproto.RepoPutRecord_Output
 		if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.putRecord", nil, input, &out); err != nil {
 			return "", fmt.Errorf("publish desktop key: %w", err)
@@ -100,7 +101,8 @@ func (state *StatefulDB) DesktopStreamKey(ctx context.Context, did string) (stri
 		}
 	}
 	if !indexed {
-		if err := state.model.UpdateSigningKey(&model.SigningKey{DID: key.SigningKey, RepoDID: did, RKey: key.RKey, CreatedAt: key.CreatedAt}); err != nil {
+		uri := fmt.Sprintf("at://%s/%s/%s", did, constants.PLACE_STREAM_KEY, key.RKey)
+		if err := state.model.UpdateSigningKey(&model.SigningKey{URI: uri, DID: key.SigningKey, RepoDID: did, CreatedAt: key.CreatedAt}); err != nil {
 			return "", fmt.Errorf("index desktop key: %w", err)
 		}
 	}

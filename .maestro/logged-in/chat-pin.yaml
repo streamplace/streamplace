@@ -1,0 +1,44 @@
+appId: ${APP_ID}
+# The script's cleanup step removes the flow's pin and messages even when the
+# flow fails.
+onFlowComplete:
+  - runScript:
+      file: chat-pin.js
+      env:
+        CHAT_PIN_STEP: cleanup
+---
+# Web counterpart: js/e2e-web/flows/websocket-pins.spec.ts.
+- runScript:
+    file: chat-pin.js
+    env:
+      CHAT_PIN_STEP: pin
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 30000
+- tapOn:
+    id: "home-stream-card"
+# The pin text lacks the colon used by the original chat row.
+- extendedWaitUntil:
+    visible:
+      text: "(@${ACCOUNT_HANDLE} )?newer pin from chat-pin"
+    timeout: 30000
+- runScript:
+    file: chat-pin.js
+    env:
+      CHAT_PIN_STEP: delete
+- extendedWaitUntil:
+    notVisible:
+      text: "(@${ACCOUNT_HANDLE} )?newer pin from chat-pin"
+    timeout: 15000
+- launchApp
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: "(@${ACCOUNT_HANDLE} )?older pin from chat-pin"
+    timeout: 30000
+- assertVisible:
+    text: ".*: newer pin from chat-pin"
+- takeScreenshot: chat-pin-deleted

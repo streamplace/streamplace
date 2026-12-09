@@ -132,6 +132,32 @@ only for the accounts logged into it.
 Deploy the station's chained-OAuth support before releasing Desktop clients
 that default to `did:web:stream.place`.
 
+## Upgrading to index revision 6
+
+Revision 6 rebuilds the public index so chat messages, VOD comments, blocks,
+moderation gates, and stream-key records are identified by AT-URI. It creates
+`$SP_DATA_DIR/index/index_6.sqlite` beside `index_5.sqlite`; it does not migrate
+or delete the old index.
+
+1. While the old server is still running, run `streamplace sync` with the new
+   binary, the existing data directory, and the service's normal environment.
+   Leave `SP_DB_URL` and the indexing scope unchanged: the sweep uses the
+   existing state database to find known accounts.
+2. Check the `backfill sweep complete` counts and repo failures before switching.
+   A successful exit can still mean some repos failed. You can rerun the sweep
+   against the same revision 6 index.
+3. Start the new server with the warmed index. Use `SP_SWEEP_BOOT_DELAY=0` for
+   immediate reconciliation and check live chat and recent history before
+   routing traffic. Keep the old binary and `index_5.sqlite` for rollback.
+
+`sync` does not consume the firehose or transfer its cursors. A fresh aggregate
+subscription starts at the live edge. Do not copy the latest cursor from
+revision 5: revision 6 has not processed those events. If a message is deleted
+after its repo was warmed but before the new subscription sees the delete,
+the snapshot sweep cannot remove that row. If the cutover cannot tolerate
+missed deletes, ensure relay coverage across warmup or reconcile deletes before
+routing traffic.
+
 ## Recovering VODs after losing the server repository
 
 If the new node still has access to the old VOD objects but lost its server

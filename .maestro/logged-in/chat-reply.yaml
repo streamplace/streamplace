@@ -16,10 +16,10 @@ appId: ${APP_ID}
       text: ".*e2e test stream.*"
     timeout: 30000
 # Create the message to reply to.
-- runFlow:
-    file: ../setup/send-chat.yaml
+- runScript:
+    file: chat-reply.js
     env:
-      CHAT_MESSAGE: "reply target from chat-reply"
+      CHAT_REPLY_STEP: create
 - extendedWaitUntil:
     visible:
       text: ".*: reply target from chat-reply"
@@ -56,3 +56,24 @@ appId: ${APP_ID}
 - assertVisible:
     text: "@${ACCOUNT_HANDLE} reply target from chat-reply"
 - takeScreenshot: chat-reply-history
+- runScript:
+    file: chat-reply.js
+    env:
+      CHAT_REPLY_STEP: edit
+- extendedWaitUntil:
+    visible:
+      text: ".*: chat-reply edit received"
+    timeout: 15000
+- launchApp
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*: edited target from chat-reply"
+    timeout: 30000
+- assertVisible:
+    text: ".*: a reply from chat-reply"
+- assertNotVisible:
+    text: ".*: reply target from chat-reply"
+- assertNotVisible:
+    text: "@${ACCOUNT_HANDLE} reply target from chat-reply"

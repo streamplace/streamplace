@@ -145,12 +145,12 @@ static bool connect_with_timeout_ms(socket_t s, const struct sockaddr *addr, soc
 	return true;
 }
 
-static void configure_socket(socket_t s)
+static void configure_socket(socket_t s, int timeout_ms)
 {
 #ifdef _WIN32
-	DWORD timeout = IO_TIMEOUT_SEC * 1000;
+	DWORD timeout = timeout_ms;
 #else
-	struct timeval timeout = {IO_TIMEOUT_SEC, 0};
+	struct timeval timeout = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 #endif
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof(timeout));
 	setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout));
@@ -175,12 +175,13 @@ static socket_t open_socket_timeout(const struct http_url *url, int timeout_ms, 
 		return INVALID_SOCK;
 	}
 
+	int connect_timeout = timeout_ms ? timeout_ms : CONNECT_TIMEOUT_SEC * 1000;
 	socket_t s = INVALID_SOCK;
 	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
 		s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
 		if (s == INVALID_SOCK)
 			continue;
-		if (connect_with_timeout_ms(s, ai->ai_addr, (socklen_t)ai->ai_addrlen, timeout_ms))
+		if (connect_with_timeout_ms(s, ai->ai_addr, (socklen_t)ai->ai_addrlen, connect_timeout))
 			break;
 		close_socket(s);
 		s = INVALID_SOCK;
@@ -191,14 +192,9 @@ static socket_t open_socket_timeout(const struct http_url *url, int timeout_ms, 
 		if (err)
 			dstr_printf(err, "Could not connect to %s:%s", url->host.array, url->port.array);
 	} else {
-		configure_socket(s);
+		configure_socket(s, timeout_ms ? timeout_ms : IO_TIMEOUT_SEC * 1000);
 	}
 	return s;
-}
-
-static socket_t open_socket(const struct http_url *url, struct dstr *err)
-{
-	return open_socket_timeout(url, CONNECT_TIMEOUT_SEC * 1000, err);
 }
 
 bool http_is_loopback_url(const char *url_str)
@@ -316,13 +312,14 @@ static bool read_response(socket_t s, long *status, struct dstr *body)
 	return ok;
 }
 
-bool http_post_json(const char *url_str, const char *body, long *status, struct dstr *response, struct dstr *err)
+bool http_post_json(const char *url_str, const char *body, int timeout_ms, long *status, struct dstr *response,
+		    struct dstr *err)
 {
 	struct http_url url;
 	if (!http_parse_url(url_str, &url, err))
 		return false;
 
-	socket_t s = open_socket(&url, err);
+	socket_t s = open_socket_timeout(&url, timeout_ms, err);
 	bool ok = false;
 	if (s != INVALID_SOCK) {
 		struct dstr headers = {0};
@@ -345,7 +342,7 @@ bool http_begin_chunked_post(struct http_conn *conn, const char *url_str, const 
 	if (!http_parse_url(url_str, &url, err))
 		return false;
 
-	socket_t s = open_socket(&url, err);
+	socket_t s = open_socket_timeout(&url, 0, err);
 	bool ok = s != INVALID_SOCK &&
 		  send_request_head(s, &url, content_type, "Transfer-Encoding: chunked\r\nConnection: close\r\n");
 	if (ok) {

@@ -22,6 +22,11 @@ the node streams as the account logged into Desktop, without copying a key.
 **Get Stream Key** opens `http://127.0.0.1:38080/desktop/obs` to bring up Desktop's
 login. Ingest goes to `http://127.0.0.1:39090`, never the public listener.
 
+By default, when a teleport ends your livestream, Desktop stops streaming in
+OBS. OBS handles recording just as if you clicked **Stop Streaming**. To leave
+OBS streaming, turn off **Stop OBS after a teleport** in Desktop's **OBS** card.
+The setting requires the updated bundled plugin.
+
 ## `pnpm run start`
 
 Boot up Streamplace Desktop for development. It loads the node at
@@ -75,11 +80,15 @@ Inside the pinned builder, after `make provision`:
 make obs-plugin-linux-amd64
 pnpm --filter streamplace-desktop package
 cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked atmoq
-apt-get update && apt-get install -y xvfb
+apt-get update && apt-get install -y xvfb qt6-qpa-plugins
 xvfb-run -a hack/e2e-desktop-local.sh
 # Just the login smoke:
 xvfb-run -a hack/e2e-desktop-local.sh -- login.spec.ts
 ```
+
+The teleport flows launch real OBS Studio 30.2.3 and check streaming and
+recording. Install the [OBS Studio 30.2.3 release package](https://github.com/obsproject/obs-studio/releases/tag/30.2.3)
+for your Ubuntu version before running them.
 
 The runner starts an isolated HTTPS station and dummy PDS, with no media ingest.
 Each test launches the real Electron entry point and its own single-user node,

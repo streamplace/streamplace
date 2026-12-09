@@ -82,8 +82,10 @@ EXPORTS
     obs_output_end_data_capture
     obs_output_get_audio_encoder
     obs_output_get_service
+    obs_output_get_ref
     obs_output_get_video_encoder2
     obs_output_initialize_encoders
+    obs_output_release
     obs_output_set_audio_encoder
     obs_output_set_last_error
     obs_output_set_video_encoder2
@@ -98,6 +100,11 @@ EXPORTS
     obs_service_get_settings
     obs_service_update
     obs_video_encoder_create
+    os_event_destroy
+    os_event_init
+    os_event_reset
+    os_event_signal
+    os_event_timedwait
     os_fopen
     os_mkdirs
     os_quick_write_utf8_file_safe

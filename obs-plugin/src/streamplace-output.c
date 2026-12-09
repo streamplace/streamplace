@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@
  * configuration endpoint, so one server endpoint can configure both this
  * plugin and OBS's built-in Enhanced RTMP multitrack output. */
 #define CONFIG_PATH "/api/ingest/client-configuration"
+#define TELEPORT_STOP_PATH "/api/desktop/obs-teleport-stop?"
 #define CONFIG_SCHEMA_VERSION "2025-01-25"
 #define INGEST_PROTOCOL "FMP4"
 #define MAX_QUEUED_BYTES (64 * 1024 * 1024)
@@ -33,6 +35,7 @@ struct sp_output {
 	pthread_t send_thread;
 	bool send_thread_active;
 	struct http_conn conn;
+	os_event_t *stop_poll;
 
 	pthread_mutex_t mutex;
 	pthread_cond_t cond;
@@ -47,6 +50,7 @@ struct sp_output {
 	struct serializer queue_s;
 	struct array_output_data queue;
 	uint64_t total_bytes;
+	unsigned run;
 
 	/* Written on the connect thread before capture begins, read after. */
 	struct dstr mixer_names[MAX_AUDIO_MIXES]; /* empty when the streamer left a track unnamed */
@@ -149,13 +153,18 @@ static char *config_request_json(struct sp_output *sp, const char *key)
 	return json.array;
 }
 
+static void server_path(struct dstr *url, const char *server, const char *path)
+{
+	dstr_copy(url, server);
+	while (url->len && url->array[url->len - 1] == '/')
+		dstr_resize(url, url->len - 1);
+	dstr_cat(url, path);
+}
+
 static obs_data_t *fetch_config(struct sp_output *sp, const char *server, const char *key, struct dstr *err)
 {
 	struct dstr url = {0};
-	dstr_copy(&url, server);
-	while (url.len && url.array[url.len - 1] == '/')
-		dstr_resize(&url, url.len - 1);
-	dstr_cat(&url, CONFIG_PATH);
+	server_path(&url, server, CONFIG_PATH);
 
 	char *body = config_request_json(sp, key);
 	struct dstr response = {0};
@@ -163,7 +172,7 @@ static obs_data_t *fetch_config(struct sp_output *sp, const char *server, const 
 	obs_data_t *config = NULL;
 
 	do_log(LOG_INFO, "Requesting stream configuration from %s", url.array);
-	if (http_post_json(url.array, body, &status, &response, err)) {
+	if (http_post_json(url.array, body, 0, &status, &response, err)) {
 		if (status != 200) {
 			dstr_printf(err, "Stream configuration request to %s failed with HTTP %ld: %s", url.array, status,
 				    response.array ? response.array : "");
@@ -690,6 +699,7 @@ static void *send_thread(void *data)
 		}
 		darray_free(&bytes);
 	}
+	os_event_signal(sp->stop_poll);
 
 	/* An error status at the end of the upload is shown to the streamer.
 	 * No response at all (HTTP 0) is normal: a detached ingest worker
@@ -751,7 +761,7 @@ static bool start_streaming(struct sp_output *sp, const char *url, struct dstr *
 	return true;
 }
 
-static bool connect_and_start(struct sp_output *sp, struct dstr *err)
+static bool connect_and_start(struct sp_output *sp, struct dstr *stop_url, struct dstr *err)
 {
 	obs_service_t *service = obs_output_get_service(sp->output);
 	const char *server = obs_service_get_connect_info(service, OBS_SERVICE_CONNECT_INFO_SERVER_URL);
@@ -782,6 +792,11 @@ static bool connect_and_start(struct sp_output *sp, struct dstr *err)
 	struct dstr url = {0};
 	bool ok = find_ingest_url(config, key ? key : "", &url, err) && !is_stopping(sp) &&
 		  apply_encoder_configs(sp, config, err) && !is_stopping(sp) && start_streaming(sp, url.array, err);
+	const char *ticket = obs_data_get_string(config, "streamplace_teleport_stop_ticket");
+	if (ok && *ticket) {
+		server_path(stop_url, server, TELEPORT_STOP_PATH);
+		dstr_cat(stop_url, ticket);
+	}
 	obs_data_release(config);
 	dstr_free(&url);
 	/* Errors can quote the ingest URL; keep the key out of logs and dialogs. */
@@ -790,17 +805,66 @@ static bool connect_and_start(struct sp_output *sp, struct dstr *err)
 	return ok;
 }
 
+struct teleport_stop {
+	struct sp_output *sp;
+	unsigned run;
+};
+
+static void stop_after_teleport(void *data)
+{
+	struct teleport_stop *stop = data;
+	struct sp_output *sp = stop->sp;
+	obs_output_t *current = obs_frontend_get_streaming_output();
+	pthread_mutex_lock(&sp->mutex);
+	bool same_run = current == sp->output && sp->run == stop->run && sp->capturing && !sp->stopping &&
+			!sp->finishing;
+	pthread_mutex_unlock(&sp->mutex);
+	if (same_run && obs_frontend_streaming_active()) {
+		/* The frontend stops streaming just like the button, including OBS's recording preference. */
+		obs_frontend_streaming_stop();
+	}
+	obs_output_release(current);
+	obs_output_release(sp->output);
+	bfree(stop);
+}
+
+static void poll_teleport_stop(struct sp_output *sp, const char *url)
+{
+	/* Reuse the connection thread so polling never stalls the encoder or the upload. */
+	while (os_event_timedwait(sp->stop_poll, 1500) == ETIMEDOUT) {
+		struct dstr response = {0}, err = {0};
+		long status = 0;
+		bool stop = http_post_json(url, "{}", 500, &status, &response, &err) && status == 200;
+		dstr_free(&response);
+		dstr_free(&err);
+		if (!stop)
+			continue;
+
+		if (obs_output_get_ref(sp->output)) {
+			struct teleport_stop *request = bmalloc(sizeof(*request));
+			request->sp = sp;
+			request->run = sp->run;
+			obs_queue_task(OBS_TASK_UI, stop_after_teleport, request, false);
+		}
+		break;
+	}
+}
+
 static void *connect_thread(void *data)
 {
 	struct sp_output *sp = data;
 	os_set_thread_name("streamplace-connect");
 
-	struct dstr err = {0};
-	if (!connect_and_start(sp, &err) && !is_stopping(sp)) {
+	struct dstr stop_url = {0}, err = {0};
+	if (connect_and_start(sp, &stop_url, &err)) {
+		if (!dstr_is_empty(&stop_url))
+			poll_teleport_stop(sp, stop_url.array);
+	} else if (!is_stopping(sp)) {
 		do_log(LOG_WARNING, "Could not start streaming: %s", err.array);
 		obs_output_set_last_error(sp->output, err.array);
 		obs_output_signal_stop(sp->output, OBS_OUTPUT_CONNECT_FAILED);
 	}
+	dstr_free(&stop_url);
 	dstr_free(&err);
 	return NULL;
 }
@@ -830,6 +894,10 @@ static void *sp_create(obs_data_t *settings, obs_output_t *output)
 {
 	UNUSED_PARAMETER(settings);
 	struct sp_output *sp = bzalloc(sizeof(*sp));
+	if (os_event_init(&sp->stop_poll, OS_EVENT_TYPE_MANUAL)) {
+		bfree(sp);
+		return NULL;
+	}
 	sp->output = output;
 	pthread_mutex_init(&sp->mutex, NULL);
 	pthread_cond_init(&sp->cond, NULL);
@@ -840,6 +908,7 @@ static void *sp_create(obs_data_t *settings, obs_output_t *output)
 static void sp_destroy(void *data)
 {
 	struct sp_output *sp = data;
+	os_event_signal(sp->stop_poll);
 	join_threads(sp);
 	fmp4_free(&sp->mux);
 	array_output_serializer_free(&sp->queue);
@@ -848,6 +917,7 @@ static void sp_destroy(void *data)
 	obs_encoder_release(sp->obs_audio);
 	pthread_cond_destroy(&sp->cond);
 	pthread_mutex_destroy(&sp->mutex);
+	os_event_destroy(sp->stop_poll);
 	for (int i = 0; i < MAX_AUDIO_MIXES; i++)
 		dstr_free(&sp->mixer_names[i]);
 	bfree(sp);
@@ -861,9 +931,12 @@ static bool sp_start(void *data)
 
 	/* Threads from a previous run have already wound down by now. */
 	join_threads(sp);
+	os_event_reset(sp->stop_poll);
 	fmp4_free(&sp->mux);
 	array_output_serializer_free(&sp->queue);
 	array_output_serializer_init(&sp->queue_s, &sp->queue);
+	pthread_mutex_lock(&sp->mutex);
+	sp->run++;
 	sp->stopping = false;
 	sp->capturing = false;
 	sp->finishing = false;
@@ -872,6 +945,7 @@ static bool sp_start(void *data)
 	sp->video_tracks = 0;
 	sp->audio_tracks = 0;
 	sp->total_bytes = 0;
+	pthread_mutex_unlock(&sp->mutex);
 	for (int i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++)
 		sp->audio_mixers[i] = -1;
 	remember_obs_encoder(&sp->obs_video, obs_output_get_video_encoder2(sp->output, 0));
@@ -889,6 +963,7 @@ static void sp_stop(void *data, uint64_t ts)
 	pthread_mutex_lock(&sp->mutex);
 	sp->stopping = true;
 	pthread_mutex_unlock(&sp->mutex);
+	os_event_signal(sp->stop_poll);
 
 	if (sp->connect_thread_active) {
 		pthread_join(sp->connect_thread, NULL);

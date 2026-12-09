@@ -204,6 +204,9 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 	// order segment order: ignore older segments of the other visibility.
 	// An addendum without a timestamp cannot switch an existing window.
 	mm.liveWindowsMut.Lock()
+	if mm.liveWindows == nil {
+		mm.liveWindows = map[string]*livehls.Writer{}
+	}
 	if mm.liveWindowPublished == nil {
 		mm.liveWindowPublished = map[string]bool{}
 	}

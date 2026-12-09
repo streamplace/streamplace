@@ -34,6 +34,7 @@ Some audiovisual content.
 | `activity`          | Union of:<br/>&nbsp;&nbsp;[`place.stream.defs#activityGame`](/lex-reference/place-stream-defs#activitygame)<br/>&nbsp;&nbsp;[`place.stream.defs#activityLabel`](/lex-reference/place-stream-defs#activitylabel)                   | ❌    | The game or activity in the video.                                                                                                                                                                |                                               |
 | `tags`              | Array of `string`                                                                                                                                                                                                                 | ❌    | Freeform tags for this stream. Each tag must be alphanumeric (a-z, A-Z, 0-9) plus colon. Tags with colons indicate a specific tag group (e.g. 'lang:en' indicates the stream's primary language). | Max Items: 10                                 |
 | `clippingPolicy`    | `string`                                                                                                                                                                                                                          | ❌    | Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies.              | Enum: `everyone`, `mods`, `off`               |
+| `isClip`            | `boolean`                                                                                                                                                                                                                         | ❌    | True when this video record was published as a clip rather than a full VOD.                                                                                                                       |                                               |
 
 ---
 
@@ -149,6 +150,10 @@ Some audiovisual content.
             "type": "string",
             "enum": ["everyone", "mods", "off"],
             "description": "Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies."
+          },
+          "isClip": {
+            "type": "boolean",
+            "description": "True when this video record was published as a clip rather than a full VOD."
           }
         }
       }

@@ -352,6 +352,9 @@ test.describe("clipping", () => {
       .getByText(/^(Save|Update) Metadata$/)
       .first()
       .click();
+    await expect(
+      page.getByText("Your settings have been saved successfully").first(),
+    ).toBeVisible({ timeout: 15_000 });
 
     // Wait for newly minted live segments to carry S2PA clippingPolicy="off" and hide the live Clip button.
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
@@ -370,5 +373,8 @@ test.describe("clipping", () => {
       .getByText(/^(Save|Update) Metadata$/)
       .first()
       .click();
+    await expect(
+      page.getByText("Your settings have been saved successfully").first(),
+    ).toBeVisible({ timeout: 15_000 });
   });
 });

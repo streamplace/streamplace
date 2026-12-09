@@ -272,11 +272,13 @@ func buildClipVideoRecord(title, description string, durationMS int64) *placestr
 	if durationMS < 1 {
 		durationMS = 1
 	}
+	isClip := true
 	video := &placestream.Video{
 		LexiconTypeID: constants.PLACE_STREAM_VIDEO,
 		Title:         title,
 		DurationMs:    durationMS,
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
+		IsClip:        &isClip,
 	}
 	if d := strings.TrimSpace(description); d != "" {
 		video.Description = &d

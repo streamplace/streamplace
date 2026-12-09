@@ -38,8 +38,14 @@ func (s *Server) handlePlaceStreamMediaGetVideoList(ctx context.Context, cursor 
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	kept := out.Videos[:0]
 	for i := range out.Videos {
+		if err := s.gateClip(ctx, out.Videos[i].Uri); err != nil {
+			continue
+		}
 		s.addLivestreamViews(ctx, &out.Videos[i])
+		kept = append(kept, out.Videos[i])
 	}
+	out.Videos = kept
 	return &out, nil
 }

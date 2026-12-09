@@ -234,16 +234,14 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 		if !matchesBlob {
 			continue
 		}
-		clipStreamer := v.SourceStreamerDID
-		if clipStreamer == "" && rec.IsClip != nil && *rec.IsClip {
-			if verifiedSourceDID != "" {
-				clipStreamer = verifiedSourceDID
-			} else {
-				clipStreamer = v.RepoDID
-			}
-		}
-		if clipStreamer == "" && verifiedSourceDID != "" && ((meta != nil && meta.IsClip) || verifiedSourceDID != v.RepoDID) {
+		clipStreamer := ""
+		if verifiedSourceDID != "" && ((meta != nil && meta.IsClip) || (rec.IsClip != nil && *rec.IsClip) || verifiedSourceDID != v.RepoDID) {
 			clipStreamer = verifiedSourceDID
+		} else {
+			clipStreamer = v.SourceStreamerDID
+		}
+		if clipStreamer == "" && rec.IsClip != nil && *rec.IsClip {
+			clipStreamer = v.RepoDID
 		}
 		if clipStreamer == "" {
 			hasFullVOD = true

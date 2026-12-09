@@ -67,9 +67,6 @@ func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string,
 			return pURI.Authority().String(), true, nil
 		}
 	}
-	if row.SourceStreamerDID != "" {
-		return row.SourceStreamerDID, true, nil
-	}
 	if rec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
 		if blobCID, berr := s.firstTrackBlob(ctx, rec.Source.MediaDefs_SourceTracks); berr == nil {
 			if meta, merr := s.cachedMetafile(ctx, blobCID); merr == nil && meta != nil {
@@ -80,6 +77,9 @@ func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string,
 				}
 			}
 		}
+	}
+	if row.SourceStreamerDID != "" {
+		return row.SourceStreamerDID, true, nil
 	}
 	if rec.IsClip != nil && *rec.IsClip {
 		return row.RepoDID, true, nil

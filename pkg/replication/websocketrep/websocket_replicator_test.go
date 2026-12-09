@@ -12,7 +12,13 @@ import (
 	"github.com/gorilla/websocket"
 	glex "github.com/streamplace/glex/runtime"
 	"github.com/stretchr/testify/require"
+	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
+	ct "stream.place/streamplace/pkg/config/configtesting"
+	"stream.place/streamplace/pkg/localdb"
+	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/moq"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
@@ -53,7 +59,7 @@ func TestPullRetriesUntilOriginAnswers(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	r := &WebsocketReplicator{conns: map[string]bool{}, latest: map[string]latestOrigin{}}
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: time.Minute}, conns: map[string]bool{}, latest: map[string]latestOrigin{}}
 	const streamer = "did:plc:streamer"
 	r.rememberOrigin(originView(streamer, "ws"+strings.TrimPrefix(srv.URL, "http")+"/xrpc/place.stream.live.subscribeSegments"), streamer)
 
@@ -89,7 +95,7 @@ func TestPullKeepsRetryingQuietOrigin(t *testing.T) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
-	r := &WebsocketReplicator{conns: map[string]bool{}, latest: map[string]latestOrigin{}}
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: time.Minute}, conns: map[string]bool{}, latest: map[string]latestOrigin{}}
 	const streamer = "did:plc:streamer"
 	r.rememberOrigin(originView(streamer, "ws"+strings.TrimPrefix(srv.URL, "http")+"/x"), streamer)
 	r.latestMutex.Lock()
@@ -105,6 +111,103 @@ func TestPullKeepsRetryingQuietOrigin(t *testing.T) {
 	require.Eventually(t, func() bool { return attempts.Load() >= 5 }, 5*time.Second, 5*time.Millisecond, "keeps dialling a quiet origin")
 	cancel()
 	<-done
+}
+
+// An origin that accepts the pull and then sends nothing is dropped after the
+// stream session timeout, so the pull redials instead of waiting forever.
+func TestOpenDropsSilentOrigin(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: 50 * time.Millisecond}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := r.open(ctx, originView("did:plc:streamer", "ws"+strings.TrimPrefix(srv.URL, "http")+"/x"))
+	require.ErrorIs(t, err, errPullStalled)
+	require.NoError(t, ctx.Err(), "dropped by the stall timeout, not the test's deadline")
+}
+
+// validatingMediaManager validates replicated segments the way a node does,
+// on in-memory state.
+func validatingMediaManager(t *testing.T) *media.MediaManager {
+	t.Helper()
+	mod, err := model.MakeDB(":memory:")
+	require.NoError(t, err)
+	ldb, err := localdb.MakeDB(":memory:")
+	require.NoError(t, err)
+	cli := ct.CLI(t, &config.CLI{DBURL: ":memory:", WideOpen: true})
+	sdb, err := statedb.MakeDB(context.Background(), cli, nil, mod)
+	require.NoError(t, err)
+	atsync := &atproto.ATProtoSynchronizer{CLI: cli, Model: mod, StatefulDB: sdb, Bus: bus.NewBus()}
+	mm, err := media.MakeMediaManager(context.Background(), cli, nil, mod, bus.NewBus(), atsync, ldb)
+	require.NoError(t, err)
+	return mm
+}
+
+// A pull outlives several stream session timeouts while source segments keep
+// arriving, over either transport, and is dropped once they stop.
+func TestOpenHoldsWhileSegmentsFlow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	segments := signedSegments(t, ctx, "h264-opus-frag.mp4")
+	valid, err := media.ValidateMP4MediaC2PA(ctx, segments[0])
+	require.NoError(t, err)
+	streamer := valid.Meta.Creator
+	const timeout, interval, sends = time.Second, 300 * time.Millisecond, 10
+	send := func(publish func([]byte)) {
+		for i := range sends {
+			publish(segments[i%len(segments)])
+			time.Sleep(interval)
+		}
+	}
+	pull := func(t *testing.T, view *placestream.BroadcastDefs_BroadcastOriginView) {
+		r := &WebsocketReplicator{cli: &config.CLI{StreamSessionTimeout: timeout}, mm: validatingMediaManager(t)}
+		started := time.Now()
+		require.ErrorIs(t, r.open(ctx, view), errPullStalled)
+		require.Greater(t, time.Since(started), sends*interval, "held while segments flowed")
+	}
+
+	t.Run("websocket", func(t *testing.T) {
+		upgrader := websocket.Upgrader{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			conn, err := upgrader.Upgrade(w, req, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			send(func(segment []byte) { _ = conn.WriteMessage(websocket.BinaryMessage, segment) })
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+		pull(t, originView(streamer, "ws"+strings.TrimPrefix(srv.URL, "http")+"/x"))
+	})
+
+	t.Run("moq", func(t *testing.T) {
+		b := bus.NewBus()
+		b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: segments[0], Published: true})
+		_, moqURL := listenMoq(t, ctx, &WebsocketReplicator{bus: b, cli: &config.CLI{}})
+		go send(func(segment []byte) {
+			b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: segment, Published: true})
+		})
+		view := originView(streamer, "")
+		view.Record.Val.(*placestream.BroadcastOrigin).MoqURL = &moqURL
+		pull(t, view)
+	})
 }
 
 // Rows from the shared statedb become origins to pull from, shaped like the

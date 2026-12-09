@@ -94,7 +94,7 @@ func TestMoqServesVOD(t *testing.T) {
 		VODStore:    store,
 		ViewLog:     viewLog,
 	}
-	client := listenMoq(t, ctx, r)
+	client, _ := listenMoq(t, ctx, r)
 
 	const path = "vod/did:plc:owner/rkey/sid1"
 	// The refusal reaches a viewer by the time it fetches.

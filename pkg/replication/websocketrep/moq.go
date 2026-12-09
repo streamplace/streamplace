@@ -379,15 +379,16 @@ func requestMoqBroadcast(ctx context.Context, client *official.Client, streamer 
 }
 
 // consume follows one streamer's broadcast catalog and feeds its tracks
-// through validation until the broadcast or ctx ends; it always returns
-// an error saying why. Anything that fails validation ends it: the wire
-// carries MUXL and nothing else.
-func (r *WebsocketReplicator) consume(ctx context.Context, broadcast *official.BroadcastConsumer, streamer string) error {
+// through validation, calling progress after each source segment, until the
+// broadcast or ctx ends; it always returns an error saying why. Anything that
+// fails validation ends it: the wire carries MUXL and nothing else.
+func (r *WebsocketReplicator) consume(ctx context.Context, broadcast *official.BroadcastConsumer, streamer string, progress func()) error {
 	spmetrics.ReplicationOutboundOpen.WithLabelValues(streamer).Inc()
 	defer spmetrics.ReplicationOutboundOpen.WithLabelValues(streamer).Dec()
 	var readyMu sync.Mutex
 	sourceReady := make(chan struct{})
 	return r.consumeBroadcast(ctx, broadcast, r.validateSource(streamer, func() {
+		progress()
 		readyMu.Lock()
 		close(sourceReady)
 		sourceReady = make(chan struct{})

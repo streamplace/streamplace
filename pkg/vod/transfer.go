@@ -238,8 +238,7 @@ func downloadContentBlob(ctx context.Context, httpClient *http.Client, store blo
 		}()
 		err := muxl.RunMuxlUnwrapEvents(ctx, pr, events)
 		close(events)
-		// Unblocks a copy still feeding the pipe if unwrap stopped early
-		// (including the nil return it uses for context cancellation).
+		// Unblocks a copy still feeding the pipe if unwrap stopped early.
 		_ = pr.CloseWithError(err)
 		verified <- verifyResult{cid: <-fragCID, err: err}
 	}()
@@ -337,12 +336,6 @@ func regenerateSidecars(ctx context.Context, store blob.Store, contentCID string
 	}
 	if obsErr != nil {
 		return nil, nil, fmt.Errorf("metafile build: %w", obsErr)
-	}
-	// `muxl unwrap` returns nil (not an error) when the context is
-	// cancelled mid-stream, which would otherwise let a truncated event
-	// stream produce a partial metafile. Refuse to publish that.
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
 	}
 
 	fragCID, wholeCID := fragments.CID(), whole.CID()

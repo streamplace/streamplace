@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	official "moq.dev/moq"
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/media"
@@ -27,11 +28,15 @@ import (
 )
 
 // signedSegments signs a fragmented fixture the way live ingest does and
-// returns each GoP's bare canonical segment (video1 + audio2).
+// returns each GoP's bare canonical segment (video1 + audio2). The streamer
+// is identified by its key, so a node validates them with no repo sync.
 func signedSegments(t *testing.T, ctx context.Context, fixture string) [][]byte {
 	t.Helper()
 	ms, err := media.NewEphemeralMediaSigner("test-streamer")
 	require.NoError(t, err)
+	key, err := atproto.ParsePubKey(ms.Signer.Public())
+	require.NoError(t, err)
+	ms.PrebuiltManifest = bytes.ReplaceAll(ms.PrebuiltManifest, []byte("did:example:rtmp-shadow"), []byte(key.DIDKey()))
 	frag, err := os.ReadFile("../../../test/fixtures/" + fixture)
 	require.NoError(t, err)
 	events := make(chan *muxl.MuxlEvent, 16)
@@ -80,8 +85,9 @@ func renditionOf(t *testing.T, ctx context.Context, segment []byte) []byte {
 }
 
 // listenMoq serves r's MoQ listener on a loopback port and dials it the
-// way a pull dials: the advertised URL, certificate pinned.
-func listenMoq(t *testing.T, ctx context.Context, r *WebsocketReplicator) *official.Client {
+// way a pull dials: the advertised URL, certificate pinned. It returns the
+// session and that URL.
+func listenMoq(t *testing.T, ctx context.Context, r *WebsocketReplicator) (*official.Client, string) {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -109,7 +115,7 @@ func listenMoq(t *testing.T, ctx context.Context, r *WebsocketReplicator) *offic
 		return err == nil
 	}, 10*time.Second, 100*time.Millisecond, "the listener comes up")
 	t.Cleanup(func() { client.Close() })
-	return client
+	return client, moqURL
 }
 
 // A peer pulling a stream through the listener finds each MUXL track in
@@ -129,7 +135,7 @@ func TestMoqServesTheBus(t *testing.T) {
 
 	b := bus.NewBus()
 	r := &WebsocketReplicator{bus: b, cli: &config.CLI{UpstreamStation: "did:web:station.test"}}
-	client := listenMoq(t, ctx, r)
+	client, _ := listenMoq(t, ctx, r)
 
 	// The refusal reaches a puller by the time it subscribes.
 	unexpected := func([]byte) error { return errors.New("a segment of a stream that is not live") }

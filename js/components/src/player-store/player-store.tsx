@@ -307,6 +307,10 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     setReportSubject: (
       subject: ComAtprotoModerationCreateReport.InputSchema["subject"] | null,
     ) => set(() => ({ reportSubject: subject })),
+
+    clipModalOpen: false,
+    setClipModalOpen: (clipModalOpen: boolean) =>
+      set(() => ({ clipModalOpen })),
   }));
 
   // Load persisted protocol from storage asynchronously

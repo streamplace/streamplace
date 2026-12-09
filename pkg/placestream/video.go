@@ -23,6 +23,8 @@ type Video struct {
 	LexiconTypeID string `json:"$type,omitempty"`
 	// activity: The game or activity in the video.
 	Activity *Video_Activity `json:"activity,omitempty"`
+	// clippingPolicy: Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies.
+	ClippingPolicy *string `json:"clippingPolicy,omitempty"`
 	// connections: Free-form list of atproto records related in some way to this video
 	Connections []Video_Connections_Elem `json:"connections,omitempty"`
 	// contentRights: copyright and licensing information for this VOD
@@ -37,6 +39,8 @@ type Video struct {
 	DescriptionFacets []RichtextVideoFacet `json:"descriptionFacets,omitempty"`
 	// durationMs: Duration of the video in milliseconds
 	DurationMs int64 `json:"durationMs"`
+	// isClip: True when this video record was published as a clip rather than a full VOD.
+	IsClip *bool `json:"isClip,omitempty"`
 	// source: What is the source of this video?
 	Source Video_Source `json:"source"`
 	// tags: Freeform tags for this stream. Each tag must be alphanumeric (a-z, A-Z, 0-9) plus colon. Tags with colons indicate a specific tag group (e.g. 'lang:en' indicates the stream's primary language).

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
@@ -29,10 +30,11 @@ var (
 // clipPart is one canonical segment: bytes held in memory, or a byte range of
 // a completed recording object.
 type clipPart struct {
-	startMs   int64
-	data      []byte
-	key       string
-	off, size int64
+	startMs        int64
+	clippingPolicy string
+	data           []byte
+	key            string
+	off, size      int64
 }
 
 // Clip is a stream between two instants, as the canonical segments starting
@@ -93,13 +95,131 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 		if ms < fromMs || ms > toMs || recorded[ms] || (!seg.Published && !moderation) {
 			continue
 		}
-		c.parts = append(c.parts, clipPart{startMs: ms, data: seg.Data, size: int64(len(seg.Data))})
+		c.parts = append(c.parts, clipPart{startMs: ms, clippingPolicy: seg.ClippingPolicy, data: seg.Data, size: int64(len(seg.Data))})
 	}
 	sort.SliceStable(c.parts, func(i, j int) bool { return c.parts[i].startMs < c.parts[j].startMs })
 	if len(c.parts) == 0 {
 		return nil, ErrClipNotFound
 	}
 	return c, nil
+}
+
+func clippingPolicyRank(p string) int {
+	switch p {
+	case constants.ClippingPolicyOff:
+		return 2
+	case constants.ClippingPolicyMods:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// RestrictiveClippingPolicy returns the stricter of two clipping policy values ("off" > "mods" > "everyone").
+func RestrictiveClippingPolicy(a, b string) string {
+	if clippingPolicyRank(b) > clippingPolicyRank(a) {
+		return b
+	}
+	if a == "" {
+		return constants.DefaultClippingPolicy
+	}
+	return a
+}
+
+// PermissiveClippingPolicy returns the more permissive of two clipping policy values ("everyone" < "mods" < "off").
+func PermissiveClippingPolicy(a, b string) string {
+	if a == "" {
+		a = constants.DefaultClippingPolicy
+	}
+	if b == "" {
+		b = constants.DefaultClippingPolicy
+	}
+	if clippingPolicyRank(b) < clippingPolicyRank(a) {
+		return b
+	}
+	return a
+}
+
+// ClippingPolicy resolves the most restrictive S2PA-burned clipping policy across every segment in c.
+func (c *Clip) ClippingPolicy(ctx context.Context) (string, error) {
+	effective := constants.DefaultClippingPolicy
+	opened := map[string]blob.Reader{}
+	var closers []io.Closer
+	defer func() { closeAll(closers) }()
+
+	for i := range c.parts {
+		p := &c.parts[i]
+		policy := p.clippingPolicy
+		if policy == "" {
+			var buf []byte
+			if p.key == "" {
+				buf = p.data
+			} else if c.store != nil {
+				r, ok := opened[p.key]
+				if !ok {
+					var err error
+					r, err = c.store.Open(ctx, p.key)
+					if err != nil {
+						return "", fmt.Errorf("open recording %s: %w", p.key, err)
+					}
+					opened[p.key] = r
+					closers = append(closers, r)
+				}
+				buf = make([]byte, p.size)
+				if _, err := r.ReadAt(buf, p.off); err != nil && !errors.Is(err, io.EOF) {
+					return "", fmt.Errorf("read recording %s: %w", p.key, err)
+				}
+			}
+			policy = media.ExtractSegmentClippingPolicy(ctx, buf)
+			p.clippingPolicy = policy
+		}
+		effective = RestrictiveClippingPolicy(effective, policy)
+	}
+	return effective, nil
+}
+
+// FilterTrailingAllowedParts trims c to the latest contiguous suffix of segments whose
+// S2PA-burned clippingPolicy satisfies allow. If the newest segment in c is disallowed,
+// that error is returned immediately so active restrictions are enforced strictly while
+// an earlier restricted prefix does not poison subsequent live buffer requests.
+func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy string) error) (*Clip, error) {
+	if len(c.parts) == 0 {
+		return nil, ErrClipNotFound
+	}
+	if _, err := c.ClippingPolicy(ctx); err != nil {
+		return nil, err
+	}
+	firstAllowed := len(c.parts)
+	var lastErr error
+	for i := len(c.parts) - 1; i >= 0; i-- {
+		pol := c.parts[i].clippingPolicy
+		if pol == "" {
+			pol = constants.DefaultClippingPolicy
+		}
+		if err := allow(pol); err != nil {
+			lastErr = err
+			break
+		}
+		firstAllowed = i
+	}
+	if firstAllowed == len(c.parts) {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, ErrClipNotFound
+	}
+	return c.SliceParts(firstAllowed, len(c.parts)-firstAllowed)
+}
+
+// SliceParts returns a sub-Clip over [firstIdx, firstIdx+count) parts of c.
+func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
+	if firstIdx < 0 || count <= 0 || firstIdx >= len(c.parts) {
+		return nil, ErrClipNotFound
+	}
+	end := min(len(c.parts), firstIdx+count)
+	sub := make([]clipPart, end-firstIdx)
+	copy(sub, c.parts[firstIdx:end])
+	return &Clip{store: c.store, parts: sub}, nil
 }
 
 // checkOpenRecording fails with ErrClipUnavailable when the range reaches into
@@ -147,6 +267,22 @@ func (c *Clip) BodySize() int64 {
 		n += p.size
 	}
 	return n
+}
+
+// StartMs is the start timestamp (Unix ms) of the first segment in the clip.
+func (c *Clip) StartMs() int64 {
+	if len(c.parts) == 0 {
+		return 0
+	}
+	return c.parts[0].startMs
+}
+
+// EndMs is the start timestamp (Unix ms) of the last segment in the clip.
+func (c *Clip) EndMs() int64 {
+	if len(c.parts) == 0 {
+		return 0
+	}
+	return c.parts[len(c.parts)-1].startMs
 }
 
 // WriteSegments writes the clip's segments, the body of its MP4.

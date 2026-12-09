@@ -96,8 +96,9 @@ func (c ContentRights) Value() (driver.Value, error) {
 
 // DistributionPolicy represents distribution policy information
 type DistributionPolicy struct {
-	DeleteAfterSeconds *int64 `json:"deleteAfterSeconds,omitempty"`
-	AllowGenAiTraining *bool  `json:"allowGenAiTraining,omitempty"`
+	DeleteAfterSeconds *int64  `json:"deleteAfterSeconds,omitempty"`
+	AllowGenAiTraining *bool   `json:"allowGenAiTraining,omitempty"`
+	ClippingPolicy     *string `json:"clippingPolicy,omitempty"`
 }
 
 // Scan scan value into DistributionPolicy, implements sql.Scanner interface
@@ -196,10 +197,11 @@ func (s *Segment) ToStreamplaceSegment() (*placestream.Segment, error) {
 	}
 
 	var distributionPolicy *placestream.MetadataDistributionPolicy
-	if s.DistributionPolicy != nil && (s.DistributionPolicy.DeleteAfterSeconds != nil || s.DistributionPolicy.AllowGenAiTraining != nil) {
+	if s.DistributionPolicy != nil && (s.DistributionPolicy.DeleteAfterSeconds != nil || s.DistributionPolicy.AllowGenAiTraining != nil || s.DistributionPolicy.ClippingPolicy != nil) {
 		distributionPolicy = &placestream.MetadataDistributionPolicy{
 			DeleteAfter:        s.DistributionPolicy.DeleteAfterSeconds,
 			AllowGenAiTraining: s.DistributionPolicy.AllowGenAiTraining,
+			ClippingPolicy:     s.DistributionPolicy.ClippingPolicy,
 		}
 	}
 

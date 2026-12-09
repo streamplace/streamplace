@@ -163,6 +163,10 @@ func (mb *ManifestBuilder) BuildManifest(ctx context.Context, streamerName strin
 		notAllowed := constants.DefaultAllowGenAITraining
 		streamplaceMetadata.DistributionPolicy.AllowGenAiTraining = &notAllowed
 	}
+	if streamplaceMetadata.DistributionPolicy.ClippingPolicy == nil {
+		defaultClip := constants.DefaultClippingPolicy
+		streamplaceMetadata.DistributionPolicy.ClippingPolicy = &defaultClip
+	}
 	metadataObj, err := toObj(streamplaceMetadata)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal metadata: %w", err)

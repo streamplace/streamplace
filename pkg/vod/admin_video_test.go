@@ -29,29 +29,61 @@ func TestApplyVideoUpdate(t *testing.T) {
 	v := &placestream.Video{Title: "Old title", Description: &desc, Tags: []string{"a"},
 		DescriptionFacets: []placestream.RichtextVideoFacet{{}}}
 
-	require.False(t, applyVideoUpdate(v, VideoUpdate{}), "nothing asked, nothing changed")
+	changed, err := applyVideoUpdate(v, VideoUpdate{})
+	require.NoError(t, err)
+	require.False(t, changed, "nothing asked, nothing changed")
 	blank := "   "
-	require.False(t, applyVideoUpdate(v, VideoUpdate{Title: &blank}), "a blank title is ignored, not applied")
+	changed, err = applyVideoUpdate(v, VideoUpdate{Title: &blank})
+	require.NoError(t, err)
+	require.False(t, changed, "a blank title is ignored, not applied")
 	require.Equal(t, "Old title", v.Title)
 
 	title := "  New title "
-	require.True(t, applyVideoUpdate(v, VideoUpdate{Title: &title}))
+	changed, err = applyVideoUpdate(v, VideoUpdate{Title: &title})
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Equal(t, "New title", v.Title)
 
 	nd := "new"
-	require.True(t, applyVideoUpdate(v, VideoUpdate{Description: &nd}))
+	changed, err = applyVideoUpdate(v, VideoUpdate{Description: &nd})
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Equal(t, "new", *v.Description)
 	require.Nil(t, v.DescriptionFacets, "facets annotated the old text")
 
 	empty := ""
-	require.True(t, applyVideoUpdate(v, VideoUpdate{Description: &empty}))
+	changed, err = applyVideoUpdate(v, VideoUpdate{Description: &empty})
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Nil(t, v.Description, "an empty description clears it")
 
-	require.True(t, applyVideoUpdate(v, VideoUpdate{Tags: []string{"b", " ", "c"}}))
+	changed, err = applyVideoUpdate(v, VideoUpdate{Tags: []string{"b", " ", "c"}})
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Equal(t, []string{"b", "c"}, v.Tags)
-	require.False(t, applyVideoUpdate(v, VideoUpdate{Tags: []string{"b", "c"}}), "same tags, no change")
-	require.True(t, applyVideoUpdate(v, VideoUpdate{Tags: []string{}}))
+	changed, err = applyVideoUpdate(v, VideoUpdate{Tags: []string{"b", "c"}})
+	require.NoError(t, err)
+	require.False(t, changed, "same tags, no change")
+	changed, err = applyVideoUpdate(v, VideoUpdate{Tags: []string{}})
+	require.NoError(t, err)
+	require.True(t, changed)
 	require.Nil(t, v.Tags, "an empty list clears the tags")
+
+	mods := "mods"
+	changed, err = applyVideoUpdate(v, VideoUpdate{ClippingPolicy: &mods})
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NotNil(t, v.ClippingPolicy)
+	require.Equal(t, "mods", *v.ClippingPolicy)
+
+	changed, err = applyVideoUpdate(v, VideoUpdate{ClippingPolicy: &empty})
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Nil(t, v.ClippingPolicy, "empty clippingPolicy clears override")
+
+	bad := "friends-only"
+	_, err = applyVideoUpdate(v, VideoUpdate{ClippingPolicy: &bad})
+	require.ErrorIs(t, err, ErrInvalidClippingPolicy)
 }
 
 func TestVideoRecordTrackURIs(t *testing.T) {

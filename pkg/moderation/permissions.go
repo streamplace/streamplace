@@ -15,6 +15,7 @@ type delegationGetter interface {
 // Permission scope constants
 const (
 	PermissionBan              = "ban"
+	PermissionClip             = "clip"
 	PermissionHide             = "hide"
 	PermissionLivestreamManage = "livestream.manage"
 	PermissionMessagePin       = "message.pin"
@@ -25,6 +26,9 @@ const (
 var ActionPermissions = map[string]string{
 	"createBlock":      PermissionBan,
 	"deleteBlock":      PermissionBan,
+	"createClip":       PermissionClip,
+	"createClipGate":   PermissionClip,
+	"deleteClipGate":   PermissionClip,
 	"createGate":       PermissionHide,
 	"deleteGate":       PermissionHide,
 	"createVodGate":    PermissionVodCommentHide,

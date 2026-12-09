@@ -100,6 +100,15 @@ func (m *DBModel) GetSigningKey(ctx context.Context, did, repoDID string) (*Sign
 	return &key, nil
 }
 
+func (m *DBModel) HasRepoSigningKey(did, repoDID string) (bool, error) {
+	var count int64
+	res := m.DB.Model(SigningKey{}).Where("did = ?", did).Where("repo_did = ?", repoDID).Count(&count)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return count > 0, nil
+}
+
 // GetSigningKeysForRepo returns every indexed grant for the repo, revoked ones
 // included. Deletion tombstones with no known repo are never returned.
 func (m *DBModel) GetSigningKeysForRepo(repoDID string) ([]SigningKey, error) {

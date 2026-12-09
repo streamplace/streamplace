@@ -53,18 +53,20 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 	scanned := 0
 	lastExaminedURI := ""
 	moreRows := true
+	checkerPtr := m.clipPlayableChecker.Load()
 
 	for len(videos) < limit && scanned < videoListMaxScan {
 		// When filtering we expect to drop rows, so pull a wider batch to
 		// keep the number of round trips down. Unfiltered, limit+1 reproduces
 		// the original single-query behavior exactly.
 		batchSize := limit + 1
-		if hostedByServerDID != "" {
+		if hostedByServerDID != "" || checkerPtr != nil {
 			batchSize = 100
 		}
 
 		query := m.DB.WithContext(ctx).
 			Model(&Video{}).
+			Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
 			Order("indexed_at DESC, uri DESC")
 		if repoDID != "" {
 			query = query.Where("repo_did = ?", repoDID)
@@ -93,7 +95,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 		var hosted map[string]bool
 		if hostedByServerDID != "" {
 			var err error
-			hosted, err = m.hostedVideoRows(ctx, rows, hostedByServerDID)
+			hosted, err = m.hostedVideoRows(ctx, rows, hostedByServerDID, checkerPtr)
 			if err != nil {
 				return placestream.MediaGetVideoList_Output{}, err
 			}
@@ -109,6 +111,12 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 
 			if hostedByServerDID != "" && !hosted[row.URI] {
 				continue
+			}
+			if hostedByServerDID == "" && checkerPtr != nil {
+				rec, rerr := row.ToRecord()
+				if rerr != nil || !(*checkerPtr)(ctx, row.URI, &rec) {
+					continue
+				}
 			}
 
 			view, err := m.hydrateVideoView(ctx, row)
@@ -186,11 +194,18 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 // set of row URIs whose blob this server hosts (has a place.stream.media.origin
 // for under serverDID). A row we can't resolve to a blob is treated as not
 // hosted — if we can't find the blob we certainly can't serve it.
-func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string) (map[string]bool, error) {
+func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string, checkerPtr *ClipPlayableFunc) (map[string]bool, error) {
 	uriToBlob := make(map[string]string, len(rows))
 	blobSet := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		blob, err := m.videoContentBlob(ctx, row)
+		rec, err := row.ToRecord()
+		if err != nil {
+			return nil, fmt.Errorf("decode video record for %s: %w", row.URI, err)
+		}
+		if checkerPtr != nil && !(*checkerPtr)(ctx, row.URI, &rec) {
+			continue
+		}
+		blob, err := m.videoContentBlobFromRecord(ctx, &rec)
 		if err != nil {
 			return nil, fmt.Errorf("resolve content blob for %s: %w", row.URI, err)
 		}
@@ -229,6 +244,10 @@ func (m *DBModel) videoContentBlob(ctx context.Context, row *Video) (string, err
 	if err != nil {
 		return "", err
 	}
+	return m.videoContentBlobFromRecord(ctx, &rec)
+}
+
+func (m *DBModel) videoContentBlobFromRecord(ctx context.Context, rec *placestream.Video) (string, error) {
 	if rec.Source.MediaDefs_SourceTracks == nil && rec.Source.MediaDefs_SourceClip == nil {
 		return "", nil
 	}
@@ -319,12 +338,22 @@ func (m *DBModel) hydrateVideoView(ctx context.Context, row *Video) (placestream
 		return placestream.MediaGetVideo_VideoView{}, fmt.Errorf("get like count: %w", err)
 	}
 
+	sourceStreamer := row.SourceStreamerDID
+	if sourceStreamer == "" {
+		sourceStreamer = m.deriveClipSourceStreamerDID(rec, row.RepoDID)
+	}
+	var sourceStreamerPtr *string
+	if sourceStreamer != "" {
+		sourceStreamerPtr = &sourceStreamer
+	}
+
 	return placestream.MediaGetVideo_VideoView{
-		Uri:        row.URI,
-		Cid:        row.CID,
-		Author:     author,
-		Record:     &glex.LexiconTypeDecoder{Val: &rec},
-		ViewCounts: summary,
-		LikeCount:  likeCount,
+		Uri:               row.URI,
+		Cid:               row.CID,
+		Author:            author,
+		Record:            &glex.LexiconTypeDecoder{Val: &rec},
+		ViewCounts:        summary,
+		LikeCount:         likeCount,
+		SourceStreamerDid: sourceStreamerPtr,
 	}, nil
 }

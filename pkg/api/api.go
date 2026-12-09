@@ -1156,7 +1156,7 @@ func (a *StreamplaceAPI) ServerWithShutdown(ctx context.Context, handler http.Ha
 	raw := handler
 	gzipped := gziphandler.GzipHandler(handler)
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, upload.BasePath) || strings.HasPrefix(r.URL.Path, "/api/ingest/fmp4/") || r.URL.Path == "/xrpc/place.stream.live.getClip" {
+		if strings.HasPrefix(r.URL.Path, upload.BasePath) || strings.HasPrefix(r.URL.Path, "/api/ingest/fmp4/") || r.URL.Path == "/xrpc/place.stream.live.getClip" || r.URL.Path == "/xrpc/place.stream.playback.getVideoClip" {
 			raw.ServeHTTP(w, r)
 			return
 		}

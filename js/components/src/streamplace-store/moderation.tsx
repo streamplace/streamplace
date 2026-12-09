@@ -1,6 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { place } from "streamplace";
-import { useLivestreamStore } from "../livestream-store";
+import {
+  LivestreamContext,
+  useLivestreamStoreOptional,
+} from "../livestream-store";
 import { usePDSAgent } from "./xrpc";
 
 function permissionRecordsFromListRecords(
@@ -15,6 +18,7 @@ function permissionRecordsFromListRecords(
 
 export interface ModerationPermissions {
   canBan: boolean;
+  canClip: boolean;
   canHide: boolean;
   canPin: boolean;
   canManageLivestream: boolean;
@@ -35,12 +39,32 @@ export function useCanModerate(
   const agent = usePDSAgent();
   const userDID = agent?.did;
 
-  // Get moderation permissions from livestream store (updated via WebSocket)
-  const moderationPermissions = useLivestreamStore(
+  const livestreamCtx = useContext(LivestreamContext);
+  const livestreamStore = livestreamCtx?.store ?? null;
+  const wsStreamerDID = useLivestreamStoreOptional(
+    (state) => state.livestream?.author?.did ?? state.profile?.did,
+  );
+  const wsModerationPermissions = useLivestreamStoreOptional(
     (state) => state.moderationPermissions,
   );
-  const setModerationPermissions = useLivestreamStore(
-    (state) => state.setModerationPermissions,
+  const [localPermissions, setLocalPermissions] = useState<
+    place.stream.moderation.permission.Main[]
+  >([]);
+  const useStoreSlice = Boolean(
+    livestreamStore && (!wsStreamerDID || wsStreamerDID === streamerDID),
+  );
+  const moderationPermissions = useStoreSlice
+    ? wsModerationPermissions
+    : localPermissions;
+  const setModerationPermissions = useCallback(
+    (perms: place.stream.moderation.permission.Main[]) => {
+      if (useStoreSlice && livestreamStore) {
+        livestreamStore.getState().setModerationPermissions(perms);
+      } else {
+        setLocalPermissions(perms);
+      }
+    },
+    [useStoreSlice, livestreamStore],
   );
 
   const [isOwner, setIsOwner] = useState(false);
@@ -178,6 +202,7 @@ export function useCanModerate(
 
   return {
     canBan: isOwner || permissions.includes("ban"),
+    canClip: isOwner || permissions.includes("clip"),
     canHide: isOwner || permissions.includes("hide"),
     canPin: isOwner || permissions.includes("message.pin"),
     canManageLivestream: isOwner || permissions.includes("livestream.manage"),

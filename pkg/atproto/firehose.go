@@ -815,6 +815,13 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 				}
 			}
 
+			if collection.String() == constants.PLACE_STREAM_CLIP_GATE {
+				log.Debug(ctx, "deleting clip gate", "uri", uri)
+				if err := atsync.Model.DeleteClipGate(ctx, uri); err != nil {
+					log.Error(ctx, "failed to delete clip gate", "err", err)
+				}
+			}
+
 		default:
 			log.Error(ctx, "unexpected record op kind")
 		}

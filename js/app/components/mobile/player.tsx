@@ -49,6 +49,7 @@ import { useResponsiveLayout } from "./useResponsiveLayout";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useStore } from "store";
+import { LazyClipModal } from "../clip/lazy-clip-modal";
 import { UserOffline } from "./user-offline";
 
 const SEGMENT_TIMEOUT = 500; // half a sec
@@ -328,6 +329,7 @@ function PlayerWithProvider(
               )}
             </Reanimated.View>
             {chatSection}
+            <LazyClipModal />
           </View>
         </PlayerProvider>
       </LivestreamProvider>

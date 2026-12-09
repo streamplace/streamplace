@@ -61,6 +61,9 @@ func (c *VodComment) recordURI() string { return c.URI }
 func (g *VodGate) recordCID() string { return g.CID }
 func (g *VodGate) recordURI() string { return g.URI }
 
+func (g *ClipGate) recordCID() string { return g.CID }
+func (g *ClipGate) recordURI() string { return g.URI }
+
 // createOrVerify writes one indexed record, idempotently.
 //
 // The insert is an ON CONFLICT DO NOTHING, so a redelivery costs one statement

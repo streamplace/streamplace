@@ -39,6 +39,40 @@ func (v *Video) ToRecord() (placestream.Video, error) {
 	return video, nil
 }
 
+func (m *DBModel) signingKeyOwnerDID(signingKey string) string {
+	var repoDIDs []string
+	if err := m.DB.Model(&SigningKey{}).Where("did = ? AND repo_did != ''", signingKey).Distinct("repo_did").Pluck("repo_did", &repoDIDs).Error; err != nil || len(repoDIDs) != 1 {
+		return ""
+	}
+	return repoDIDs[0]
+}
+
+func (m *DBModel) deriveTrackSigningStreamerDID(rec placestream.Video, repoDID string) string {
+	if rec.Source.MediaDefs_SourceTracks == nil {
+		return ""
+	}
+	isClip := rec.IsClip != nil && *rec.IsClip
+	for _, trackRef := range rec.Source.MediaDefs_SourceTracks.Tracks {
+		tr, terr := m.GetMediaTrackByURI(context.Background(), trackRef.Uri)
+		if terr != nil || tr == nil || tr.Track.MediaDefs_MuxlTrack == nil {
+			continue
+		}
+		sk := tr.Track.MediaDefs_MuxlTrack.SigningKey
+		if sk == nil || *sk == "" {
+			continue
+		}
+		if ownerDID := m.signingKeyOwnerDID(*sk); ownerDID != "" && (ownerDID != repoDID || isClip) {
+			return ownerDID
+		}
+		if isClip {
+			if ok, _ := m.HasRepoSigningKey(*sk, repoDID); ok {
+				return repoDID
+			}
+		}
+	}
+	return ""
+}
+
 func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID string) string {
 	if rec.Source.MediaDefs_SourceClip != nil {
 		parentURI, err := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video)
@@ -56,6 +90,9 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 		}
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil {
+		if signedDID := m.deriveTrackSigningStreamerDID(rec, repoDID); signedDID != "" {
+			return signedDID
+		}
 		isClip := rec.IsClip != nil && *rec.IsClip
 		for _, c := range rec.Connections {
 			if c.Video_Connection == nil || c.Video_Connection.Ref == nil {
@@ -67,15 +104,6 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 			}
 			if did, derr := connURI.Authority().AsDID(); derr == nil && (did.String() != repoDID || isClip) {
 				return did.String()
-			}
-		}
-		if isClip && len(rec.Source.MediaDefs_SourceTracks.Tracks) > 0 {
-			if tr, terr := m.GetMediaTrackByURI(context.Background(), rec.Source.MediaDefs_SourceTracks.Tracks[0].Uri); terr == nil && tr != nil && tr.Track.MediaDefs_MuxlTrack != nil {
-				if sk := tr.Track.MediaDefs_MuxlTrack.SigningKey; sk != nil && *sk != "" {
-					if ok, _ := m.HasRepoSigningKey(*sk, repoDID); ok {
-						return repoDID
-					}
-				}
 			}
 		}
 	}
@@ -98,6 +126,15 @@ func (m *DBModel) UpsertClipVideo(ctx context.Context, rec placestream.Video, at
 	var buf bytes.Buffer
 	if err := rec.MarshalCBOR(&buf); err != nil {
 		return fmt.Errorf("marshal video record: %w", err)
+	}
+	if sourceStreamerDID == "" && rec.Source.MediaDefs_SourceTracks != nil {
+		sourceStreamerDID = m.deriveTrackSigningStreamerDID(rec, repoDID.String())
+		if sourceStreamerDID == "" {
+			var existing Video
+			if eerr := m.DB.WithContext(ctx).Select("source_streamer_did").Where("uri = ?", aturi.String()).First(&existing).Error; eerr == nil {
+				sourceStreamerDID = existing.SourceStreamerDID
+			}
+		}
 	}
 	if sourceStreamerDID == "" {
 		sourceStreamerDID = m.deriveClipSourceStreamerDID(rec, repoDID.String())

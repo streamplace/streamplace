@@ -103,7 +103,7 @@ func (state *StatefulDB) RecordStartWithMode(ctx context.Context, repoDID, bucke
 		DVROnly:       dvrOnly,
 		Bucket:        bucket,
 		Key:           key,
-		StartedAt:     started,
+		StartedAt:     started.UTC(),
 	}
 	if err := state.DB.WithContext(ctx).Create(seg).Error; err != nil {
 		return "", err
@@ -164,7 +164,7 @@ func (state *StatefulDB) ListAllS3SegmentsForLivestreams(ctx context.Context, li
 func (state *StatefulDB) ListS3SegmentsInRange(ctx context.Context, repoDID string, from, to time.Time) ([]S3Segment, error) {
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
-		Where("user_did = ? AND completed_at IS NOT NULL AND started_at <= ? AND completed_at >= ?", repoDID, to, from).
+		Where("user_did = ? AND completed_at IS NOT NULL AND started_at <= ? AND completed_at >= ?", repoDID, to.UTC(), from.UTC()).
 		Order("started_at ASC").
 		Find(&segs).Error
 	return segs, err
@@ -175,7 +175,7 @@ func (state *StatefulDB) ListS3SegmentsInRange(ctx context.Context, repoDID stri
 func (state *StatefulDB) LatestOpenS3Segment(ctx context.Context, repoDID string, since time.Time) (*S3Segment, error) {
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
-		Where("user_did = ? AND completed_at IS NULL AND started_at >= ?", repoDID, since).
+		Where("user_did = ? AND completed_at IS NULL AND started_at >= ?", repoDID, since.UTC()).
 		Order("started_at DESC").
 		Limit(1).
 		Find(&segs).Error
@@ -206,7 +206,7 @@ func (state *StatefulDB) RecordComplete(ctx context.Context, id string, parts in
 		for _, seg := range segments[1:] {
 			earliest = min(earliest, seg.StartMs)
 		}
-		row.StartedAt = time.UnixMilli(earliest)
+		row.StartedAt = time.UnixMilli(earliest).UTC()
 		cols = append(cols, "started_at")
 	}
 	return state.DB.WithContext(ctx).Model(&S3Segment{ID: id}).Select(cols).Updates(&row).Error
@@ -235,7 +235,7 @@ func (state *StatefulDB) GetS3Segment(ctx context.Context, id string) (*S3Segmen
 // FindS3SegmentAt locates the completed recording object key and byte range [off, off+size)
 // holding repoDID's canonical segment with exact media start time startMs.
 func (state *StatefulDB) FindS3SegmentAt(ctx context.Context, repoDID string, startMs int64) (key string, off, size int64, ok bool, err error) {
-	target := time.UnixMilli(startMs)
+	target := time.UnixMilli(startMs).UTC()
 	objs, err := state.ListS3SegmentsInRange(ctx, repoDID, target, target)
 	if err != nil {
 		return "", 0, 0, false, err
@@ -250,6 +250,17 @@ func (state *StatefulDB) FindS3SegmentAt(ctx context.Context, repoDID string, st
 		}
 	}
 	return "", 0, 0, false, nil
+}
+
+// ListCompletedDVROnlyRepos lists distinct repo DIDs that currently hold completed DVR-only recording objects.
+func (state *StatefulDB) ListCompletedDVROnlyRepos(ctx context.Context) ([]string, error) {
+	var repos []string
+	err := state.DB.WithContext(ctx).
+		Model(&S3Segment{}).
+		Where("completed_at IS NOT NULL AND dvr_only").
+		Distinct("user_did").
+		Pluck("user_did", &repos).Error
+	return repos, err
 }
 
 // ListCompletedS3SegmentsForRepo lists all completed recording objects for repoDID in recording order.
@@ -271,7 +282,7 @@ func (state *StatefulDB) UpdateS3SegmentObject(ctx context.Context, id, key stri
 		for _, seg := range segments[1:] {
 			earliest = min(earliest, seg.StartMs)
 		}
-		row.StartedAt = time.UnixMilli(earliest)
+		row.StartedAt = time.UnixMilli(earliest).UTC()
 		cols = append(cols, "started_at")
 	}
 	return state.DB.WithContext(ctx).Model(&S3Segment{ID: id}).Select(cols).Updates(&row).Error
@@ -286,7 +297,7 @@ func (state *StatefulDB) CompareAndSwapS3SegmentObject(ctx context.Context, id, 
 		for _, seg := range segments[1:] {
 			earliest = min(earliest, seg.StartMs)
 		}
-		row.StartedAt = time.UnixMilli(earliest)
+		row.StartedAt = time.UnixMilli(earliest).UTC()
 		cols = append(cols, "started_at")
 	}
 	res := state.DB.WithContext(ctx).Model(&S3Segment{}).Where("id = ? AND key = ?", id, expectedOldKey).Select(cols).Updates(&row)

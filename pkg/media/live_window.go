@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"stream.place/streamplace/pkg/livehls"
@@ -137,6 +138,52 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 // visibility for life: the stream going public, or back to preview, starts
 // a new one, so a request still holding the old writer never reads bytes of
 // the other visibility appended after it was authorized.
+type liveWindowFeedQueue struct {
+	mu      sync.Mutex
+	pending []func()
+	running bool
+}
+
+// enqueueLiveWindowFeed serializes live-HLS window feeds per streamer off the
+// critical path so segments always enter livehls.Writer in distributeSegment order.
+func (mm *MediaManager) enqueueLiveWindowFeed(did string, fn func()) {
+	mm.liveWindowsMut.Lock()
+	if mm.liveWindowQueues == nil {
+		mm.liveWindowQueues = map[string]*liveWindowFeedQueue{}
+	}
+	q := mm.liveWindowQueues[did]
+	if q == nil {
+		q = &liveWindowFeedQueue{}
+		mm.liveWindowQueues[did] = q
+	}
+	mm.liveWindowsMut.Unlock()
+
+	q.mu.Lock()
+	q.pending = append(q.pending, fn)
+	if q.running {
+		q.mu.Unlock()
+		return
+	}
+	q.running = true
+	q.mu.Unlock()
+
+	go func() {
+		for {
+			q.mu.Lock()
+			if len(q.pending) == 0 {
+				q.running = false
+				q.mu.Unlock()
+				return
+			}
+			next := q.pending[0]
+			q.pending[0] = nil
+			q.pending = q.pending[1:]
+			q.mu.Unlock()
+			next()
+		}
+	}()
+}
+
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
 	mm.feedLiveWindowInternal(ctx, did, segment, start, published, nil, 0, true)
 }

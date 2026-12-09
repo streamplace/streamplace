@@ -51,6 +51,9 @@ export interface PlayerState {
   setBufferedEnd: (bufferedEnd: number) => void;
   pendingDvrBehindSec: number | null;
   setPendingDvrBehindSec: (sec: number | null) => void;
+  dvrDisabled: boolean;
+  setDvrDisabled: (disabled: boolean) => void;
+  dvrSeekEpoch: number;
   dvrReturnToWebRTC: boolean;
   requestLiveRewind: (behindSec: number) => void;
   jumpToLive: () => void;

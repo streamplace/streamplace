@@ -291,7 +291,13 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// Pre-live segments are folded in too; the handlers gate them on a
 	// playback token (see feedLiveWindow).
 	dvrFlag := dvrEnabled
-	go mm.feedLiveWindowWithDVR(context.WithoutCancel(ctx), vs.repoDID, seg, meta.StartTime.Time(), meta.Published, &dvrFlag, dvrWindow)
+	feedCtx := context.WithoutCancel(ctx)
+	repoDID := vs.repoDID
+	segStart := meta.StartTime.Time()
+	segPub := meta.Published
+	mm.enqueueLiveWindowFeed(repoDID, func() {
+		mm.feedLiveWindowWithDVR(feedCtx, repoDID, seg, segStart, segPub, &dvrFlag, dvrWindow)
+	})
 	if !vs.local {
 		// A replicated stream's renditions arrive separately; keep this
 		// segment's audio to pair them with (see PublishRenditionsForPlayback).

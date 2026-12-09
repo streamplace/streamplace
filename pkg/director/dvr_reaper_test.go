@@ -147,4 +147,35 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 	vodSegs, err = state.ListS3SegmentsForLivestreams(ctx, []string{lsURI})
 	require.NoError(t, err)
 	require.Len(t, vodSegs, 1)
+
+	// Periodic Director.ReapIdleDVRRecordings cleans up expired DVR-only objects after a stream ends,
+	// while leaving non-DVR-only VOD objects untouched.
+	winSec := int64(300)
+	dvrTrue := true
+	cfgRec := placestream.MetadataConfiguration{
+		DistributionPolicy: &placestream.MetadataDistributionPolicy{
+			DvrEnabled:       &dvrTrue,
+			DvrWindowSeconds: &winSec,
+		},
+	}
+	var cfgBuf bytes.Buffer
+	require.NoError(t, cfgRec.MarshalCBOR(&cfgBuf))
+	cfgRaw := cfgBuf.Bytes()
+	require.NoError(t, mod.CreateMetadataConfiguration(ctx, &model.MetadataConfiguration{
+		RepoDID: streamerDID,
+		Record:  &cfgRaw,
+	}))
+	wIdle, err := store.NewWriter(ctx, "live-rec/"+streamerDID+"/dvr-only.m4s", "video/iso.segment")
+	require.NoError(t, err)
+	_, err = wIdle.Write([]byte("0123456789"))
+	require.NoError(t, err)
+	require.NoError(t, wIdle.Complete())
+
+	d := &Director{statefulDB: state, vodStore: store, mod: mod}
+	d.ReapIdleDVRRecordings(ctx)
+
+	afterSweep, err := state.ListAllS3SegmentsForLivestreams(ctx, []string{lsURI})
+	require.NoError(t, err)
+	require.Len(t, afterSweep, 1)
+	require.Equal(t, vodID, afterSweep[0].ID, "idle DVR sweep must reap expired DVR-only object and preserve VOD object")
 }

@@ -157,7 +157,8 @@ export function MobileUi({
   const muted = useMuted();
   const setMuted = useSetMuted();
   const ls = useLivestream();
-  const isLive = useLiveStatus();
+  const { isLive } = useLiveStatus();
+  const dvrDisabled = usePlayerStore((state) => state.dvrDisabled);
   const canClip = useCanClip();
   const segment = useLivestreamStore((x) => x.segment);
   const contentWarnings =
@@ -453,16 +454,20 @@ export function MobileUi({
                         mode !== "vod" ? px[2] : px[0],
                       ]}
                     >
-                      {mode !== "vod" && !embed && isLive && canClip && (
-                        <IconButton
-                          testID="player-clip-button"
-                          size="sm"
-                          accessibilityLabel="Create clip"
-                          onPress={() => setClipModalOpen(true)}
-                        >
-                          <Scissors color={colors.white} size={20} />
-                        </IconButton>
-                      )}
+                      {mode !== "vod" &&
+                        !embed &&
+                        !dvrDisabled &&
+                        isLive &&
+                        canClip && (
+                          <IconButton
+                            testID="player-clip-button"
+                            size="sm"
+                            accessibilityLabel="Create clip"
+                            onPress={() => setClipModalOpen(true)}
+                          >
+                            <Scissors color={colors.white} size={20} />
+                          </IconButton>
+                        )}
                       {mode !== "vod" && <ShareSheet />}
                       <PlayerUI.ContextMenu
                         onOpenChange={setSettingsOpen}

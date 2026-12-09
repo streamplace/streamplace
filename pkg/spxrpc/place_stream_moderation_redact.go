@@ -316,6 +316,7 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 	}
 	startMs, endMs := start.UnixMilli(), end.UnixMilli()
 	totalRedacted := 0
+	handledBlobs := map[string]bool{}
 
 	for _, row := range videos {
 		rec, rerr := row.ToRecord()
@@ -334,6 +335,7 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 		if berr != nil {
 			continue
 		}
+		handledBlobs[oldBlobCID] = true
 		oldMeta, merr := s.cachedMetafile(ctx, oldBlobCID)
 		if merr != nil {
 			continue
@@ -370,7 +372,57 @@ func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, stream
 			}
 			return totalRedacted, xerr
 		}
+		handledBlobs[res.NewBlobCID] = true
 		totalRedacted += res.RedactedSegments
+	}
+
+	// Also redact any finalized livestream VOD drafts (unpublished Upload rows) holding overlapping segments.
+	if s.statefulDB != nil {
+		if uploads, uerr := s.statefulDB.ListUploadsForRepo(ctx, streamerDID); uerr == nil {
+			for _, u := range uploads {
+				if u.ProcessingStatus != "done" || u.ContentCID == "" || handledBlobs[u.ContentCID] {
+					continue
+				}
+				oldMeta, merr := s.cachedMetafile(ctx, u.ContentCID)
+				if merr != nil {
+					continue
+				}
+				origStartMS, origEndMS, matched := wallRangeToVODOrigMS(oldMeta, startMs, endMs)
+				if !matched {
+					continue
+				}
+				signingKey := u.SigningKey
+				if signingKey == "" {
+					signingKey = oldMeta.SourceSigningKey
+				}
+				res, xerr := vod.RedactVOD(ctx, s.cli, s.statefulDB, s.playbackStore, s.mm, vod.RedactVODInput{
+					RepoDID:     streamerDID,
+					UploadID:    u.ID,
+					OldBlobCID:  u.ContentCID,
+					OldMeta:     oldMeta,
+					OrigStartMS: origStartMS,
+					OrigEndMS:   origEndMS,
+					Mode:        mode,
+					SigningKey:  signingKey,
+				})
+				if errors.Is(xerr, vod.ErrClipNotFound) {
+					continue
+				}
+				if errors.Is(xerr, vod.ErrRedactAllSegments) {
+					return totalRedacted, echo.NewHTTPError(http.StatusBadRequest, xerr.Error())
+				}
+				if xerr != nil {
+					return totalRedacted, echo.NewHTTPError(http.StatusInternalServerError, xerr.Error())
+				}
+				s.evictVideoParts(u.ContentCID)
+				if s.cli != nil && s.model != nil {
+					_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), res.NewBlobCID, res.BlobSize, "video/mp4")
+				}
+				handledBlobs[u.ContentCID] = true
+				handledBlobs[res.NewBlobCID] = true
+				totalRedacted += res.RedactedSegments
+			}
+		}
 	}
 	return totalRedacted, nil
 }

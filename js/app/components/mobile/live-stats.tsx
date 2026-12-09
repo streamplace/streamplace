@@ -22,26 +22,128 @@ import {
 } from "@streamplace/components/src/lib/theme/tokens";
 import { useLiveStatus } from "hooks/useLiveStatus";
 import { Pause, Play, UsersRound } from "lucide-react-native";
+import { useEffect, useRef, useState } from "react";
 import { Pressable } from "react-native";
 
 export function LiveDvrControls() {
-  const { isLive } = useLiveStatus();
+  const { isLive, livestream } = useLiveStatus();
+  const mode = usePlayerStore((x) => x.mode);
   const protocol = usePlayerStore((x) => x.protocol);
   const status = usePlayerStore((x) => x.status);
+  const playbackRate = usePlayerStore((x) => x.playbackRate ?? 1);
   const playTime = usePlayerStore((x) => x.playTime);
   const duration = usePlayerStore((x) => x.duration);
   const seekableStart = usePlayerStore((x) => x.seekableStart);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled ?? false);
+  const dvrSeekEpoch = usePlayerStore((x) => x.dvrSeekEpoch ?? 0);
+  const pendingDvrBehindSec = usePlayerStore((x) => x.pendingDvrBehindSec);
   const togglePlayPause = usePlayerStore((x) => x.togglePlayPause);
   const jumpToLive = usePlayerStore((x) => x.jumpToLive);
   const dvrEnabled = useLivestreamStore(
     (x) => x.segment?.distributionPolicy?.dvrEnabled !== false,
   );
 
-  if (!isLive || !dvrEnabled || protocol !== "hls") return null;
-
-  const behindSec =
+  const rawBehindSec =
     duration > seekableStart ? Math.max(0, duration - playTime) : 0;
-  const isBehindLive = behindSec > 6 || status === "pause";
+  const streamEnded = !isLive || Boolean(livestream?.record?.endedAt);
+  const hasDvrTail =
+    mode === "live" &&
+    protocol === "hls" &&
+    duration > seekableStart &&
+    rawBehindSec > 0.5 &&
+    (status === "playing" || status === "pause");
+
+  const pinRef = useRef<{
+    sec: number;
+    epoch: number;
+    pausedAtMs: number | null;
+  } | null>(null);
+  const [pauseNow, setPauseNow] = useState(Date.now);
+
+  useEffect(() => {
+    if (
+      dvrDisabled ||
+      !dvrEnabled ||
+      protocol !== "hls" ||
+      streamEnded ||
+      status !== "pause"
+    ) {
+      return;
+    }
+    setPauseNow(Date.now());
+    const id = setInterval(() => setPauseNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [dvrDisabled, dvrEnabled, protocol, streamEnded, status]);
+
+  if (
+    dvrDisabled ||
+    !dvrEnabled ||
+    protocol !== "hls" ||
+    (!isLive && !hasDvrTail)
+  ) {
+    pinRef.current = null;
+    return null;
+  }
+
+  let displayBehindSec = Math.round(rawBehindSec);
+  if (streamEnded) {
+    pinRef.current = null;
+    displayBehindSec = Math.max(0, Math.round(rawBehindSec));
+  } else if (rawBehindSec <= 6 && status !== "pause") {
+    pinRef.current = null;
+    displayBehindSec = Math.round(rawBehindSec);
+  } else if (
+    pendingDvrBehindSec !== null &&
+    pendingDvrBehindSec !== undefined
+  ) {
+    pinRef.current = null;
+    displayBehindSec = Math.round(pendingDvrBehindSec);
+  } else {
+    if (pinRef.current && pinRef.current.epoch !== dvrSeekEpoch) {
+      pinRef.current = null;
+    }
+    if (!pinRef.current) {
+      pinRef.current = {
+        sec: Math.max(1, Math.round(rawBehindSec)),
+        epoch: dvrSeekEpoch,
+        pausedAtMs: status === "pause" ? Date.now() : null,
+      };
+    } else if (status === "pause") {
+      if (pinRef.current.pausedAtMs === null) {
+        pinRef.current.pausedAtMs = Date.now();
+      }
+    } else {
+      if (pinRef.current.pausedAtMs !== null) {
+        pinRef.current.sec += Math.max(
+          0,
+          Math.round((Date.now() - pinRef.current.pausedAtMs) / 1000),
+        );
+        pinRef.current.pausedAtMs = null;
+      }
+      if (
+        playbackRate !== 1 ||
+        Math.abs(rawBehindSec - pinRef.current.sec) > 6
+      ) {
+        pinRef.current.sec = Math.max(1, Math.round(rawBehindSec));
+      }
+    }
+    displayBehindSec =
+      status === "pause" && pinRef.current.pausedAtMs !== null
+        ? pinRef.current.sec +
+          Math.max(
+            0,
+            Math.floor(
+              (Math.max(pauseNow, pinRef.current.pausedAtMs) -
+                pinRef.current.pausedAtMs) /
+                1000,
+            ),
+          )
+        : pinRef.current.sec;
+  }
+
+  const isBehindLive = streamEnded
+    ? displayBehindSec > 0
+    : rawBehindSec > 6 || status === "pause";
 
   return (
     <View
@@ -97,8 +199,8 @@ export function LiveDvrControls() {
             weight="semibold"
             style={[tabularNums, { color: textAlphas.dark[2] }]}
           >
-            {behindSec > 6
-              ? `LIVE · -${formatTime(Math.round(behindSec))}`
+            {streamEnded || displayBehindSec > 6
+              ? `LIVE · -${formatTime(Math.round(displayBehindSec))}`
               : "Jump to live"}
           </Text>
         </Pressable>
@@ -109,10 +211,25 @@ export function LiveDvrControls() {
 
 export function LiveStats() {
   const { isLive } = useLiveStatus();
+  const mode = usePlayerStore((x) => x.mode);
+  const protocol = usePlayerStore((x) => x.protocol);
+  const status = usePlayerStore((x) => x.status);
+  const playTime = usePlayerStore((x) => x.playTime);
+  const duration = usePlayerStore((x) => x.duration);
+  const seekableStart = usePlayerStore((x) => x.seekableStart);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled ?? false);
   const viewers = useViews();
   const { t } = useTranslation("common");
 
-  if (!isLive) return null;
+  const hasDvrTail =
+    !dvrDisabled &&
+    mode === "live" &&
+    protocol === "hls" &&
+    duration > seekableStart &&
+    duration - playTime > 0.5 &&
+    (status === "playing" || status === "pause");
+
+  if (!isLive && !hasDvrTail) return null;
 
   return (
     <View
@@ -124,7 +241,7 @@ export function LiveStats() {
       ]}
     >
       <LiveDvrControls />
-      {viewers !== null && (
+      {isLive && viewers !== null && (
         <View
           accessible
           accessibilityLabel={t("watching-count", { count: viewers })}

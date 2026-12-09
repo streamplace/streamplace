@@ -200,7 +200,27 @@ test.describe("live DVR and media redaction", () => {
       .getByTestId("redact-mode-tabs")
       .getByText("Audio only", { exact: true })
       .click();
-    await page.getByTestId("redact-submit-button").click();
+    // Clicking inside the redaction modal body/trimmer must not dismiss the modal,
+    // and Cancel + Redact range buttons must sit side-by-side (width="min", not full-width).
+    await page.getByTestId("clip-trimmer-track").click();
+    await expect(page.getByTestId("redact-modal")).toBeVisible();
+    const cancelBtn = page.getByTestId("redact-cancel-button");
+    const submitBtn = page.getByTestId("redact-submit-button");
+    await expect(cancelBtn).toBeVisible();
+    await expect(submitBtn).toBeVisible();
+    const [modalBox, cancelBox, submitBox] = await Promise.all([
+      page.getByTestId("redact-modal").boundingBox(),
+      cancelBtn.boundingBox(),
+      submitBtn.boundingBox(),
+    ]);
+    expect(modalBox).not.toBeNull();
+    expect(cancelBox).not.toBeNull();
+    expect(submitBox).not.toBeNull();
+    expect(cancelBox!.x).toBeGreaterThanOrEqual(modalBox!.x - 16);
+    expect(cancelBox!.x + cancelBox!.width).toBeLessThanOrEqual(
+      submitBox!.x + 4,
+    );
+    await submitBtn.click();
     await page.getByTestId("redact-confirm-button").click();
     await expect(page.getByTestId("redact-success-banner")).toBeVisible({
       timeout: 60_000,

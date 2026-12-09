@@ -736,6 +736,17 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	}
 	require.True(t, foundLateClip, "surviving post-cut VOD #sourceClip must remain in GetVideoList")
 
+	// Direct getVideoClip download on the jump-cut root VOD maps playback presentation times
+	// (selecting the 2nd surviving GOP at presentation [seg0MS+100, seg0MS+seg2MS-100]) to original GOP 2 instead of 404ing on excised GOP 1.
+	dlStart := strconv.FormatInt(seg0MS+100, 10)
+	dlEnd := strconv.FormatInt(seg0MS+seg2MS-100, 10)
+	reqVodDl := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoClip?uri="+url.QueryEscape(vodURI)+"&start="+dlStart+"&end="+dlEnd, nil)
+	reqVodDl = reqVodDl.WithContext(authCtx(viewerSess))
+	recVodDl := httptest.NewRecorder()
+	require.NoError(t, s.HandleGetVideoClip(s.e.NewContext(reqVodDl, recVodDl)))
+	require.Equal(t, http.StatusOK, recVodDl.Code)
+	require.Greater(t, recVodDl.Body.Len(), 100)
+
 	// 6. Bilateral cross-copy propagation between a finalized livestream VOD and live-rec/ recordings.
 	tSync := t0.Add(30 * time.Minute)
 	syncStarts := []time.Time{tSync, tSync.Add(2 * time.Second), tSync.Add(4 * time.Second)}
@@ -832,6 +843,51 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	}
 	require.Equal(t, http.StatusOK, recSyncVod.Code)
 	require.Equal(t, 1, strings.Count(recSyncVod.Body.String(), "#EXTINF:"), "live wall-clock redaction must propagate to connected finalized VOD")
+
+	// 7. Live redaction also propagates to an already-finalized but unpublished livestream VOD draft Upload,
+	// so publishing the draft afterwards cannot resurrect removed segments.
+	tDraft := t0.Add(45 * time.Minute)
+	draftStarts := []time.Time{tDraft, tDraft.Add(2 * time.Second), tDraft.Add(4 * time.Second)}
+	draftVodCID, draftVodMeta := buildStoredVODFromSegments(t, store, threeSegs)
+	for tid, tr := range draftVodMeta.Tracks {
+		for i := range tr.Segments {
+			ws := draftStarts[i].UnixMilli()
+			tr.Segments[i].WallStartMs = &ws
+		}
+		draftVodMeta.Tracks[tid] = tr
+	}
+	draftMetaJSON, err := json.Marshal(draftVodMeta)
+	require.NoError(t, err)
+	dmw, err := store.NewWriter(ctx, vod.BlobsPrefix+draftVodCID+".json", "application/json")
+	require.NoError(t, err)
+	_, err = dmw.Write(draftMetaJSON)
+	require.NoError(t, err)
+	require.NoError(t, dmw.Complete())
+
+	draftUploadID := "draft-live-upload-1"
+	require.NoError(t, state.CreateUpload(ctx, &statedb.Upload{
+		ID:      draftUploadID,
+		RepoDID: streamerDID,
+	}))
+	require.NoError(t, state.SetUploadProcessed(ctx, draftUploadID, totalMS, draftVodCID, signingKeyDID, "{}", draftVodMeta.BlobSize))
+
+	draftCutStart := draftStarts[1].Add(100 * time.Millisecond).Format(time.RFC3339Nano)
+	draftCutEnd := draftStarts[1].Add(1800 * time.Millisecond).Format(time.RFC3339Nano)
+	draftRedactOut, err := s.handlePlaceStreamModerationRedactMedia(authCtx(streamerSess), &placestream.ModerationRedactMedia_Input{
+		Streamer: streamerDID,
+		Start:    &draftCutStart,
+		End:      &draftCutEnd,
+		Mode:     constants.RedactModeBoth,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), draftRedactOut.RedactedSegments)
+
+	updatedUpload, err := state.GetUpload(ctx, draftUploadID)
+	require.NoError(t, err)
+	require.NotEqual(t, draftVodCID, updatedUpload.ContentCID, "unpublished finalized draft upload must point to redacted CID")
+	wasRedacted, err := state.IsBlobRedacted(ctx, draftVodCID)
+	require.NoError(t, err)
+	require.True(t, wasRedacted, "old unpublished draft blob CID must be marked redacted")
 }
 
 func clipModDIDSession(s *oatproxy.OAuthSession) *oatproxy.OAuthSession { return s }

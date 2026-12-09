@@ -190,6 +190,7 @@ export function SeekBar({
   const seekTo = usePlayerStore((x) => x.seekTo);
   const observePlayhead = usePlayerStore((x) => x.observePlayhead);
   const requestLiveRewind = usePlayerStore((x) => x.requestLiveRewind);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled);
   const { theme } = useTheme();
   const storyboard = useVodStoryboard(mode, src, storyboardProp);
 
@@ -211,11 +212,31 @@ export function SeekBar({
     firstSegMsRef.current = null;
   }, [src]);
 
+  const isLiveMode = mode === "live";
+  const isLiveWebRTC = isLiveMode && protocol !== PlayerProtocol.HLS;
+
+  const lsEnded = Boolean((livestreamView?.record as any)?.endedAt);
+  const lsLastSeenMs =
+    livestreamView?.record &&
+    typeof (livestreamView.record as any).lastSeenAt === "string"
+      ? Date.parse((livestreamView.record as any).lastSeenAt)
+      : NaN;
+  const lsStaleForCurrentSegment =
+    Number.isFinite(lsLastSeenMs) &&
+    Number.isFinite(latestSegMs) &&
+    latestSegMs - lsLastSeenMs > 5 * 60 * 1000;
+  const hasActivePublicLivestream =
+    Boolean(livestreamView) && !lsEnded && !lsStaleForCurrentSegment;
+
   const dvrEnabled =
-    mode === "vod" || liveSegment?.distributionPolicy?.dvrEnabled !== false;
+    mode === "vod" ||
+    (!dvrDisabled &&
+      liveSegment?.distributionPolicy?.dvrEnabled !== false &&
+      (!isLiveWebRTC || hasActivePublicLivestream));
   const dvrWindowSeconds =
     liveSegment?.distributionPolicy?.dvrWindowSeconds ?? -1;
   const lsCreatedMs =
+    hasActivePublicLivestream &&
     livestreamView?.record &&
     typeof (livestreamView.record as any).createdAt === "string"
       ? Date.parse((livestreamView.record as any).createdAt)
@@ -233,8 +254,6 @@ export function SeekBar({
     dvrWindowSeconds && dvrWindowSeconds > 0 ? dvrWindowSeconds : Infinity;
   const estimatedLiveSpan = Math.min(rawElapsedLiveSec, liveWindowCap);
 
-  const isLiveMode = mode === "live";
-  const isLiveWebRTC = isLiveMode && protocol !== PlayerProtocol.HLS;
   const rangeStart = isLiveMode && !isLiveWebRTC ? seekableStart : 0;
   const rangeEnd = isLiveMode
     ? isLiveWebRTC

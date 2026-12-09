@@ -90,6 +90,9 @@ func (d *Director) Start(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return d.runDVRExpiryLoop(ctx)
+	})
 	for {
 		select {
 		case <-ctx.Done():

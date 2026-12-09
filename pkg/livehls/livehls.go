@@ -29,8 +29,11 @@
 package livehls
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +42,38 @@ import (
 
 	"stream.place/streamplace/pkg/muxl"
 )
+
+func firstTFDT(box []byte) (uint64, bool) {
+	for len(box) >= 8 {
+		size := int(binary.BigEndian.Uint32(box[0:4]))
+		typ := string(box[4:8])
+		if size < 8 || size > len(box) {
+			return 0, false
+		}
+		payload := box[8:size]
+		switch typ {
+		case "moof", "traf":
+			if v, ok := firstTFDT(payload); ok {
+				return v, true
+			}
+		case "tfdt":
+			if len(payload) >= 1 {
+				switch payload[0] {
+				case 0:
+					if len(payload) >= 8 {
+						return uint64(binary.BigEndian.Uint32(payload[4:8])), true
+					}
+				case 1:
+					if len(payload) >= 12 {
+						return binary.BigEndian.Uint64(payload[4:12]), true
+					}
+				}
+			}
+		}
+		box = box[size:]
+	}
+	return 0, false
+}
 
 // Segment is one canonical segment held in the live window: a track's
 // verbatim [c2pa?][muxl][moof][mdat] bytes plus the timing the playlist needs.
@@ -58,7 +93,8 @@ type Segment struct {
 	// Discontinuity flags a timeline jump before this fragment (e.g. excised segments).
 	Discontinuity bool
 	// Rev increments when a segment's track bytes are rewritten in-place by redaction.
-	Rev uint32
+	Rev     uint32
+	initIdx int
 	// addedAt is the wall-clock time the segment was observed; segments older
 	// than the Writer's retention are evicted so a stalled/ended stream's
 	// window empties instead of a player replaying it forever.
@@ -95,9 +131,15 @@ type Track struct {
 
 	Segments []Segment
 
-	// init is the per-track ftyp+moov (EXT-X-MAP target); not part of the
-	// window. nextSeq is the next media-sequence number to hand out.
+	// init is the latest per-track ftyp+moov (EXT-X-MAP target); inits retains
+	// distinct revisions observed on the track so older DVR segments always pair
+	// with the ftyp+moov (e.g. avcC SPS/PPS) they were muxed with.
 	init             []byte
+	inits            [][]byte
+	curInit          int
+	lastTFDT         uint64
+	lastDur          uint64
+	tfdtSeen         bool
 	nextSeq          uint64
 	discontinuitySeq int
 	archived         bool
@@ -265,7 +307,23 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 	case "init":
 		for tid, initBytes := range ev.TrackInits {
 			t := w.track(tid)
-			t.init = append([]byte(nil), initBytes...)
+			cp := append([]byte(nil), initBytes...)
+			t.init = cp
+			idx := -1
+			for i, prev := range t.inits {
+				if bytes.Equal(prev, cp) {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				idx = len(t.inits)
+				t.inits = append(t.inits, cp)
+			}
+			if n := len(t.Segments); n > 0 && idx != t.curInit && t.Segments[n-1].open {
+				t.Segments[n-1].open = false
+			}
+			t.curInit = idx
 			if archived {
 				t.archived = true
 			}
@@ -284,13 +342,33 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 			if archived {
 				t.archived = true
 			}
+			chunk := ev.Tracks[tid]
+			disc := false
+			if tfdt, ok := firstTFDT(chunk); ok {
+				if t.tfdtSeen {
+					expected := t.lastTFDT + t.lastDur
+					tolerance := max(t.lastDur/2, uint64(t.Timescale))
+					if tolerance == 0 {
+						tolerance = 1
+					}
+					if tfdt < t.lastTFDT || (t.lastDur > 0 && (tfdt+tolerance < expected || tfdt > expected+tolerance)) {
+						disc = true
+					}
+				}
+				t.lastTFDT = tfdt
+				t.lastDur = ev.Durations[tid]
+				t.tfdtSeen = true
+			}
+			if n := len(t.Segments); n > 0 && t.Segments[n-1].open && (disc || t.Segments[n-1].initIdx != t.curInit) {
+				t.Segments[n-1].open = false
+			}
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
 				// Grow the open fragment; it closes once it spans minFrag.
 				f := &t.Segments[n-1]
 				f.DurationTicks += ev.Durations[tid]
 				f.SampleCount += ev.SampleCounts[tid]
-				f.data = append(f.data, ev.Tracks[tid]...)
-				f.byteSize += len(ev.Tracks[tid])
+				f.data = append(f.data, chunk...)
+				f.byteSize += len(chunk)
 				if hasStart {
 					f.SourceStarts = append(f.SourceStarts, startMs)
 				}
@@ -306,9 +384,11 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 				Seq:           t.nextSeq,
 				DurationTicks: ev.Durations[tid],
 				SampleCount:   ev.SampleCounts[tid],
-				data:          append([]byte(nil), ev.Tracks[tid]...),
-				byteSize:      len(ev.Tracks[tid]),
+				data:          append([]byte(nil), chunk...),
+				byteSize:      len(chunk),
 				SourceStarts:  starts,
+				Discontinuity: disc && len(t.Segments) > 0,
+				initIdx:       t.curInit,
 				addedAt:       now,
 				pieces:        1,
 			}
@@ -543,7 +623,7 @@ func (w *Writer) Track(trackID string) *Track {
 	return &cp
 }
 
-// InitSegment returns the per-track init (ftyp+moov) bytes — the EXT-X-MAP
+// InitSegment returns the latest per-track init (ftyp+moov) bytes — the EXT-X-MAP
 // target — or nil if unknown.
 func (w *Writer) InitSegment(trackID string) []byte {
 	w.mu.Lock()
@@ -552,6 +632,17 @@ func (w *Writer) InitSegment(trackID string) []byte {
 		return t.init
 	}
 	return nil
+}
+
+// InitSegmentRev returns a specific init revision for trackID, or nil if out of range.
+func (w *Writer) InitSegmentRev(trackID string, rev int) []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	t := w.tracks[trackID]
+	if t == nil || rev < 0 || rev >= len(t.inits) {
+		return nil
+	}
+	return t.inits[rev]
 }
 
 // SegmentData returns the bytes of the segment with media-sequence seq for
@@ -611,11 +702,15 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 		}
 		kept := t.Segments[:0]
 		cutPrev := false
+		cutAfterKept := false
 		for _, s := range t.Segments {
 			matches := overlapsRange(s.SourceStarts, fromMs, toMs) || (!t.archived && len(s.SourceStarts) == 0)
 			if matches {
 				if s.Discontinuity && len(kept) == 0 {
 					t.discontinuitySeq++
+				}
+				if len(kept) > 0 {
+					cutAfterKept = true
 				}
 				cutPrev = true
 				touched++
@@ -630,6 +725,16 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 				cutPrev = false
 			}
 			kept = append(kept, s)
+		}
+		if cutAfterKept && len(kept) > 0 {
+			// Excising a non-leading fragment would leave a gap in surviving Seq numbers
+			// while HLS numbers playlist entries consecutively from EXT-X-MEDIA-SEQUENCE.
+			// Advance onto a fresh consecutive sequence range starting at nextSeq.
+			base := t.nextSeq
+			for i := range kept {
+				kept[i].Seq = base + uint64(i)
+			}
+			t.nextSeq = base + uint64(len(kept))
 		}
 		t.Segments = kept
 	}
@@ -741,10 +846,30 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 			fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.1f\n", startOffset)
 		}
 	}
-	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initURL)
+	mapURL := func(idx int) string {
+		if len(t.inits) <= 1 {
+			return initURL
+		}
+		revTag := fmt.Sprintf("init-%d", idx)
+		if strings.Contains(initURL, "seg=init") {
+			return strings.Replace(initURL, "seg=init", "seg="+revTag, 1)
+		}
+		if ext := path.Ext(initURL); ext != "" {
+			return strings.TrimSuffix(initURL, ext) + fmt.Sprintf("-%d%s", idx, ext)
+		}
+		return fmt.Sprintf("%s-%d", initURL, idx)
+	}
+	firstInit := t.curInit
+	if len(segs) > 0 {
+		firstInit = segs[0].initIdx
+	}
+	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", mapURL(firstInit))
 	for i, s := range segs {
 		if s.Discontinuity && i > 0 {
 			b.WriteString("#EXT-X-DISCONTINUITY\n")
+		}
+		if i > 0 && s.initIdx != segs[i-1].initIdx {
+			fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", mapURL(s.initIdx))
 		}
 		uri := segURI(s.Seq)
 		if s.Rev > 0 && strings.HasSuffix(uri, ".m4s") {

@@ -461,11 +461,19 @@ func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
 	if got := w.SegmentData("100", 4); got != nil {
 		t.Fatalf("expected unarchived rendition seq 4 to be purged on redaction, got %v", got)
 	}
-	if srcs := w.SegmentSources("100", 5); srcs != nil {
+	tr100 := w.Track("100")
+	if tr100 == nil || len(tr100.Segments) != 2 {
+		t.Fatalf("expected 2 advertised unarchived rendition segments, got %+v", tr100)
+	}
+	if tr100.Segments[1].Seq != tr100.Segments[0].Seq+1 || !tr100.Segments[1].Discontinuity {
+		t.Fatalf("expected consecutive advertised seqs across cut with discontinuity, got %+v", tr100.Segments)
+	}
+	lastSeq := tr100.Segments[len(tr100.Segments)-1].Seq
+	if srcs := w.SegmentSources("100", lastSeq); srcs != nil {
 		t.Fatalf("expected unarchived rendition SegmentSources to be nil, got %v", srcs)
 	}
-	if w.SegmentData("100", 5) == nil {
-		t.Fatal("expected unredacted unarchived rendition seq 5 to remain playable")
+	if w.SegmentData("100", lastSeq) == nil {
+		t.Fatalf("expected unredacted unarchived rendition seq %d to remain playable", lastSeq)
 	}
 
 	w.SetDVR(false, 0)
@@ -473,4 +481,59 @@ func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
 	if !strings.Contains(liveMaster, "/track/100") {
 		t.Fatalf("expected transcoded rendition to remain in non-DVR live master playlist:\n%s", liveMaster)
 	}
+}
+
+func makeTFDTChunk(tfdt uint64, payload byte) []byte {
+	// Minimal moof(traf(tfdt v1)) + mdat box so firstTFDT parses baseMediaDecodeTime.
+	tfdtBox := []byte{
+		0, 0, 0, 20, 't', 'f', 'd', 't',
+		1, 0, 0, 0,
+		byte(tfdt >> 56), byte(tfdt >> 48), byte(tfdt >> 40), byte(tfdt >> 32),
+		byte(tfdt >> 24), byte(tfdt >> 16), byte(tfdt >> 8), byte(tfdt),
+	}
+	trafBox := append([]byte{0, 0, 0, 28, 't', 'r', 'a', 'f'}, tfdtBox...)
+	moofBox := append([]byte{0, 0, 0, 36, 'm', 'o', 'o', 'f'}, trafBox...)
+	mdatBox := []byte{0, 0, 0, 9, 'm', 'd', 'a', 't', payload}
+	return append(moofBox, mdatBox...)
+}
+
+func TestLiveDVRInitRevisionsTFDTDiscontinuityAndConsecutiveCutSeqs(t *testing.T) {
+	w := NewWriter(WithWindow(6))
+	w.SetDVR(true, 0)
+	require.NoError(t, w.Observe(initEvent()))
+
+	for i := 0; i < 3; i++ {
+		ev := segEvent(makeTFDTChunk(uint64(i)*90000, byte(i+1)), []byte{byte(i + 1)})
+		require.NoError(t, w.ObserveAt(ev, time.UnixMilli(int64(1000+i*1000))))
+	}
+
+	// Mid-stream SPS/PPS init update + backward tfdt reset on segment 3.
+	init2 := initEvent()
+	init2.TrackInits["1"] = []byte("VINIT_V2")
+	require.NoError(t, w.Observe(init2))
+	for i := 0; i < 2; i++ {
+		ev := segEvent(makeTFDTChunk(uint64(i)*90000, byte(10+i)), []byte{byte(10 + i)})
+		require.NoError(t, w.ObserveAt(ev, time.UnixMilli(int64(4000+i*1000))))
+	}
+
+	require.Equal(t, []byte("VINIT"), w.InitSegmentRev("1", 0))
+	require.Equal(t, []byte("VINIT_V2"), w.InitSegmentRev("1", 1))
+
+	plBefore := w.MediaPlaylist("1", "/live?seg=init&track=1", segURI)
+	require.Contains(t, plBefore, `#EXT-X-MAP:URI="/live?seg=init-0&track=1"`)
+	require.Contains(t, plBefore, "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"/live?seg=init-1&track=1\"")
+
+	// Excising middle segment (t=2000ms) renumbers surviving segments consecutively with no sequence gap.
+	touched := w.RedactRange(2000, 2000, true)
+	require.Greater(t, touched, 0)
+
+	tr := w.Track("1")
+	require.Len(t, tr.Segments, 4)
+	for i := 1; i < len(tr.Segments); i++ {
+		require.Equal(t, tr.Segments[i-1].Seq+1, tr.Segments[i].Seq, "surviving sequence numbers must stay consecutive")
+	}
+	require.GreaterOrEqual(t, tr.Segments[0].Seq, uint64(5), "media sequence must advance monotonically on middle cut")
+	plAfter := w.MediaPlaylist("1", "/live?seg=init&track=1", segURI)
+	require.Contains(t, plAfter, fmt.Sprintf("#EXT-X-MEDIA-SEQUENCE:%d", tr.Segments[0].Seq))
+	require.NotNil(t, w.SegmentData("1", tr.Segments[1].Seq))
 }

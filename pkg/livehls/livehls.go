@@ -248,6 +248,12 @@ func (w *Writer) ObserveUnarchived(ev *muxl.MuxlEvent) error {
 	return w.observe(ev, time.Time{}, false)
 }
 
+// ObserveUnarchivedAt is ObserveUnarchived with the source segment's media start time,
+// allowing RedactRange to purge matching transcoded rendition fragments immediately.
+func (w *Writer) ObserveUnarchivedAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
+	return w.observe(ev, sourceStart, false)
+}
+
 func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -271,7 +277,7 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 	case "segment", "signed-segment":
 		now := w.now()
 		w.lastArrival = now
-		hasStart := archived && !sourceStart.IsZero()
+		hasStart := !sourceStart.IsZero()
 		startMs := sourceStart.UnixMilli()
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
@@ -575,7 +581,7 @@ func (w *Writer) SegmentSources(trackID string, seq uint64) []int64 {
 	defer w.mu.Unlock()
 	w.evictExpired(w.now())
 	t := w.tracks[trackID]
-	if t == nil {
+	if t == nil || !t.archived {
 		return nil
 	}
 	for _, s := range t.Segments {
@@ -586,14 +592,14 @@ func (w *Writer) SegmentSources(trackID string, seq uint64) []int64 {
 	return nil
 }
 
-// RedactRange excises (when excise is true) or cache-busts/flushes in-memory bytes (when excise is false)
-// for any fragment whose SourceStarts overlap [fromMs, toMs].
+// RedactRange excises (when excise is true or on unarchived rendition tracks) or cache-busts
+// in-memory bytes (when excise is false on archived tracks) for fragments overlapping [fromMs, toMs].
 func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	touched := 0
 	for _, t := range w.tracks {
-		if !excise {
+		if !excise && t.archived {
 			for i := range t.Segments {
 				if overlapsRange(t.Segments[i].SourceStarts, fromMs, toMs) {
 					t.Segments[i].data = nil
@@ -606,7 +612,8 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 		kept := t.Segments[:0]
 		cutPrev := false
 		for _, s := range t.Segments {
-			if overlapsRange(s.SourceStarts, fromMs, toMs) {
+			matches := overlapsRange(s.SourceStarts, fromMs, toMs) || (!t.archived && len(s.SourceStarts) == 0)
+			if matches {
 				if s.Discontinuity && len(kept) == 0 {
 					t.discontinuitySeq++
 				}

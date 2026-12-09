@@ -196,7 +196,7 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 		if archived {
 			obsErr = w.ObserveAt(ev, start)
 		} else {
-			obsErr = w.ObserveUnarchived(ev)
+			obsErr = w.ObserveUnarchivedAt(ev, start)
 		}
 		if obsErr != nil {
 			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", obsErr)

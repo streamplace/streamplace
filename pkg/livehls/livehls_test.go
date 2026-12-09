@@ -430,16 +430,17 @@ func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 6; i++ {
-		if err := w.ObserveAt(segEvent([]byte{1}, []byte{2}), time.UnixMilli(int64(1000+i*1000))); err != nil {
+		segTime := time.UnixMilli(int64(1000 + i*1000))
+		if err := w.ObserveAt(segEvent([]byte{1}, []byte{2}), segTime); err != nil {
 			t.Fatal(err)
 		}
 		renSeg := &muxl.MuxlEvent{
 			Type:         "segment",
-			Tracks:       map[string][]byte{"100": {3}},
+			Tracks:       map[string][]byte{"100": {byte(10 + i)}},
 			Durations:    map[string]uint64{"100": 90000},
 			SampleCounts: map[string]uint32{"100": 30},
 		}
-		if err := w.ObserveUnarchived(renSeg); err != nil {
+		if err := w.ObserveUnarchivedAt(renSeg, segTime); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -451,6 +452,22 @@ func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
 	if strings.Contains(master, "/track/100") {
 		t.Fatalf("expected unarchived transcoded rendition to be omitted from DVR master playlist:\n%s", master)
 	}
+
+	// Redacting [5000, 5000] (seq 4) purges the cached unarchived rendition fragment even on track-only redaction (excise=false).
+	if w.SegmentData("100", 4) == nil {
+		t.Fatal("expected unarchived rendition seq 4 in RAM before redaction")
+	}
+	w.RedactRange(5000, 5000, false)
+	if got := w.SegmentData("100", 4); got != nil {
+		t.Fatalf("expected unarchived rendition seq 4 to be purged on redaction, got %v", got)
+	}
+	if srcs := w.SegmentSources("100", 5); srcs != nil {
+		t.Fatalf("expected unarchived rendition SegmentSources to be nil, got %v", srcs)
+	}
+	if w.SegmentData("100", 5) == nil {
+		t.Fatal("expected unredacted unarchived rendition seq 5 to remain playable")
+	}
+
 	w.SetDVR(false, 0)
 	liveMaster := w.MasterPlaylist(func(trackID string) string { return "/track/" + trackID })
 	if !strings.Contains(liveMaster, "/track/100") {

@@ -377,7 +377,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	}, parse("at://"+streamerDID+"/place.stream.moderation.permission/3lclipmod")))
 
 	segs, signingKeyDID := mintFixtureSegmentsWithPolicy(t, streamerDID, true, constants.ClippingPolicyEveryone)
-	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{DID: signingKeyDID, RepoDID: streamerDID, CreatedAt: time.Now()}))
+	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{URI: "at://" + streamerDID + "/place.stream.key/3ldvrkey", DID: signingKeyDID, RepoDID: streamerDID, CreatedAt: time.Now()}))
 
 	t0 := time.UnixMilli(1_760_100_000_000).UTC()
 	threeSegs := [][]byte{segs[0], segs[1], segs[0]}

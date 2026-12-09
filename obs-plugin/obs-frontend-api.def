@@ -7,3 +7,6 @@ EXPORTS
     obs_frontend_remove_event_callback
     obs_frontend_save_streaming_service
     obs_frontend_get_profile_config
+    obs_frontend_get_streaming_output
+    obs_frontend_streaming_active
+    obs_frontend_streaming_stop

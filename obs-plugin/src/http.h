@@ -27,8 +27,9 @@ void http_url_free(struct http_url *url);
 bool http_is_loopback_url(const char *url);
 bool http_is_reachable(const char *url, int timeout_ms);
 
-/* POSTs a JSON body and returns the response body. */
-bool http_post_json(const char *url, const char *body, long *status, struct dstr *response, struct dstr *err);
+/* POSTs JSON and returns the response body. Zero uses the normal socket timeouts. */
+bool http_post_json(const char *url, const char *body, int timeout_ms, long *status, struct dstr *response,
+		    struct dstr *err);
 
 /* Opens a POST with a chunked request body. */
 bool http_begin_chunked_post(struct http_conn *conn, const char *url, const char *content_type, struct dstr *err);

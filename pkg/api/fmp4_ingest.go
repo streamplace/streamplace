@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/julienschmidt/httprouter"
@@ -46,9 +48,10 @@ type audioTrackPreference struct {
 }
 
 type clientConfiguration struct {
-	Meta            clientConfigurationMeta   `json:"meta"`
-	Status          clientConfigurationStatus `json:"status"`
-	IngestEndpoints []ingestEndpoint          `json:"ingest_endpoints,omitempty"`
+	Meta               clientConfigurationMeta   `json:"meta"`
+	Status             clientConfigurationStatus `json:"status"`
+	IngestEndpoints    []ingestEndpoint          `json:"ingest_endpoints,omitempty"`
+	TeleportStopTicket string                    `json:"streamplace_teleport_stop_ticket,omitempty"`
 	// EncoderConfigurations lists the video encoders the plugin creates, one
 	// track each; absent, the plugin keeps the encoder from OBS's own output
 	// settings.
@@ -265,6 +268,12 @@ func (a *StreamplaceAPI) HandleClientConfiguration(ctx context.Context) http.Han
 				Protocol:    "FMP4",
 				URLTemplate: fmt.Sprintf("%s://%s/api/ingest/fmp4/{stream_key}", scheme, r.Host),
 			}}
+			if a.CLI.UpstreamStation != "" {
+				config.TeleportStopTicket = url.Values{
+					"did":   {streamer},
+					"since": {time.Now().UTC().Format(time.RFC3339Nano)},
+				}.Encode()
+			}
 			video, err := localRecords[placestream.IngestVideoRendition](a, streamer, "place.stream.ingest.videoRendition")
 			if err != nil {
 				errors.WriteHTTPInternalServerError(w, "could not read video renditions", err)

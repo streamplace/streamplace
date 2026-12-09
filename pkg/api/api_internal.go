@@ -97,6 +97,9 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 	router.HandlerFunc("GET", "/healthz", a.HandleHealthz(ctx))
 	router.HandlerFunc("POST", "/api/ingest/client-configuration", a.HandleClientConfiguration(ctx))
 	router.POST("/api/ingest/fmp4/:key", a.HandleFMP4Ingest(ctx))
+	router.HandlerFunc("GET", "/api/desktop/obs-stop-on-teleport", a.handleOBSStopOnTeleportSetting)
+	router.HandlerFunc("PUT", "/api/desktop/obs-stop-on-teleport", a.handleOBSStopOnTeleportSetting)
+	router.HandlerFunc("POST", "/api/desktop/obs-teleport-stop", a.handleOBSTeleportStop)
 
 	// Add pprof handlers
 	router.HandlerFunc("GET", "/debug/pprof/", pprof.Index)

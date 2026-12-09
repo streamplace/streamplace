@@ -69,10 +69,12 @@ export function ChatPanel({
   store,
   reversed = false,
   hidePinnedComments = false,
+  hideImportantNotifications = false,
 }: {
   store: LivestreamStore;
   reversed?: boolean;
   hidePinnedComments?: boolean;
+  hideImportantNotifications?: boolean;
 }) {
   const { t } = useTranslation("common");
   const notificationManager = useContext(StreamNotificationContext);
@@ -204,7 +206,9 @@ export function ChatPanel({
   return (
     <div className="relative flex min-h-0 max-w-full flex-1 flex-col">
       {notificationManager ? (
-        <StreamNotificationProvider />
+        <StreamNotificationProvider
+          filter={hideImportantNotifications ? "regular" : undefined}
+        />
       ) : (
         <StreamNotifications
           store={store}

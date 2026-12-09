@@ -1,5 +1,4 @@
 import {
-  createTeleport,
   createTeleportCommands,
   formatHandle,
   handleSlashCommand,
@@ -173,36 +172,6 @@ export function ChatBox({
       setMessage(message + `:${emoji.name}: `);
     }
     setShowEmojiSuggestions(false);
-  };
-
-  const handleTeleportSubmit = async (
-    targetHandle: string,
-    countdownSeconds: number,
-  ) => {
-    if (!pdsAgent || !userDID) return;
-    if (!linfo || linfo.record.endedAt || linfo.author.did !== userDID) {
-      addSystemMessage(
-        SystemMessages.commandError(
-          !linfo || linfo.record.endedAt
-            ? "Start a livestream before starting a teleport"
-            : "Only the streamer of the current livestream can start a teleport",
-        ),
-      );
-      return;
-    }
-
-    const result = await createTeleport(
-      pdsAgent,
-      userDID,
-      targetHandle,
-      countdownSeconds,
-      linfo ? { uri: linfo.uri, cid: linfo.cid } : undefined,
-      setActiveTeleportUri,
-    );
-
-    if (!result.success && result.error) {
-      SystemMessages.commandError(result.error);
-    }
   };
 
   const updateSuggestions = (text: string) => {
@@ -427,11 +396,9 @@ export function ChatBox({
 
   return (
     <View style={[layout.flex.column, flex.shrink[1], gap.all[2]]}>
-      <TeleportModal
-        open={showTeleportModal}
-        onOpenChange={setShowTeleportModal}
-        onSubmit={handleTeleportSubmit}
-      />
+      {showTeleportModal && (
+        <TeleportModal onClose={() => setShowTeleportModal(false)} />
+      )}
       {Platform.OS === "ios" && (
         <Textarea
           ref={autocorrectFocusRef}
@@ -685,7 +652,7 @@ export function ChatBox({
                 StreamNotifications.teleport({
                   targetHandle: "test.bsky.social",
                   targetDID: "did:plc:test",
-                  countdown: 30,
+                  startsAt: Date.now() + 30_000,
                   canCancel: true,
                   onDismiss: (reason) =>
                     console.log("teleport dismissed:", reason),

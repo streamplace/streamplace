@@ -11,10 +11,10 @@ type Position = "top" | "bottom" | "top-right";
 
 export function StreamNotificationProvider({
   position = "top",
-  importantOnly = false,
+  filter,
 }: {
   position?: Position;
-  importantOnly?: boolean;
+  filter?: "important" | "regular";
 }) {
   const manager = useContext(StreamNotificationContext);
   if (!manager) throw new Error("Stream notifications require a manager");
@@ -26,15 +26,20 @@ export function StreamNotificationProvider({
     <div
       className={`pointer-events-none absolute inset-x-3 z-40 flex flex-col gap-2 ${position === "top-right" ? "top-3 ml-auto max-w-sm" : `mx-auto max-w-xl ${position === "top" ? "top-3" : "bottom-3"}`}`}
     >
-      {notifications.map((notification) =>
-        importantOnly && !notification.important ? null : (
+      {notifications.map((notification) => {
+        if (
+          filter &&
+          Boolean(notification.important) !== (filter === "important")
+        )
+          return null;
+        return (
           <NotificationItem
             key={notification.id}
             notification={notification}
             position={position}
           />
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }

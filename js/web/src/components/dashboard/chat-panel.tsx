@@ -45,7 +45,7 @@ export function ChatPanelWidget({ store }: { store: LivestreamStore }) {
     <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-b-lg border border-(--color-border) bg-(--color-bg-elevated)">
       {/* Messages */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <ChatMessages store={store} />
+        <ChatMessages store={store} hideImportantNotifications />
       </div>
 
       {/* Input */}

@@ -1,0 +1,59 @@
+appId: ${APP_ID}
+# Web counterpart: js/e2e-web/flows/teleport-dashboard.spec.ts.
+onFlowStart:
+  - runScript:
+      file: teleport-dashboard.js
+      env:
+        TARGET_STATE: live
+onFlowComplete:
+  - runScript:
+      file: teleport-dashboard.js
+      env:
+        TARGET_STATE: ended
+---
+- runFlow:
+    when:
+      true: ${PRELIVE_ACCOUNT_DID != ""}
+    commands:
+      - launchApp:
+          stopApp: false
+      - openLink: "${APP_ID}://live"
+      - extendedWaitUntil:
+          visible: "Go to chat"
+          timeout: 30000
+      - scrollUntilVisible:
+          element:
+            id: "dashboard-teleport"
+          direction: DOWN
+          timeout: 30000
+          centerElement: true
+      - assertVisible: "End Livestream"
+      - takeScreenshot: teleport-dashboard-controls
+      - tapOn:
+          id: "dashboard-teleport"
+      - assertVisible: "Teleport to another live streamer"
+      - extendedWaitUntil:
+          visible:
+            text: ".*@${PRELIVE_ACCOUNT_HANDLE}.*"
+          timeout: 30000
+      - tapOn:
+          id: "teleport-search"
+      - inputText: "no-such-destination"
+      - assertVisible: "No matching live streamers found."
+      - eraseText
+      - inputText: "@PRELIVE"
+      - hideKeyboard
+      - waitForAnimationToEnd
+      - tapOn:
+          text: ".*Teleport dashboard destination.*"
+      - takeScreenshot: teleport-dashboard-picker
+      - tapOn:
+          id: "teleport-submit"
+          enabled: true
+      - extendedWaitUntil:
+          visible:
+            text: "Teleporting to @${PRELIVE_ACCOUNT_HANDLE}"
+          timeout: 8000
+      - tapOn: "Cancel"
+      - assertNotVisible: "Teleporting to @${PRELIVE_ACCOUNT_HANDLE}"
+      - assertVisible: "End Livestream"

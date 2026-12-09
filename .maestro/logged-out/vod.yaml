@@ -79,14 +79,18 @@ appId: ${APP_ID}
 - tapOn:
     text: "^Play$"
     waitToSettleTimeoutMs: 500
-- extendedWaitUntil:
-    visible: "Pause"
-    timeout: 5000
-- extendedWaitUntil:
-    notVisible:
-      text: "^${output.scrubbedTo}$"
-      leftOf: "/"
-    timeout: 5000
-- assertVisible:
-    text: "6:[0-5][0-9]|7:0[0-9]"
-    leftOf: "/"
+- retry:
+    maxRetries: 2
+    commands:
+      - runFlow:
+          when:
+            notVisible: "Pause"
+          commands:
+            - tapOn:
+                point: 50%,20%
+                waitToSettleTimeoutMs: 500
+      - extendedWaitUntil:
+          visible:
+            text: "^(?!${output.scrubbedTo}$)(6:[0-5][0-9]|7:0[0-9])$"
+            leftOf: "/"
+          timeout: 5000

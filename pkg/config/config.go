@@ -761,8 +761,8 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.IntFlag{
 				Name:        "muxl-initial-memory-mb",
-				Usage:       "initial wasm linear memory pre-allocation per muxl instance, in MiB. higher avoids realloc churn at the cost of holding more memory upfront",
-				Value:       50,
+				Usage:       "initial wasm linear memory pre-allocation per muxl instance, in MiB. every muxl call allocates and zeroes this much; larger calls grow geometrically",
+				Value:       4,
 				Destination: &cli.MuxlInitialMemoryMB,
 				Sources:     urfavecli.EnvVars("SP_MUXL_INITIAL_MEMORY_MB"),
 			},

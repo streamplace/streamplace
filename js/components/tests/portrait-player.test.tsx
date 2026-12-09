@@ -276,6 +276,10 @@ async function bindings() {
     PlayerProvider: View,
     RotationProvider: View,
     PlayerUI: {
+      ActionFeedback: () => null,
+      PlayerKeyboardShortcuts: () => (
+        <span data-player-keyboard-shortcuts="true" />
+      ),
       ViewerLoadingOverlay: () => null,
       ContextMenu: ({ onOpenChange }: any) => (
         <>
@@ -522,6 +526,18 @@ it("names the native fullscreen action", async () => {
   expect(
     container.querySelector('[aria-label="Enter fullscreen"]'),
   ).not.toBeNull();
+});
+
+it("mounts keyboard shortcuts with the app player's video", async () => {
+  fixture.platform = "web";
+  await act(async () =>
+    root.render(
+      <PlayerInner showChat setShowChat={() => {}} showUnavailable={false} />,
+    ),
+  );
+  expect(container.querySelector("[data-player-keyboard-shortcuts]")).not.toBe(
+    null,
+  );
 });
 
 it("requires revealing faded recorded controls before they accept a press", async () => {

@@ -12,8 +12,8 @@ import (
 	"github.com/abema/go-mp4"
 	"github.com/go-gst/go-gst/pkg/gst"
 	app "github.com/go-gst/go-gst/pkg/gstapp"
-	"github.com/pion/webrtc/v4"
-	pionmedia "github.com/pion/webrtc/v4/pkg/media"
+	"github.com/pion/webrtc/v5"
+	pionmedia "github.com/pion/webrtc/v5/pkg/media"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/gstinit"
@@ -339,11 +339,14 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 
 func (w *WHIPClient) StartWHIPConnection(ctx context.Context, streamKey string, did string, codec media.VideoCodec) (*WHIPConnection, error) {
 
-	// Prepare the configuration
-	config := webrtc.Configuration{}
+	config, err := media.NewWebRTCConfig(webrtc.Configuration{})
+	if err != nil {
+		return nil, err
+	}
 
 	// Create a new RTCPeerConnection
-	peerConnection, err := webrtc.NewPeerConnection(config)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(media.NewWebRTCSettingEngine()))
+	peerConnection, err := api.NewPeerConnection(config)
 	if err != nil {
 		return nil, err
 	}

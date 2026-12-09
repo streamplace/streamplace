@@ -6,7 +6,7 @@ import (
 	"net"
 	"os"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/rtcrec"
@@ -68,7 +68,11 @@ func ServeWHIPIngestWorkerSocket(ctx context.Context, cfg IngestWorkerConfig) er
 	if err != nil {
 		return finish(fmt.Errorf("webrtc api: %w", err))
 	}
-	pionpc, err := api.NewPeerConnection(webrtcConfig)
+	pcCfg, err := NewWebRTCConfig(webrtcConfig)
+	if err != nil {
+		return finish(fmt.Errorf("webrtc config: %w", err))
+	}
+	pionpc, err := api.NewPeerConnection(pcCfg)
 	if err != nil {
 		return finish(fmt.Errorf("peer connection: %w", err))
 	}

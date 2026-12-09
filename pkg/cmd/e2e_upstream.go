@@ -26,6 +26,7 @@ import (
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // Every child gets a process group, including the PDS and the real MoQ bridge.
@@ -133,7 +134,7 @@ func startE2EBridge(ctx context.Context, tlsEnv *e2eHTTPS, pdsURL, binary string
 	deadline := time.Now().Add(nodeReadyTimeout)
 	for {
 		dialCtx, cancel := context.WithTimeout(ctx, time.Second)
-		session, err := atmoq.Dial(dialCtx, relayURL, &atmoq.Options{TLSConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}})
+		session, err := atmoq.Dial(dialCtx, relayURL, &atmoq.Options{TLSConfig: sptls.ClientConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13})})
 		cancel()
 		if err == nil {
 			session.Close()

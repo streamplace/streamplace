@@ -18,7 +18,7 @@ import (
 
 	"github.com/juju/ratelimit"
 	"github.com/julienschmidt/httprouter"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	sloghttp "github.com/samber/slog-http"
 	"stream.place/streamplace/pkg/errors"

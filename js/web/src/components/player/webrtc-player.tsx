@@ -42,6 +42,23 @@ const STATS_POLL_MS = 1000;
 // stop hammering a clearly-broken stream.
 const MAX_RECONNECT_ATTEMPTS = 15;
 
+async function generateP384Certificates(): Promise<
+  RTCCertificate[] | undefined
+> {
+  if (typeof RTCPeerConnection.generateCertificate !== "function") {
+    return undefined;
+  }
+  try {
+    const cert = await RTCPeerConnection.generateCertificate({
+      name: "ECDSA",
+      namedCurve: "P-384",
+    } as EcKeyGenParams);
+    return [cert];
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The RTCStatsReport inbound-rtp entry carries fields that the TS DOM
  * types don't expose (they're part of the WebRTC stats spec but not
@@ -352,8 +369,12 @@ export function WebRTCPlayer({
     async function connect() {
       if (cancelled) return;
 
+      const certificates = await generateP384Certificates();
+      if (cancelled) return;
+
       const peerConnection = new RTCPeerConnection({
         bundlePolicy: "max-bundle",
+        ...(certificates ? { certificates } : {}),
       });
       pcRef.current = peerConnection;
 

@@ -34,8 +34,8 @@ import (
 const CertHashParam = "certhash"
 
 // Browsers accept a pinned certificate (serverCertificateHashes) only if it
-// is ECDSA and valid for at most two weeks, so a self-signed one is minted
-// on that schedule and rotated at half its life.
+// is ECDSA (P-256 or P-384) and valid for at most two weeks, so a self-signed
+// P-384 certificate is minted on that schedule and rotated at half its life.
 const (
 	selfSignedLifetime = 14 * 24 * time.Hour
 	selfSignedRotate   = 7 * 24 * time.Hour
@@ -65,7 +65,7 @@ func NewSelfSignedCert() (*SelfSignedCert, error) {
 
 // mint replaces the certificate; the caller holds mu.
 func (c *SelfSignedCert) mint() error {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return err
 	}

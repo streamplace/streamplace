@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/labstack/echo/v4"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	placestream "stream.place/streamplace/pkg/placestream"

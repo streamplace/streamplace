@@ -52,6 +52,8 @@ import {
   formatClipSpan,
   formatClipTimestamp,
   LIVE_BUFFER_SECONDS,
+  type LiveClipSegment,
+  parseClipSegmentsHeader,
   resolveLiveClipRange,
 } from "./clip-math";
 import { ClipPreview } from "./clip-preview";
@@ -118,6 +120,7 @@ export function RedactModal() {
 
   const [liveWindowStartMs, setLiveWindowStartMs] = useState<number>(0);
   const [segmentStartsMs, setSegmentStartsMs] = useState<number[]>([]);
+  const [clipSegments, setClipSegments] = useState<LiveClipSegment[]>([]);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [redactMode, setRedactMode] = useState<RedactMode>("both");
@@ -302,6 +305,9 @@ export function RedactModal() {
         }
         parsedSegStarts.sort((a, b) => a - b);
 
+        const parsedClipSegments = parseClipSegmentsHeader(
+          clipRes.headers.get("x-clip-segments"),
+        );
         const headerStart = clipRes.headers.get("x-clip-start");
         let actualStartMs = headerStart ? Date.parse(headerStart) : NaN;
         if (!Number.isFinite(actualStartMs)) {
@@ -329,6 +335,7 @@ export function RedactModal() {
         tempFileRef.current = playable;
         setLiveWindowStartMs(actualStartMs);
         setSegmentStartsMs(parsedSegStarts);
+        setClipSegments(parsedClipSegments);
         setPreviewSource({ type: "mp4", uri: playable.uri });
       } catch (err) {
         if (!cancelled) {
@@ -448,6 +455,7 @@ export function RedactModal() {
           inTime,
           outTime,
           segmentStartsMs,
+          clipSegments,
         );
         const res = await agent.client.call(
           place.stream.moderation.redactMedia,
@@ -474,6 +482,7 @@ export function RedactModal() {
     }
   }, [
     agent,
+    clipSegments,
     duration,
     inTime,
     isRedacting,

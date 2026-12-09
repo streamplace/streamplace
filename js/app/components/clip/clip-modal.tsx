@@ -71,6 +71,8 @@ import {
   computeInitialBounds,
   formatClipSpan,
   LIVE_BUFFER_SECONDS,
+  type LiveClipSegment,
+  parseClipSegmentsHeader,
   resolveLiveClipRange,
 } from "./clip-math";
 import { ClipPreview } from "./clip-preview";
@@ -145,6 +147,7 @@ export function ClipModal() {
 
   const [liveWindowStartMs, setLiveWindowStartMs] = useState<number>(0);
   const [segmentStartsMs, setSegmentStartsMs] = useState<number[]>([]);
+  const [clipSegments, setClipSegments] = useState<LiveClipSegment[]>([]);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [isPublishing, setIsPublishing] = useState(false);
@@ -386,6 +389,9 @@ export function ClipModal() {
         }
         parsedSegStarts.sort((a, b) => a - b);
 
+        const parsedClipSegments = parseClipSegmentsHeader(
+          clipRes.headers.get("x-clip-segments"),
+        );
         const headerStart = clipRes.headers.get("x-clip-start");
         let actualStartMs = headerStart ? Date.parse(headerStart) : NaN;
         if (!Number.isFinite(actualStartMs)) {
@@ -415,6 +421,7 @@ export function ClipModal() {
         setSegmentStartsMs(
           parsedSegStarts.filter((ms) => ms >= actualStartMs - 1000),
         );
+        setClipSegments(parsedClipSegments);
         setPreviewSource({ type: "mp4", uri: playable.uri });
       } catch (err: any) {
         if (!cancelled) {
@@ -505,6 +512,7 @@ export function ClipModal() {
                   inTime,
                   outTime,
                   segmentStartsMs,
+                  clipSegments,
                 );
                 return agent.client.call(place.stream.media.createClip, {
                   streamer: streamerId,
@@ -537,6 +545,7 @@ export function ClipModal() {
     [
       agent,
       isLoggedIn,
+      clipSegments,
       callerDid,
       duration,
       title,
@@ -573,6 +582,7 @@ export function ClipModal() {
           inTime,
           outTime,
           segmentStartsMs,
+          clipSegments,
         );
         path = `/xrpc/place.stream.live.getClip?streamer=${encodeURIComponent(streamerId)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
       }
@@ -611,6 +621,7 @@ export function ClipModal() {
     streamProfile?.did,
     liveWindowStartMs,
     segmentStartsMs,
+    clipSegments,
     title,
     defaultTitle,
   ]);

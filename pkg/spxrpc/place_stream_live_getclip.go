@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
@@ -88,7 +89,13 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	if s.mm != nil {
 		s.mm.RetainSegments(did, 10*time.Minute)
 	}
-	header, err := clip.Header(ctx)
+	var header []byte
+	var spans []vod.ClipSegmentSpan
+	if clip.PartCount() <= 256 {
+		header, spans, err = clip.HeaderWithSegments(ctx)
+	} else {
+		header, err = clip.Header(ctx)
+	}
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
@@ -98,7 +105,12 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	h.Set("Content-Length", strconv.FormatInt(int64(len(header))+clip.BodySize(), 10))
 	h.Set("X-Clip-Start", time.UnixMilli(clip.StartMs()).UTC().Format(time.RFC3339Nano))
 	h.Set("X-Clip-End", time.UnixMilli(clip.EndMs()).UTC().Format(time.RFC3339Nano))
-	h.Set("Access-Control-Expose-Headers", "X-Clip-Start, X-Clip-End")
+	expose := "X-Clip-Start, X-Clip-End"
+	if len(spans) > 0 {
+		h.Set("X-Clip-Segments", formatClipSegmentsHeader(spans))
+		expose += ", X-Clip-Segments"
+	}
+	h.Set("Access-Control-Expose-Headers", expose)
 	c.Response().WriteHeader(http.StatusOK)
 	if _, err := c.Response().Write(header); err != nil {
 		return nil
@@ -108,4 +120,18 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 		log.Warn(ctx, "getClip: writing clip body failed", "streamer", did, "error", err)
 	}
 	return nil
+}
+
+func formatClipSegmentsHeader(spans []vod.ClipSegmentSpan) string {
+	var b strings.Builder
+	b.Grow(len(spans) * 20)
+	for i, sp := range spans {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatInt(sp.StartMs, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(sp.DurationMs, 10))
+	}
+	return b.String()
 }

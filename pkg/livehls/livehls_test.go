@@ -537,3 +537,80 @@ func TestLiveDVRInitRevisionsTFDTDiscontinuityAndConsecutiveCutSeqs(t *testing.T
 	require.Contains(t, plAfter, fmt.Sprintf("#EXT-X-MEDIA-SEQUENCE:%d", tr.Segments[0].Seq))
 	require.NotNil(t, w.SegmentData("1", tr.Segments[1].Seq))
 }
+
+func TestRedactRangeRejectsLateCanonicalAndRenditionFeeds(t *testing.T) {
+	w := NewWriter(WithWindow(6), WithMinFragment(500*time.Millisecond))
+	w.SetDVR(true, 0)
+	require.NoError(t, w.Observe(initEvent()))
+	renInit := &muxl.MuxlEvent{
+		Type:       "init",
+		TrackInits: map[string][]byte{"100": []byte("RINIT")},
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"r": {Codec: "avc1.64001e", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 100}, CodedWidth: 640, CodedHeight: 360},
+				},
+			},
+		},
+	}
+	require.NoError(t, w.ObserveUnarchived(renInit))
+
+	t0 := time.UnixMilli(10000)
+	t1 := time.UnixMilli(12000)
+	t2 := time.UnixMilli(14000)
+	t3 := time.UnixMilli(16000)
+
+	require.NoError(t, w.ObserveAt(segEvent([]byte{1}, []byte{2}), t0))
+	// Excising [12000, 12000] before queued canonical/rendition feeds arrive blocks both.
+	w.RedactRange(12000, 12000, true)
+	// Non-excise redaction on [14000, 14000] blocks unarchived rendition and keeps canonical RAM data nil.
+	w.RedactRange(14000, 14000, false)
+
+	// Late canonical + rendition feeds arrive for excised t1.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{9, 9}, []byte{8, 8}), t1))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {99}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t1))
+
+	// Late canonical + rendition feeds arrive for audio/video-redacted t2.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{7, 7}, []byte{6, 6}), t2))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {77}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t2))
+
+	// Unredacted t3 arrives normally.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{3}, []byte{4}), t3))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {33}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t3))
+
+	tr1 := w.Track("1")
+	require.Len(t, tr1.Segments, 3, "excised t1 must not enter track 1")
+	require.Equal(t, []int64{10000}, tr1.Segments[0].SourceStarts)
+	require.Equal(t, []int64{14000}, tr1.Segments[1].SourceStarts)
+	require.True(t, tr1.Segments[1].Discontinuity, "segment after dropped excised feed must carry discontinuity")
+	require.Nil(t, w.SegmentData("1", tr1.Segments[1].Seq), "late canonical feed for non-excise redacted range must not cache unredacted bytes")
+	require.Equal(t, uint32(1), tr1.Segments[1].Rev)
+	require.Equal(t, []int64{14000}, w.SegmentSources("1", tr1.Segments[1].Seq))
+	require.Equal(t, []byte{3}, w.SegmentData("1", tr1.Segments[2].Seq))
+
+	tr100 := w.Track("100")
+	require.Len(t, tr100.Segments, 1, "unarchived rendition must drop both excised t1 and track-redacted t2")
+	require.Equal(t, []int64{16000}, tr100.Segments[0].SourceStarts)
+	require.Equal(t, []byte{33}, w.SegmentData("100", tr100.Segments[0].Seq))
+
+	// Cutover preserves recorded redactions so late feeds cannot reappear on a cutover window either.
+	next := w.Cutover()
+	require.NoError(t, next.Observe(initEvent()))
+	require.NoError(t, next.ObserveAt(segEvent([]byte{9}, []byte{8}), t1))
+	require.Empty(t, next.Track("1").Segments)
+}

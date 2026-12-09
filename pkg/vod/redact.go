@@ -73,6 +73,8 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 	var livestreamURIs []string
 	var redactErr error
 
+	windowFromMs, windowToMs := fromMs, toMs
+
 	// 1. Redact in-memory buffered segments + active livehls window.
 	if mm != nil {
 		buffered := mm.BufferedSegments(streamerDID)
@@ -121,7 +123,9 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 				}
 				return redactedCache[startMs], true
 			})
-			mm.RedactLiveWindow(streamerDID, minMatchMs, maxMatchMs, mode == constants.RedactModeBoth)
+			windowFromMs = min(windowFromMs, minMatchMs)
+			windowToMs = max(windowToMs, maxMatchMs)
+			mm.RedactLiveWindow(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth)
 		}
 	}
 
@@ -251,12 +255,12 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 			if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 				return 0, nil, fmt.Errorf("delete superseded recording %s: %w", obj.Key, err)
 			}
-			if mm != nil {
-				mm.RedactLiveWindow(streamerDID, fromMs, toMs, mode == constants.RedactModeBoth)
-			}
 		}
 	}
 
+	if mm != nil && len(redactedStarts) > 0 {
+		mm.RedactLiveWindow(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth)
+	}
 	if len(redactedStarts) == 0 {
 		return 0, nil, ErrClipNotFound
 	}

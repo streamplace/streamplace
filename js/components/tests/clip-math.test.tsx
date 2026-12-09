@@ -6,6 +6,7 @@ import {
   computeInitialBounds,
   formatClipSpan,
   formatClipTimestamp,
+  parseClipSegmentsHeader,
   resolveLiveClipRange,
 } from "../../app/components/clip/clip-math";
 
@@ -65,5 +66,39 @@ describe("clip-math", () => {
     expect(Date.parse(startIso)).toBe(base);
     expect(Date.parse(endIso)).toBeGreaterThanOrEqual(base + 4000);
     expect(Date.parse(endIso)).toBeLessThan(base + 6000);
+  });
+
+  it("maps live preview ranges through surviving segments after an earlier jump-cut", () => {
+    const base = 1_760_000_000_000;
+    // Original seconds 10-20 were excised; preview joins original 0-10s and 20-30s into a 20s MP4.
+    const header = [
+      `${base + 0}:2000`,
+      `${base + 2000}:2000`,
+      `${base + 4000}:2000`,
+      `${base + 6000}:2000`,
+      `${base + 8000}:2000`,
+      `${base + 20000}:2000`,
+      `${base + 22000}:2000`,
+      `${base + 24000}:2000`,
+      `${base + 26000}:2000`,
+      `${base + 28000}:2000`,
+    ].join(",");
+    const clipSegs = parseClipSegmentsHeader(header);
+    expect(clipSegs).toHaveLength(10);
+
+    // Preview [10s, 20s] shows original [20s, 30s], NOT the deleted [10s, 20s] gap.
+    const postCut = resolveLiveClipRange(base, 10, 20, [], clipSegs);
+    expect(Date.parse(postCut.startIso)).toBe(base + 20000);
+    expect(Date.parse(postCut.endIso)).toBe(base + 29999);
+
+    // Preview [0s, 10s] targets only original [0s, 10s] without touching 20s+.
+    const preCut = resolveLiveClipRange(base, 0, 10, [], clipSegs);
+    expect(Date.parse(preCut.startIso)).toBe(base);
+    expect(Date.parse(preCut.endIso)).toBe(base + 9999);
+
+    // Preview [10.2s, 11.8s] targets only the single segment at +20000ms without bleeding into +22000ms.
+    const singleSeg = resolveLiveClipRange(base, 10.2, 11.8, [], clipSegs);
+    expect(Date.parse(singleSeg.startIso)).toBe(base + 20000);
+    expect(Date.parse(singleSeg.endIso)).toBe(base + 21999);
   });
 });

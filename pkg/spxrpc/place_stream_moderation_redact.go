@@ -62,6 +62,11 @@ func (s *Server) handlePlaceStreamModerationRedactMedia(ctx context.Context, bod
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "end must be a datetime after start")
 	}
 
+	// Drain queued recorder work before taking the per-streamer redaction lock.
+	if err := s.flushActiveLiveRecording(ctx, streamerDID, end); err != nil {
+		return nil, err
+	}
+
 	if s.statefulDB != nil {
 		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
 		if lerr != nil {
@@ -96,28 +101,28 @@ func (s *Server) handlePlaceStreamModerationRedactMedia(ctx context.Context, bod
 	}, nil
 }
 
-func (s *Server) flushAndVerifyNoOverlappingOpenRecording(ctx context.Context, streamerDID string, end time.Time) error {
-	flushOnce := func() error {
-		if s.ATSync != nil && s.ATSync.FlushLiveRecording != nil {
-			return s.ATSync.FlushLiveRecording(ctx, streamerDID)
-		}
-		if s.ATSync != nil && s.ATSync.LivestreamEnded != nil {
-			s.ATSync.LivestreamEnded(ctx, streamerDID)
-			deadline := time.Now().Add(2 * time.Second)
-			for s.statefulDB != nil && time.Now().Before(deadline) {
-				openSeg, oerr := s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
-				if oerr != nil || openSeg == nil || openSeg.StartedAt.After(end) {
-					break
-				}
-				time.Sleep(25 * time.Millisecond)
-			}
+func (s *Server) flushActiveLiveRecording(ctx context.Context, streamerDID string, end time.Time) error {
+	if s.ATSync != nil && s.ATSync.FlushLiveRecording != nil {
+		if err := s.ATSync.FlushLiveRecording(ctx, streamerDID); err != nil {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to flush active recording: "+err.Error())
 		}
 		return nil
 	}
-
-	if err := flushOnce(); err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to flush active recording: "+err.Error())
+	if s.ATSync != nil && s.ATSync.LivestreamEnded != nil {
+		s.ATSync.LivestreamEnded(ctx, streamerDID)
+		deadline := time.Now().Add(2 * time.Second)
+		for s.statefulDB != nil && time.Now().Before(deadline) {
+			openSeg, oerr := s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
+			if oerr != nil || openSeg == nil || openSeg.StartedAt.After(end) {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
 	}
+	return nil
+}
+
+func (s *Server) flushAndVerifyNoOverlappingOpenRecording(ctx context.Context, streamerDID string, end time.Time) error {
 	if s.statefulDB == nil {
 		return nil
 	}
@@ -126,8 +131,8 @@ func (s *Server) flushAndVerifyNoOverlappingOpenRecording(ctx context.Context, s
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	if openSeg != nil && !openSeg.StartedAt.After(end) {
-		if ferr := flushOnce(); ferr != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to flush active recording: "+ferr.Error())
+		if ferr := s.flushActiveLiveRecording(ctx, streamerDID, end); ferr != nil {
+			return ferr
 		}
 		openSeg, err = s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
 		if err != nil {

@@ -32,7 +32,7 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 		clipURI     = "at://" + viewerDID + "/place.stream.video/3ldvrclip1"
 	)
 
-	writeObj := func(key string, parts [][]byte, starts []time.Time) {
+	writeObjWithMode := func(key string, parts [][]byte, starts []time.Time, dvrOnly bool) {
 		body := bytes.Join(parts, nil)
 		w, werr := store.NewWriter(ctx, key, "video/iso.segment")
 		require.NoError(t, werr)
@@ -40,7 +40,7 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 		require.NoError(t, werr)
 		require.NoError(t, w.Complete())
 
-		id, serr := state.RecordStart(ctx, streamerDID, "local", key, "", starts[0])
+		id, serr := state.RecordStartWithMode(ctx, streamerDID, "local", key, "", starts[0], dvrOnly)
 		require.NoError(t, serr)
 		var segs []s3.RecordedSegment
 		for i, p := range parts {
@@ -48,8 +48,12 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 		}
 		require.NoError(t, state.RecordComplete(ctx, id, 1, int64(len(body)), segs))
 	}
+	writeObj := func(key string, parts [][]byte, starts []time.Time) {
+		writeObjWithMode(key, parts, starts, true)
+	}
 
 	t0 := time.UnixMilli(1_760_000_000_000).UTC()
+	writeObjWithMode("live-rec/"+streamerDID+"/saved-vod.m4s", [][]byte{[]byte("saved-vod-gop")}, []time.Time{t0.Add(-20 * time.Second)}, false)
 	writeObj("live-rec/"+streamerDID+"/old.m4s", [][]byte{[]byte("old-0"), []byte("old-1")}, []time.Time{t0, t0.Add(2 * time.Second)})
 	writeObj("live-rec/"+streamerDID+"/mixed.m4s", [][]byte{[]byte("unpinned-early"), []byte("pinned-clip-gop")}, []time.Time{t0.Add(20 * time.Second), t0.Add(40 * time.Second)})
 	writeObj("live-rec/"+streamerDID+"/recent.m4s", [][]byte{[]byte("fresh-gop")}, []time.Time{t0.Add(80 * time.Second)})
@@ -79,14 +83,17 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 
 	_, err = store.Open(ctx, "live-rec/"+streamerDID+"/old.m4s")
 	require.ErrorIs(t, err, blob.ErrNotFound)
+	savedReader, err := store.Open(ctx, "live-rec/"+streamerDID+"/saved-vod.m4s")
+	require.NoError(t, err, "saved non-DVROnly VOD recordings must not be reaped by DVR window expiry")
+	_ = savedReader.Close()
 
 	objs, err := state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
 	require.NoError(t, err)
-	require.Len(t, objs, 2, "compacted pinned object + recent object remain")
+	require.Len(t, objs, 3, "saved VOD object + compacted pinned object + recent object remain")
 
 	var compactedObj *statedb.S3Segment
 	for i := range objs {
-		if objs[i].Key != "live-rec/"+streamerDID+"/recent.m4s" {
+		if objs[i].Key != "live-rec/"+streamerDID+"/recent.m4s" && objs[i].Key != "live-rec/"+streamerDID+"/saved-vod.m4s" {
 			compactedObj = &objs[i]
 		}
 	}

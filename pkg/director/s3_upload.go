@@ -214,17 +214,18 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 		if modeFlipped {
 			_ = u.Cutover(ctx)
 		}
-		if err := u.AddSegment(ctx, notif.Muxl, notif.Segment.StartTime); err != nil {
-			return err
-		}
-		if shouldReap && ss.vodStore != nil {
-			cutoff := time.Now().Add(-time.Duration(segDVRWindow) * time.Second)
-			if _, _, rerr := ReapExpiredDVRSegments(ctx, ss.statefulDB, ss.vodStore, ss.mod, notif.Segment.RepoDID, cutoff); rerr != nil {
-				log.Warn(ctx, "DVR window reaper failed", "repoDID", notif.Segment.RepoDID, "error", rerr)
-			}
-		}
-		return nil
+		return u.AddSegment(ctx, notif.Muxl, notif.Segment.StartTime)
 	})
+	if shouldReap && ss.vodStore != nil {
+		repoDID := notif.Segment.RepoDID
+		ss.Go(ctx, func() error {
+			cutoff := time.Now().Add(-time.Duration(segDVRWindow) * time.Second)
+			if _, _, rerr := ReapExpiredDVRSegments(ctx, ss.statefulDB, ss.vodStore, ss.mod, repoDID, cutoff); rerr != nil {
+				log.Warn(ctx, "DVR window reaper failed", "repoDID", repoDID, "error", rerr)
+			}
+			return nil
+		})
+	}
 }
 
 func (ss *StreamSession) s3Cutover(ctx context.Context) {
@@ -301,7 +302,7 @@ func ReapExpiredDVRSegments(ctx context.Context, state *statedb.StatefulDB, stor
 	}
 
 	for _, obj := range objs {
-		if len(obj.Segments) == 0 {
+		if !obj.DVROnly || len(obj.Segments) == 0 {
 			continue
 		}
 		var kept []s3.RecordedSegment

@@ -23,6 +23,8 @@ type Video struct {
 	LexiconTypeID string `json:"$type,omitempty"`
 	// activity: The game or activity in the video.
 	Activity *Video_Activity `json:"activity,omitempty"`
+	// clippingPolicy: Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies.
+	ClippingPolicy *string `json:"clippingPolicy,omitempty"`
 	// connections: Free-form list of atproto records related in some way to this video
 	Connections []Video_Connections_Elem `json:"connections,omitempty"`
 	// contentRights: copyright and licensing information for this VOD

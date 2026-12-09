@@ -65,6 +65,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 
 		query := m.DB.WithContext(ctx).
 			Model(&Video{}).
+			Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
 			Order("indexed_at DESC, uri DESC")
 		if repoDID != "" {
 			query = query.Where("repo_did = ?", repoDID)
@@ -319,12 +320,22 @@ func (m *DBModel) hydrateVideoView(ctx context.Context, row *Video) (placestream
 		return placestream.MediaGetVideo_VideoView{}, fmt.Errorf("get like count: %w", err)
 	}
 
+	sourceStreamer := row.SourceStreamerDID
+	if sourceStreamer == "" {
+		sourceStreamer = m.deriveClipSourceStreamerDID(rec, row.RepoDID)
+	}
+	var sourceStreamerPtr *string
+	if sourceStreamer != "" {
+		sourceStreamerPtr = &sourceStreamer
+	}
+
 	return placestream.MediaGetVideo_VideoView{
-		Uri:        row.URI,
-		Cid:        row.CID,
-		Author:     author,
-		Record:     &glex.LexiconTypeDecoder{Val: &rec},
-		ViewCounts: summary,
-		LikeCount:  likeCount,
+		Uri:               row.URI,
+		Cid:               row.CID,
+		Author:            author,
+		Record:            &glex.LexiconTypeDecoder{Val: &rec},
+		ViewCounts:        summary,
+		LikeCount:         likeCount,
+		SourceStreamerDid: sourceStreamerPtr,
 	}, nil
 }

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"time"
 
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/signers"
 	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/placestream"
 )
 
 // uploadSigner is the per-upload ephemeral signing material. The private
@@ -29,6 +31,10 @@ type uploadSigner struct {
 // private key material lives only in the returned SignerInput; it's
 // never persisted.
 func newUploadSigner(processedAt time.Time) (*uploadSigner, error) {
+	return newUploadSignerWithMetadata(processedAt, "", nil)
+}
+
+func newUploadSignerWithMetadata(processedAt time.Time, repoDID string, metadata *placestream.MetadataConfiguration) (*uploadSigner, error) {
 	priv, pub, err := spkey.GenerateStreamKey()
 	if err != nil {
 		return nil, fmt.Errorf("generate signing key: %w", err)
@@ -45,7 +51,7 @@ func newUploadSigner(processedAt time.Time) (*uploadSigner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("marshal signing key: %w", err)
 	}
-	manifest, err := buildSignManifest(processedAt)
+	manifest, err := buildSignManifest(processedAt, repoDID, metadata)
 	if err != nil {
 		return nil, err
 	}
@@ -61,25 +67,86 @@ func newUploadSigner(processedAt time.Time) (*uploadSigner, error) {
 	}, nil
 }
 
-// buildSignManifest produces the minimal C2PA manifest embedded in every
-// signed VOD segment: the standard c2pa.created/c2pa.published action
-// pair stamped with the processing time. muxl-sign applies it to each
-// per-track canonical segment.
-func buildSignManifest(processedAt time.Time) ([]byte, error) {
+// buildSignManifest produces the C2PA manifest embedded in every signed VOD segment,
+// including the uploader's metadata configuration and explicit distribution defaults.
+func buildSignManifest(processedAt time.Time, repoDID string, metadata *placestream.MetadataConfiguration) ([]byte, error) {
 	ts := processedAt.UTC().Format(time.RFC3339)
-	mani := map[string]any{
-		"title": fmt.Sprintf("Streamplace VOD processed at %s", ts),
-		"assertions": []map[string]any{
-			{
-				"label": "c2pa.actions",
-				"data": map[string]any{
-					"actions": []map[string]any{
-						{"action": "c2pa.created", "when": ts},
-						{"action": "c2pa.published", "when": ts},
-					},
+	assertions := []map[string]any{
+		{
+			"label": "c2pa.actions",
+			"data": map[string]any{
+				"actions": []map[string]any{
+					{"action": "c2pa.created", "when": ts},
+					{"action": "c2pa.published", "when": ts},
 				},
 			},
 		},
+	}
+	if repoDID != "" {
+		assertions = append(assertions, map[string]any{
+			"label": "cawg.metadata",
+			"data": map[string]any{
+				"@context": map[string]any{
+					"dc":          "http://purl.org/dc/elements/1.1/",
+					"Iptc4xmpExt": "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+					"photoshop":   "http://ns.adobe.com/photoshop/1.0/",
+					"xmpRights":   "http://ns.adobe.com/xap/1.0/rights/",
+				},
+				"dc:creator": repoDID,
+				"dc:title":   "vod",
+				"dc:date":    ts,
+			},
+		})
+	}
+
+	var cfg placestream.MetadataConfiguration
+	if metadata != nil {
+		cfg = *metadata
+	}
+	var dp placestream.MetadataDistributionPolicy
+	if cfg.DistributionPolicy != nil {
+		dp = *cfg.DistributionPolicy
+	}
+	if dp.AllowGenAiTraining == nil {
+		notAllowed := constants.DefaultAllowGenAITraining
+		dp.AllowGenAiTraining = &notAllowed
+	}
+	if dp.ClippingPolicy == nil {
+		defaultClip := constants.DefaultClippingPolicy
+		dp.ClippingPolicy = &defaultClip
+	}
+	cfg.DistributionPolicy = &dp
+
+	cfgBytes, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("marshal metadata configuration: %w", err)
+	}
+	var cfgObj map[string]any
+	if err := json.Unmarshal(cfgBytes, &cfgObj); err != nil {
+		return nil, fmt.Errorf("unmarshal metadata configuration: %w", err)
+	}
+	trainingUse := "notAllowed"
+	if *dp.AllowGenAiTraining {
+		trainingUse = "allowed"
+	}
+	assertions = append(assertions,
+		map[string]any{
+			"label": "place.stream.metadata.configuration",
+			"data":  cfgObj,
+		},
+		map[string]any{
+			"label": "cawg.training-mining",
+			"data": map[string]any{
+				"entries": map[string]any{
+					"cawg.ai_generative_training": map[string]any{"use": trainingUse},
+				},
+			},
+		},
+	)
+
+	mani := map[string]any{
+		"title":      fmt.Sprintf("Streamplace VOD processed at %s", ts),
+		"assertions": assertions,
 	}
 	body, err := json.Marshal(mani)
 	if err != nil {

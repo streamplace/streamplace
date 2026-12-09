@@ -4446,6 +4446,11 @@
                   "uploadId": {
                     "type": "string",
                     "description": "A finished upload whose tracks become the record's source and whose duration the record's."
+                  },
+                  "clippingPolicy": {
+                    "type": "string",
+                    "description": "Post-facto clipping policy override ('everyone', 'mods', or 'off'), or empty string to clear the override and fall back to the S2PA manifest policy.",
+                    "maxLength": 32
                   }
                 },
                 "required": ["uri"]
@@ -4539,6 +4544,91 @@
                   }
                 },
                 "required": ["streamer", "subject"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xrpc/place.stream.moderation.createClipGate": {
+      "post": {
+        "summary": "Create a gate (hide and disable playback of a clip) on behalf of a streamer. Requires 'clip' permission. Creates a place.stream.clip.gate record in the streamer's repository.",
+        "operationId": "place.stream.moderation.createClipGate",
+        "tags": ["place.stream.moderation"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "uri": {
+                      "type": "string",
+                      "description": "The AT-URI of the created clip gate record.",
+                      "format": "uri"
+                    },
+                    "cid": {
+                      "type": "string",
+                      "description": "The CID of the created clip gate record.",
+                      "format": "cid"
+                    }
+                  },
+                  "required": ["uri", "cid"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "Unauthorized"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "SessionNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "streamer": {
+                    "type": "string",
+                    "description": "The DID of the source streamer.",
+                    "format": "did"
+                  },
+                  "clipUri": {
+                    "type": "string",
+                    "description": "The AT-URI of the clip to hide.",
+                    "format": "uri"
+                  }
+                },
+                "required": ["streamer", "clipUri"]
               }
             }
           }
@@ -4872,6 +4962,79 @@
                   }
                 },
                 "required": ["streamer", "blockUri"]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/xrpc/place.stream.moderation.deleteClipGate": {
+      "post": {
+        "summary": "Delete a clip gate (unhide clip) on behalf of a streamer. Requires 'clip' permission. Deletes a place.stream.clip.gate record from the streamer's repository.",
+        "operationId": "place.stream.moderation.deleteClipGate",
+        "tags": ["place.stream.moderation"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "Unauthorized"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "SessionNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "streamer": {
+                    "type": "string",
+                    "description": "The DID of the source streamer.",
+                    "format": "did"
+                  },
+                  "gateUri": {
+                    "type": "string",
+                    "description": "The AT-URI of the clip gate record to delete.",
+                    "format": "uri"
+                  }
+                },
+                "required": ["streamer", "gateUri"]
               }
             }
           }
@@ -8899,6 +9062,16 @@
             "items": {
               "$ref": "#/components/schemas/place.stream.media.track_trackView"
             }
+          },
+          "clippingPolicy": {
+            "type": "string",
+            "description": "Effective clipping policy for this video ('everyone', 'mods', or 'off'), combining any record-level override with the policy burned into the underlying media segments' S2PA manifest.",
+            "enum": ["everyone", "mods", "off"]
+          },
+          "sourceStreamerDid": {
+            "type": "string",
+            "description": "When this video is a clip, the DID of the source streamer whose livestream or VOD was clipped.",
+            "format": "did"
           }
         },
         "required": [

@@ -20,6 +20,7 @@ import (
 	"stream.place/streamplace/pkg/bus"
 	c2patypes "stream.place/streamplace/pkg/c2patypes"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/localdb"
@@ -494,6 +495,10 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 	policy := &localdb.DistributionPolicy{
 		AllowGenAiTraining: metadataConfig.DistributionPolicy.AllowGenAiTraining,
 	}
+	if cp := metadataConfig.DistributionPolicy.ClippingPolicy; cp != nil && IsValidClippingPolicy(*cp) {
+		v := *cp
+		policy.ClippingPolicy = &v
+	}
 
 	if metadataConfig.DistributionPolicy.DeleteAfter != nil {
 		// deleteAfter contains an offset in seconds from creation time
@@ -501,11 +506,38 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		policy.DeleteAfterSeconds = &deleteAfterSeconds
 	}
 
-	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil {
+	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil {
 		return nil
 	}
 
 	return policy
+}
+
+// IsValidClippingPolicy reports whether p is a recognized clipping policy value.
+func IsValidClippingPolicy(p string) bool {
+	switch p {
+	case constants.ClippingPolicyEveryone, constants.ClippingPolicyMods, constants.ClippingPolicyOff:
+		return true
+	default:
+		return false
+	}
+}
+
+// ExtractSegmentClippingPolicy verifies a signed MUXL segment's C2PA manifest and returns
+// its burned clippingPolicy ("everyone", "mods", "off"), or "" when undeclared.
+func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
+	segs, err := verifySegments(ctx, buf)
+	if err != nil || len(segs) == 0 {
+		return ""
+	}
+	cfg := extractMetadataConfiguration(&segs[0].Manifest)
+	if cfg == nil || cfg.DistributionPolicy == nil || cfg.DistributionPolicy.ClippingPolicy == nil {
+		return ""
+	}
+	if cp := *cfg.DistributionPolicy.ClippingPolicy; IsValidClippingPolicy(cp) {
+		return cp
+	}
+	return ""
 }
 
 // extractMetadataConfiguration extracts the place.stream.metadata.configuration from the C2PA manifest

@@ -541,3 +541,5 @@ clip-another = Clip another
 clip-login-prompt = Sign in to clip streams and videos, save highlights to your profile, or export MP4s.
 clip-login-action = Log in
 clip-refresh-live = Refresh live buffer
+moderators-permission-clip = Manage Clips
+moderators-permission-clip-desc = Create clips when restricted and delete clips

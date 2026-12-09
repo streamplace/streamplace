@@ -12,6 +12,13 @@ const fixture = vi.hoisted(() => ({
   hasAuthor: true,
   branding: undefined as Record<string, { data: string }> | undefined,
   openURL: vi.fn(),
+  canClip: true,
+  isOwner: false,
+  canModClip: false,
+  canManageLivestream: false,
+  sourceStreamerDid: undefined as string | undefined,
+  agentDid: undefined as string | undefined,
+  callMock: vi.fn(),
   record: {} as Record<string, unknown>,
   author: {
     did: "did:plc:creator",
@@ -39,22 +46,45 @@ vi.mock("lucide-react-native", () => ({
   ArrowUpRight: () => null,
   Scissors: () => null,
   Share2: () => null,
+  SlidersHorizontal: () => null,
+  Trash2: () => null,
 }));
 vi.mock("../src/hooks/useViews", () => ({ useViews: () => 42 }));
 vi.mock("../src/hooks/useAuthor", () => ({
   useAuthor: () => (fixture.hasAuthor ? fixture.author : null),
 }));
 vi.mock("../src/hooks/useAvatar", () => ({ useAvatar: () => null }));
+vi.mock("../src/hooks/useCanClip", () => ({
+  useCanClip: () => fixture.canClip,
+}));
 vi.mock("../src/hooks/useTitle", () => ({ useTitle: () => "Studio notes" }));
 vi.mock("../src/streamplace-store", async () => ({
   useUrl: () => "https://stream.place",
   useNetworkProfileUrl: (await import("../src/streamplace-store/branding"))
     .useNetworkProfileUrl,
+  useCanModerate: () => ({
+    canBan: fixture.isOwner,
+    canClip: fixture.isOwner || fixture.canModClip,
+    canHide: fixture.isOwner,
+    canPin: fixture.isOwner,
+    canManageLivestream: fixture.isOwner || fixture.canManageLivestream,
+    isOwner: fixture.isOwner,
+    isLoading: false,
+    error: null,
+  }),
 }));
 vi.mock("../src/streamplace-store/streamplace-store", () => ({
   useStreamplaceStore: (select: any) => select({ branding: fixture.branding }),
 }));
-vi.mock("../src/streamplace-store/xrpc", () => ({}));
+vi.mock("../src/streamplace-store/xrpc", () => ({
+  usePDSAgent: () =>
+    fixture.agentDid
+      ? {
+          did: fixture.agentDid,
+          client: { call: fixture.callMock },
+        }
+      : undefined,
+}));
 vi.mock("../src/storage", () => ({ default: {} }));
 vi.mock("../src/video-store/video-store", () => ({
   useVideoStore: (select: any) =>
@@ -64,6 +94,7 @@ vi.mock("../src/video-store/video-store", () => ({
         uri: "at://did:plc:creator/place.stream.video/recording-1",
         author: fixture.author,
         record: fixture.record,
+        sourceStreamerDid: fixture.sourceStreamerDid,
       },
     }),
 }));
@@ -74,7 +105,22 @@ vi.mock("../src/ui", async () => {
     useTheme: () => ({ theme: tokens }),
   };
 });
-vi.mock("../src/components/ui", () => ({ Avatar: () => null, Button: View }));
+vi.mock("../src/components/ui", () => ({
+  Avatar: () => null,
+  Button: ({ children, testID, onPress }: any) =>
+    createElement(
+      "button",
+      { "data-testid": testID, onClick: onPress },
+      children,
+    ),
+  Dialog: ({ open, children }: any) =>
+    open ? createElement("div", null, children) : null,
+  DialogFooter: View,
+  ResponsiveDialog: ({ open, children }: any) =>
+    open ? createElement("div", null, children) : null,
+  SegmentedTabs: () => null,
+  useToast: () => ({ show: () => {} }),
+}));
 vi.mock("../src/components/ui/text", () => ({
   Text: ({ children }: any) => createElement("span", null, children),
 }));
@@ -94,6 +140,13 @@ beforeEach(() => {
   root = createRoot(container);
   fixture.hasAuthor = true;
   fixture.branding = undefined;
+  fixture.canClip = true;
+  fixture.isOwner = false;
+  fixture.canModClip = false;
+  fixture.canManageLivestream = false;
+  fixture.sourceStreamerDid = undefined;
+  fixture.agentDid = undefined;
+  fixture.callMock.mockReset();
   fixture.record = {};
   fixture.openURL.mockClear();
 });
@@ -166,4 +219,36 @@ it("links valid sourceClip parents and rejects backslash authorities", async () 
   expect(
     container.querySelector('[aria-label="Watch original video"]'),
   ).toBeNull();
+});
+
+it("hides the clip button when clipping is disallowed and lets clip mods gate a clip", async () => {
+  fixture.canClip = false;
+  fixture.sourceStreamerDid = "did:plc:streamer";
+  await act(async () => root.render(<VodMobileMetadata />));
+  expect(container.querySelector('[data-testid="vod-clip-button"]')).toBeNull();
+  expect(
+    container.querySelector('[data-testid="vod-delete-clip-button"]'),
+  ).toBeNull();
+
+  fixture.canModClip = true;
+  fixture.agentDid = "did:plc:mod";
+  fixture.callMock.mockResolvedValue({
+    data: {
+      uri: "at://did:plc:streamer/place.stream.clip.gate/1",
+      cid: "bafy",
+    },
+  });
+  await act(async () => root.render(<VodMobileMetadata />));
+  const deleteBtn = container.querySelector<HTMLButtonElement>(
+    '[data-testid="vod-delete-clip-button"]',
+  );
+  expect(deleteBtn).not.toBeNull();
+  await act(async () => deleteBtn!.click());
+  const confirmBtn = container.querySelector<HTMLButtonElement>(
+    '[data-testid="vod-confirm-delete-clip-button"]',
+  );
+  expect(confirmBtn).not.toBeNull();
+  await act(async () => confirmBtn!.click());
+  expect(fixture.callMock).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Clip deleted");
 });

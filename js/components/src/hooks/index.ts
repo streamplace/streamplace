@@ -5,6 +5,7 @@ export * from "./useAvatar";
 export * from "./useAvatars";
 export * from "./useBeta";
 export * from "./useCameraToggle";
+export * from "./useCanClip";
 export * from "./useDocumentTitle";
 export * from "./useKeyboard";
 export * from "./useKeyboardSlide";

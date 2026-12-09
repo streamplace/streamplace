@@ -145,6 +145,7 @@ vi.mock("@streamplace/components", async () => {
     }),
     useAuthor: () => useStore(fixture.store!, (state) => state.profile),
     useAvatar: () => null,
+    useCanClip: () => true,
     useDID: () => fixture.did,
     useTitle: () =>
       useStore(fixture.store!, (state) => state.livestream?.record.title),

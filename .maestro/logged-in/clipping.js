@@ -54,3 +54,42 @@ if (
     `live clip missing published sourceTracks: ${JSON.stringify(liveClip.value.source)}`,
   );
 }
+
+// Verify place.stream.clip.gate record was written in the streamer's repo.
+const gatesRes = http.get(
+  `${PDS_HTTP_URL}/xrpc/com.atproto.repo.listRecords?repo=${encodeURIComponent(ACCOUNT_DID)}&collection=place.stream.clip.gate&limit=50`,
+);
+if (!gatesRes.ok) {
+  throw new Error(
+    `listRecords clip.gate: HTTP ${gatesRes.status}: ${gatesRes.body}`,
+  );
+}
+const gateRecords = json(gatesRes.body).records;
+const liveGate = gateRecords.find((r) => r.value.hiddenClip === liveClip.uri);
+if (!liveGate) {
+  throw new Error(`missing place.stream.clip.gate record for ${liveClip.uri}`);
+}
+
+// Verify gated clip is hidden from getVideoList and fails HLS playback.
+const listRes = http.get(
+  `${SERVER_HTTP_URL}/xrpc/place.stream.media.getVideoList?repo=${encodeURIComponent(ACCOUNT_DID)}&limit=50`,
+);
+if (!listRes.ok) {
+  throw new Error(`getVideoList: HTTP ${listRes.status}: ${listRes.body}`);
+}
+const listedUris = json(listRes.body).videos.map((v) => v.uri);
+if (listedUris.indexOf(liveClip.uri) !== -1) {
+  throw new Error(`gated clip ${liveClip.uri} still returned by getVideoList`);
+}
+if (listedUris.indexOf(vodClip.uri) === -1) {
+  throw new Error(`ungated VOD clip ${vodClip.uri} missing from getVideoList`);
+}
+
+const hlsRes = http.get(
+  `${SERVER_HTTP_URL}/xrpc/place.stream.playback.getVideoPlaylist?uri=${encodeURIComponent(liveClip.uri)}`,
+);
+if (hlsRes.status !== 403) {
+  throw new Error(
+    `expected HTTP 403 for gated clip HLS playlist, got ${hlsRes.status}`,
+  );
+}

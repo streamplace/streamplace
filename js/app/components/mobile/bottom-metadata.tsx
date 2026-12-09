@@ -9,6 +9,7 @@ import {
   Text,
   useAuthor,
   useAvatar,
+  useCanClip,
   useDID,
   useLivestreamStore,
   usePlayerStore,
@@ -142,6 +143,7 @@ function FullStreamInfo({
   const { theme } = useTheme();
   const { t } = useTranslation("common");
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const canClip = useCanClip("live");
   const [showDetails, setShowDetails] = useState(false);
   const count = isLive ? views : presence;
 
@@ -252,7 +254,7 @@ function FullStreamInfo({
           {profile && (
             <FollowButton streamerDID={profile.did} currentUserDID={did} />
           )}
-          {isLive && (
+          {isLive && canClip && (
             <Button
               testID="live-clip-button"
               accessibilityLabel="Create clip"
@@ -419,6 +421,7 @@ function CompactStreamInfo() {
   const { theme } = useTheme();
   const { t } = useTranslation("common");
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const canClip = useCanClip("live");
   const {
     profile,
     did,
@@ -595,7 +598,7 @@ function CompactStreamInfo() {
             iconOnly
           />
         )}
-        {isLive && (
+        {isLive && canClip && (
           <IconButton
             testID="live-clip-button"
             accessibilityLabel="Create clip"

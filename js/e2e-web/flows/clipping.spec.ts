@@ -230,4 +230,145 @@ test.describe("clipping", () => {
     });
     await expectPlaying(page);
   });
+
+  test("enforces clipping policy (off and mods-only) and gates deleted clips from listings and HLS playback", async ({
+    page,
+    browser,
+  }) => {
+    test.setTimeout(180_000);
+    await loginThroughPds(page);
+
+    // 1. Toggle VOD clipping policy Off -> Mods only -> Everyone and verify viewer enforcement.
+    await page.goto(`${HTTPS_URL}${videoPath()}`);
+    await expect(page.getByTestId("vod-clip-button")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("vod-clip-policy-button")).toBeVisible();
+
+    await page.getByTestId("vod-clip-policy-button").click();
+    await page.getByText("Off", { exact: true }).click();
+    await page.getByTestId("vod-save-clip-policy-button").click();
+    await expect(page.getByTestId("vod-clip-button")).toBeHidden();
+
+    // Switch to Mods only: owner still sees Clip, unprivileged viewer does not.
+    await page.getByTestId("vod-clip-policy-button").click();
+    await page.getByText("Mods only", { exact: true }).click();
+    await page.getByTestId("vod-save-clip-policy-button").click();
+    await expect(page.getByTestId("vod-clip-button")).toBeVisible();
+
+    const viewerCtx = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      const viewerPage = await viewerCtx.newPage();
+      await viewerPage.goto(`${HTTPS_URL}${videoPath()}`);
+      await expect(
+        viewerPage.getByText("e2e test video", { exact: false }).first(),
+      ).toBeVisible({ timeout: 30_000 });
+      await expect(viewerPage.getByTestId("vod-clip-button")).toBeHidden();
+    } finally {
+      await viewerCtx.close();
+    }
+
+    // Restore policy to Everyone.
+    await page.getByTestId("vod-clip-policy-button").click();
+    await page.getByText("Everyone", { exact: true }).click();
+    await page.getByTestId("vod-save-clip-policy-button").click();
+    await expect(page.getByTestId("vod-clip-button")).toBeVisible();
+
+    // 2. Create a clip, verify it appears in getVideoList and plays via HLS, then gate ("delete") it.
+    await page.getByTestId("vod-clip-button").click();
+    await expect(page.getByTestId("clip-trimmer-track")).toBeVisible({
+      timeout: 30_000,
+    });
+    const gatedClipTitle = `Gated clip ${Date.now()}`;
+    const titleInput = page
+      .locator(
+        '[data-testid="clip-title-input"] input, input[data-testid="clip-title-input"]',
+      )
+      .first();
+    await titleInput.fill(gatedClipTitle);
+    await page.getByTestId("clip-publish-button").click();
+    await expect(page.getByTestId("clip-published-view")).toBeVisible({
+      timeout: 30_000,
+    });
+    await page.getByTestId("clip-watch-button").click();
+
+    await expect(page.getByText(gatedClipTitle).first()).toBeVisible({
+      timeout: 30_000,
+    });
+
+    const listBeforeResp = await page.request.get(
+      `${HTTPS_URL}/xrpc/place.stream.media.getVideoList?limit=50`,
+      { ignoreHTTPSErrors: true },
+    );
+    expect(listBeforeResp.ok()).toBe(true);
+    const listBefore = await listBeforeResp.json();
+    const createdClip = (listBefore.videos as Array<any>).find(
+      (v) => v.record?.title === gatedClipTitle,
+    );
+    expect(createdClip).toBeTruthy();
+    const gatedClipUri = createdClip.uri as string;
+
+    const hlsBefore = await page.request.get(
+      `${HTTPS_URL}/xrpc/place.stream.playback.getVideoPlaylist?uri=${encodeURIComponent(gatedClipUri)}`,
+      { ignoreHTTPSErrors: true },
+    );
+    expect(hlsBefore.status()).toBe(200);
+    expect(await hlsBefore.text()).toContain("#EXTM3U");
+
+    // Delete (gate) the clip via place.stream.clip.gate.
+    await expect(page.getByTestId("vod-delete-clip-button")).toBeVisible();
+    await page.getByTestId("vod-delete-clip-button").click();
+    await page.getByTestId("vod-confirm-delete-clip-button").click();
+    await expect(page.getByTestId("vod-clip-deleted-banner")).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // Gated clip must disappear from getVideoList AND fail HLS playback.
+    const listAfterResp = await page.request.get(
+      `${HTTPS_URL}/xrpc/place.stream.media.getVideoList?limit=50`,
+      { ignoreHTTPSErrors: true },
+    );
+    expect(listAfterResp.ok()).toBe(true);
+    const listAfter = await listAfterResp.json();
+    expect(
+      (listAfter.videos as Array<any>).some((v) => v.uri === gatedClipUri),
+    ).toBe(false);
+
+    const hlsAfter = await page.request.get(
+      `${HTTPS_URL}/xrpc/place.stream.playback.getVideoPlaylist?uri=${encodeURIComponent(gatedClipUri)}`,
+      { ignoreHTTPSErrors: true },
+    );
+    expect(hlsAfter.status()).toBe(403);
+
+    // 3. Turn off clipping in Content Metadata -> Distribution and verify live S2PA segment enforcement.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${HTTPS_URL}/live`);
+    await page.getByText("Metadata", { exact: true }).first().click();
+    await page.getByText("Distribution", { exact: true }).first().click();
+    const policyGroup = page.getByTestId("content-metadata-clipping-policy");
+    await expect(policyGroup).toBeVisible({ timeout: 30_000 });
+    await policyGroup.getByText("Off", { exact: true }).click();
+    await page
+      .getByText(/^(Save|Update) Metadata$/)
+      .first()
+      .click();
+
+    // Wait for newly minted live segments to carry S2PA clippingPolicy="off" and hide the live Clip button.
+    await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
+    await expectPlaying(page);
+    await expect(page.getByTestId("live-clip-button").first()).toBeHidden({
+      timeout: 20_000,
+    });
+
+    // Restore Content Metadata clippingPolicy to Everyone.
+    await page.goto(`${HTTPS_URL}/live`);
+    await page.getByText("Metadata", { exact: true }).first().click();
+    await page.getByText("Distribution", { exact: true }).first().click();
+    await expect(policyGroup).toBeVisible({ timeout: 30_000 });
+    await policyGroup.getByText("Everyone", { exact: true }).click();
+    await page
+      .getByText(/^(Save|Update) Metadata$/)
+      .first()
+      .click();
+  });
 });

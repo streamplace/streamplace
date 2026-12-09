@@ -3,6 +3,7 @@ import {
   IconButton,
   PlayerUI,
   View,
+  useCanClip,
   useDanmuEnabled,
   useDanmuUnlocked,
   usePlayerStore,
@@ -99,7 +100,8 @@ function ClipButton() {
   const embedded = usePlayerStore((x) => x.embedded);
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
   const isLive = useLiveStatus();
-  if (embedded || (mode !== "vod" && !isLive)) return null;
+  const canClip = useCanClip();
+  if (embedded || !canClip || (mode !== "vod" && !isLive)) return null;
   return (
     <IconButton
       testID="player-clip-button"

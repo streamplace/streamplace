@@ -479,10 +479,12 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.media.publishVideo", s.HandlePlaceStreamMediaPublishVideo)
 	e.POST("/xrpc/place.stream.media.updateVideo", s.HandlePlaceStreamMediaUpdateVideo)
 	e.POST("/xrpc/place.stream.moderation.createBlock", s.HandlePlaceStreamModerationCreateBlock)
+	e.POST("/xrpc/place.stream.moderation.createClipGate", s.HandlePlaceStreamModerationCreateClipGate)
 	e.POST("/xrpc/place.stream.moderation.createGate", s.HandlePlaceStreamModerationCreateGate)
 	e.POST("/xrpc/place.stream.moderation.createPin", s.HandlePlaceStreamModerationCreatePin)
 	e.POST("/xrpc/place.stream.moderation.createVodGate", s.HandlePlaceStreamModerationCreateVodGate)
 	e.POST("/xrpc/place.stream.moderation.deleteBlock", s.HandlePlaceStreamModerationDeleteBlock)
+	e.POST("/xrpc/place.stream.moderation.deleteClipGate", s.HandlePlaceStreamModerationDeleteClipGate)
 	e.POST("/xrpc/place.stream.moderation.deleteGate", s.HandlePlaceStreamModerationDeleteGate)
 	e.POST("/xrpc/place.stream.moderation.deletePin", s.HandlePlaceStreamModerationDeletePin)
 	e.POST("/xrpc/place.stream.moderation.deleteVodGate", s.HandlePlaceStreamModerationDeleteVodGate)
@@ -1215,6 +1217,23 @@ func (s *Server) HandlePlaceStreamModerationCreateBlock(c echo.Context) error {
 	return c.JSON(200, out)
 }
 
+func (s *Server) HandlePlaceStreamModerationCreateClipGate(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamModerationCreateClipGate")
+	defer span.End()
+	var body placestream.ModerationCreateClipGate_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.ModerationCreateClipGate_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamModerationCreateClipGate(ctx context.Context,body *placestream.ModerationCreateClipGate_Input) (*placestream.ModerationCreateClipGate_Output, error)
+	out, handleErr = s.handlePlaceStreamModerationCreateClipGate(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
 func (s *Server) HandlePlaceStreamModerationCreateGate(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamModerationCreateGate")
 	defer span.End()
@@ -1277,6 +1296,23 @@ func (s *Server) HandlePlaceStreamModerationDeleteBlock(c echo.Context) error {
 	var handleErr error
 	// func (s *Server) handlePlaceStreamModerationDeleteBlock(ctx context.Context,body *placestream.ModerationDeleteBlock_Input) (*placestream.ModerationDeleteBlock_Output, error)
 	out, handleErr = s.handlePlaceStreamModerationDeleteBlock(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamModerationDeleteClipGate(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamModerationDeleteClipGate")
+	defer span.End()
+	var body placestream.ModerationDeleteClipGate_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.ModerationDeleteClipGate_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamModerationDeleteClipGate(ctx context.Context,body *placestream.ModerationDeleteClipGate_Input) (*placestream.ModerationDeleteClipGate_Output, error)
+	out, handleErr = s.handlePlaceStreamModerationDeleteClipGate(ctx, &body)
 	if handleErr != nil {
 		return handleErr
 	}

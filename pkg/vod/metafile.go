@@ -78,6 +78,11 @@ type Metafile struct {
 	// SourceDID identifies the verified origin streamer account for clips materialized from a livestream.
 	SourceDID        string `json:"sourceDid,omitempty"`
 	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// ClippingPolicy caches the S2PA-burned clipping policy ("everyone", "mods", "off") of the signed segments.
+	ClippingPolicy string `json:"clippingPolicy,omitempty"`
+	// IsClip marks a standalone content blob materialized for a clip, paired with its ClipURI.
+	IsClip  bool   `json:"isClip,omitempty"`
+	ClipURI string `json:"clipUri,omitempty"`
 }
 
 // MetafileTrack describes one track within a MUXL container.

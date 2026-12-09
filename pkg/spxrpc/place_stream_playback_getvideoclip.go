@@ -21,12 +21,21 @@ func (s *Server) handlePlaceStreamPlaybackGetVideoClip(ctx context.Context, end 
 // faststart MP4 sliced from a VOD or clip record on MUXL segment boundaries.
 func (s *Server) HandleGetVideoClip(c echo.Context) error {
 	ctx := c.Request().Context()
-	if GetCaller(ctx) == nil {
+	caller := GetCaller(ctx)
+	if caller == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "AuthenticationRequired")
 	}
 
 	playback, err := s.resolvePlaybackRequest(c, false)
 	if err != nil {
+		return err
+	}
+	videoRec, err := s.loadVideoRecord(ctx, playback.uri)
+	if err != nil {
+		return err
+	}
+	streamerDID, policy := s.effectiveVideoClippingPolicy(ctx, playback.did, videoRec, playback.meta)
+	if err := s.checkClipAllowed(ctx, caller.DID, streamerDID, policy); err != nil {
 		return err
 	}
 	if playback.start != nil && *playback.start < 0 {

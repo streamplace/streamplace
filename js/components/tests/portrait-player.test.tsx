@@ -322,6 +322,7 @@ async function bindings() {
       }),
     usePlayerDimensions: () => fixture.window,
     useSegmentDimensions: () => fixture.video,
+    useCanClip: () => true,
     useLivestreamStore: (select?: (state: any) => unknown) =>
       select?.({
         websocketConnected: true,

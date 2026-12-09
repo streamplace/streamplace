@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
@@ -62,7 +63,7 @@ func (s *Server) handlePlaceStreamMediaCreateClip(ctx context.Context, body *pla
 	}
 	if res.Record != nil {
 		if vURI, uerr := syntax.ParseATURI(res.URI); uerr == nil {
-			if ierr := s.model.UpsertVideo(ctx, *res.Record, vURI); ierr != nil {
+			if ierr := s.model.UpsertClipVideo(ctx, *res.Record, vURI, res.SourceStreamerDID); ierr != nil {
 				log.Warn(ctx, "createClip: failed to index video locally", "uri", res.URI, "error", ierr)
 			}
 		}
@@ -89,7 +90,7 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "video must reference a place.stream.video record")
 	}
 	uri, ownerDID := aturi.String(), aturi.Authority().String()
-	if err := s.gateVideo(uri, ownerDID); err != nil {
+	if err := s.gateVideo(ctx, uri, ownerDID); err != nil {
 		return nil, err
 	}
 	videoRec, err := s.loadVideoRecord(ctx, uri)
@@ -103,7 +104,15 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
 		return nil, err
 	}
-	if _, err := s.cachedMetafile(ctx, resolved.blobCID); err != nil {
+	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	if err != nil {
+		return nil, err
+	}
+	if s.cli != nil && s.model != nil {
+		_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), resolved.blobCID, meta.FlatHeaderSize+meta.BlobSize, "video/mp4")
+	}
+	streamerDID, policy := s.effectiveVideoClippingPolicy(ctx, ownerDID, videoRec, meta)
+	if err := s.checkClipAllowed(ctx, callerDID, streamerDID, policy); err != nil {
 		return nil, err
 	}
 
@@ -134,6 +143,7 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	res.SourceStreamerDID = streamerDID
 	return res, nil
 }
 
@@ -172,11 +182,22 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 	case err != nil:
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	policy, err := clip.ClippingPolicy(ctx)
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if err := s.checkClipAllowed(ctx, callerDID, streamerDID, policy); err != nil {
+		return nil, err
+	}
 
 	signingKey := s.activeSigningKey(streamerDID)
 	title := strings.TrimSpace(deref(body.Title))
-	if title == "" {
-		if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil {
+	var livestreamRef *comatproto.RepoStrongRef
+	if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil {
+		if ls.URI != "" && ls.CID != "" {
+			livestreamRef = &comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID}
+		}
+		if title == "" {
 			if view, verr := ls.ToLivestreamView(); verr == nil {
 				if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
 					title = strings.TrimSpace(rec.Title)
@@ -185,7 +206,7 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, clip, title, deref(body.Description))
+	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, livestreamRef, clip, title, deref(body.Description))
 	if err != nil {
 		if errors.Is(err, vod.ErrClipNotFound) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")

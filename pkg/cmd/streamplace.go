@@ -44,6 +44,7 @@ import (
 	"stream.place/streamplace/pkg/moq"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/notifications"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/replication"
 	"stream.place/streamplace/pkg/replication/iroh_replicator"
 	"stream.place/streamplace/pkg/replication/websocketrep"
@@ -522,6 +523,14 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		if atproto.IsBanned(labels...) {
 			return "", fmt.Errorf("vod-process: account %s is banned; skipping upload %s", t.RepoDID, t.UploadID)
 		}
+		var uploaderMeta *placestream.MetadataConfiguration
+		if metaModel, merr := mod.GetMetadataConfiguration(ctx, t.RepoDID); merr != nil {
+			log.Warn(ctx, "vod-process: failed to read metadata configuration; using defaults", "did", t.RepoDID, "error", merr)
+		} else if metaModel != nil {
+			if converted, cerr := metaModel.ToStreamplaceMetadataConfiguration(); cerr == nil {
+				uploaderMeta = &converted
+			}
+		}
 		return vod.ProcessVOD(ctx, cli, state, vodStore, vod.Input{
 			UploadID: t.UploadID,
 			RepoDID:  t.RepoDID,
@@ -530,6 +539,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			Size:     t.Size,
 			Backend:  t.Backend,
 			Location: t.Location,
+			Metadata: uploaderMeta,
 		})
 	})
 	// Live-to-VOD finalize. Resolves the streamer's live signing key here

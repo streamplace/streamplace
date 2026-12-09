@@ -154,6 +154,13 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 				} else if banned {
 					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 				}
+				if meta.IsClip && meta.ClipURI != "" && s.model != nil {
+					if gated, gerr := s.model.IsClipGated(ctx, meta.ClipURI, meta.SourceDID); gerr != nil {
+						return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+					} else if gated {
+						return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
+					}
+				}
 			}
 		}
 	}
@@ -378,7 +385,7 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceClip bounds must be 0 <= start < end")
 		}
 		if parentATURI, err := syntax.ParseATURI(clip.Video); err == nil {
-			if err := s.gateVideo(parentATURI.String(), parentATURI.Authority().String()); err != nil {
+			if err := s.gateVideo(ctx, parentATURI.String(), parentATURI.Authority().String()); err != nil {
 				return nil, err
 			}
 		}
@@ -470,6 +477,12 @@ func (s *Server) fetchMetafile(ctx context.Context, cid string) (*vod.Metafile, 
 	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			fmt.Sprintf("malformed metafile for cid %s: %v", cid, err))
+	}
+	if meta.ClippingPolicy == "" {
+		if br, berr := s.playbackStore.Open(ctx, vod.BlobsPrefix+cid+".mp4"); berr == nil {
+			vod.PopulateMetafileFromReader(ctx, br, br.Size(), &meta)
+			_ = br.Close()
+		}
 	}
 	return &meta, nil
 }

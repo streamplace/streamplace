@@ -396,8 +396,26 @@ func dedupedInitCIDs(meta *Metafile) []string {
 	return out
 }
 
-// populateMetafileSource extracts the C2PA-signed creator DID and signing key from
-// the first canonical segment when rebuilding a metafile during transfer.
+// PopulateMetafileFromReader inspects the first canonical segment in r to populate
+// C2PA-signed source identity and burned clippingPolicy on meta.
+func PopulateMetafileFromReader(ctx context.Context, r io.ReaderAt, totalSize int64, meta *Metafile) {
+	populateMetafileSource(ctx, r, totalSize, meta)
+}
+
+func populateMetafileFromStore(ctx context.Context, store blob.Store, cid string, meta *Metafile) {
+	if store == nil || cid == "" || meta == nil {
+		return
+	}
+	r, err := store.Open(ctx, BlobsPrefix+cid+".mp4")
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	populateMetafileSource(ctx, r, r.Size(), meta)
+}
+
+// populateMetafileSource extracts the C2PA-signed creator DID, signing key, and
+// burned clippingPolicy from the first canonical segment of a content blob.
 func populateMetafileSource(ctx context.Context, r io.ReaderAt, totalSize int64, meta *Metafile) {
 	var first *MetafileTrack
 	var firstID string
@@ -427,12 +445,19 @@ func populateMetafileSource(ctx context.Context, r io.ReaderAt, totalSize int64,
 	if _, err := r.ReadAt(buf, segStart); err != nil && !errors.Is(err, io.EOF) {
 		return
 	}
-	valid, err := media.ValidateMP4Media(ctx, buf)
+	if cp := media.ExtractSegmentClippingPolicy(ctx, buf); cp != "" && meta.ClippingPolicy == "" {
+		meta.ClippingPolicy = cp
+	}
+	valid, err := media.ValidateMP4MediaC2PA(ctx, buf)
 	if err != nil || valid == nil || valid.Meta == nil || valid.Pub == nil {
 		return
 	}
 	if valid.Meta.Creator != "" && !strings.HasPrefix(valid.Meta.Creator, "did:key:") {
-		meta.SourceDID = valid.Meta.Creator
-		meta.SourceSigningKey = valid.Pub.DIDKey()
+		if meta.SourceDID == "" {
+			meta.SourceDID = valid.Meta.Creator
+		}
+		if meta.SourceSigningKey == "" {
+			meta.SourceSigningKey = valid.Pub.DIDKey()
+		}
 	}
 }

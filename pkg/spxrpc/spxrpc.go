@@ -247,13 +247,24 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	if resp.StatusCode == http.StatusLoopDetected {
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
-	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			var upstreamErr struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(body, &upstreamErr) == nil && upstreamErr.Error != "" {
+				return xrpcError(resp.StatusCode, upstreamErr.Error, upstreamErr.Message)
+			}
+			return echo.NewHTTPError(resp.StatusCode, fmt.Sprintf("upstream request failed with status %d", resp.StatusCode))
+		}
+		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
 	}
 
 	if err := json.Unmarshal(body, out); err != nil {

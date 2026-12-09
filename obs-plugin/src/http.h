@@ -24,6 +24,8 @@ void http_free(void);
 
 bool http_parse_url(const char *url, struct http_url *out, struct dstr *err);
 void http_url_free(struct http_url *url);
+bool http_is_loopback_url(const char *url);
+bool http_is_reachable(const char *url, int timeout_ms);
 
 /* POSTs a JSON body and returns the response body. */
 bool http_post_json(const char *url, const char *body, long *status, struct dstr *response, struct dstr *err);

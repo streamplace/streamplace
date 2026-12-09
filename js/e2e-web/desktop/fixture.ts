@@ -48,7 +48,7 @@ export type Desktop = {
   internalURL: string;
   page: Page;
   electronApp: () => ElectronApplication;
-  restart: () => Promise<Page>;
+  restart: (extraArgs?: string[]) => Promise<Page>;
 };
 
 export const test = base.extend<{ desktop: Desktop }>({
@@ -146,12 +146,12 @@ export const test = base.extend<{ desktop: Desktop }>({
         await current.close();
       }
     };
-    const launch = async () => {
+    const launch = async (extraArgs: string[] = []) => {
       app = await _electron.launch({
         executablePath: createRequire(join(desktopDir, "package.json"))(
           "electron",
         ) as string,
-        args,
+        args: [...args, ...extraArgs],
         cwd: desktopDir,
         env,
       });
@@ -179,7 +179,7 @@ export const test = base.extend<{ desktop: Desktop }>({
           }
           return app;
         },
-        restart: async () => {
+        restart: async (extraArgs?: string[]) => {
           // Playwright never sees a relaunched Electron window that starts
           // with a registered service worker (Desktop itself loads fine).
           await app?.windows()[0]?.evaluate(async () => {
@@ -188,7 +188,7 @@ export const test = base.extend<{ desktop: Desktop }>({
             }
           });
           await stop();
-          return launch();
+          return launch(extraArgs);
         },
       });
     } finally {

@@ -14,9 +14,23 @@ NAME=obs-streamplace
 BUILD="$(dirname "$0")/build-$TARGET"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
-# Streamplace Desktop reads this to tell whether an installed copy is older
-# than the one it bundles; build_time matches pkg/config/git's BuildTime.
-MANIFEST="{\"id\":\"place.stream.$NAME\",\"name\":\"$NAME\",\"version\":\"$VERSION\",\"build_time\":$(git log -1 --format=%at)}"
+# Streamplace Desktop reads this to tell whether an installed copy differs from
+# the bundled one. Both fields track obs-plugin/ only, so releases that don't
+# touch the plugin won't prompt users to reinstall it.
+PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+if git -C "$PLUGIN_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [ -n "$(git -C "$PLUGIN_DIR" status --porcelain -- .)" ]; then
+    BUILD_TIME="$(date +%s)"
+    SOURCE_HASH="$({ git -C "$PLUGIN_DIR" status --porcelain -- .; git -C "$PLUGIN_DIR" diff HEAD -- .; } | git hash-object --stdin)"
+  else
+    BUILD_TIME="$(git -C "$PLUGIN_DIR" log -1 --format=%ct -- .)"
+    SOURCE_HASH="$(git -C "$PLUGIN_DIR" rev-parse HEAD:obs-plugin)"
+  fi
+else
+  BUILD_TIME="$(date +%s)"
+  SOURCE_HASH=""
+fi
+MANIFEST="{\"id\":\"place.stream.$NAME\",\"name\":\"$NAME\",\"version\":\"$VERSION\",\"build_time\":$BUILD_TIME,\"source_hash\":\"$SOURCE_HASH\"}"
 
 case "$TARGET" in
 linux-*)

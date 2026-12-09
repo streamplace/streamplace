@@ -205,7 +205,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	}
 
 	router.Handler("GET", "/oauth/*anything", a.op.Handler())
-	router.Handler("POST", "/oauth/*anything", a.op.Handler())
+	router.Handler("POST", "/oauth/*anything", a.HandleOAuthPost(a.op.Handler()))
 	router.Handler("GET", "/.well-known/oauth-authorization-server", a.op.Handler())
 	router.Handler("GET", "/.well-known/oauth-protected-resource", a.op.Handler())
 	router.Handler("GET", "/.well-known/apple-app-site-association", a.HandleAppleAppSiteAssociation(ctx))

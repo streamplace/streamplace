@@ -1,11 +1,22 @@
 import { contextBridge, ipcRenderer } from "electron";
 
-// Handled in index.ts; see obs.ts for the shapes.
+// Handled in index.ts; see obs.ts, startup.ts, and window.ts for the shapes.
 contextBridge.exposeInMainWorld("SP_ELECTRON", {
   isElectron: true,
+  platform: process.platform,
   app: {
     openLogFolder: () => ipcRenderer.invoke("app:openLogFolder"),
     focus: () => ipcRenderer.invoke("app:focus"),
+    getStartOnBoot: () => ipcRenderer.invoke("app:getStartOnBoot"),
+    setStartOnBoot: (enabled: boolean) =>
+      ipcRenderer.invoke("app:setStartOnBoot", enabled),
+  },
+  window: {
+    setTitleBarOverlay: (opts: {
+      color?: string;
+      symbolColor?: string;
+      height?: number;
+    }) => ipcRenderer.invoke("window:setTitleBarOverlay", opts),
   },
   obs: {
     status: () => ipcRenderer.invoke("obs:status"),

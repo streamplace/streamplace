@@ -7,12 +7,21 @@ import { test } from "node:test";
 import { installPluginDir, pluginState, writeStreamConfig } from "./obs";
 
 // A plugin directory in the Linux/Windows layout package.sh produces.
-const makePlugin = async (dir: string, build_time: number) => {
+const makePlugin = async (
+  dir: string,
+  build_time: number,
+  source_hash?: string,
+  version = `v${build_time}`,
+) => {
   await mkdir(join(dir, "data"), { recursive: true });
   await mkdir(join(dir, "bin", "64bit"), { recursive: true });
   await writeFile(
     join(dir, "data", "manifest.json"),
-    JSON.stringify({ version: `v${build_time}`, build_time }),
+    JSON.stringify({
+      version,
+      build_time,
+      ...(source_hash !== undefined && { source_hash }),
+    }),
   );
   await writeFile(join(dir, "bin", "64bit", "obs-streamplace.so"), "");
 };
@@ -78,6 +87,40 @@ test("leaves a current plugin alone", async () => {
   await writeFile(join(installed, "marker"), "");
   assert.equal(await installPluginDir(bundled, root), false);
   assert.equal(existsSync(join(installed, "marker")), true);
+});
+
+test("treats identical source_hash as current even across app versions", async () => {
+  const tmp = await mkdtemp(join(os.tmpdir(), "obs-test-"));
+  const bundled = join(tmp, "resources", "obs-streamplace");
+  const root = join(tmp, "plugins");
+  await makePlugin(bundled, 200, "abc123", "v0.13.9");
+  await makePlugin(join(root, "obs-streamplace"), 100, "abc123", "v0.13.8");
+  assert.deepEqual(await pluginState(bundled, root), {
+    plugin: "current",
+    bundledVersion: "v0.13.9",
+    installedVersion: "v0.13.8",
+  });
+  assert.equal(await installPluginDir(bundled, root), false);
+});
+
+test("updates when source_hash changed at the same or newer build_time", async () => {
+  const tmp = await mkdtemp(join(os.tmpdir(), "obs-test-"));
+  const bundled = join(tmp, "resources", "obs-streamplace");
+  const root = join(tmp, "plugins");
+  await makePlugin(bundled, 200, "def456", "v0.13.9");
+  await makePlugin(join(root, "obs-streamplace"), 200, "abc123", "v0.13.8");
+  assert.equal((await pluginState(bundled, root)).plugin, "outdated");
+  assert.equal(await installPluginDir(bundled, root), true);
+  assert.equal((await pluginState(bundled, root)).plugin, "current");
+});
+
+test("does not downgrade a newer installed plugin with a different source_hash", async () => {
+  const tmp = await mkdtemp(join(os.tmpdir(), "obs-test-"));
+  const bundled = join(tmp, "resources", "obs-streamplace");
+  const root = join(tmp, "plugins");
+  await makePlugin(bundled, 100, "abc123", "v0.13.8");
+  await makePlugin(join(root, "obs-streamplace"), 200, "def456", "v0.13.9");
+  assert.equal((await pluginState(bundled, root)).plugin, "current");
 });
 
 const makeProfiles = async (ini: string, iniBody: string) => {

@@ -12,6 +12,8 @@ import { ForwardingCard } from "components/desktop/forwarding-card";
 import { LogsCard } from "components/desktop/logs-card";
 import { ObsCard } from "components/desktop/obs-card";
 import { RenditionSettings } from "components/desktop/rendition-settings";
+import { StartupCard } from "components/desktop/startup-card";
+import { DesktopTitleBar } from "components/desktop/title-bar";
 import StreamMonitor from "components/live-dashboard/stream-monitor";
 import Loading from "components/loading/loading";
 import { useLiveUser } from "hooks/useLiveUser";
@@ -57,6 +59,7 @@ function DesktopInner() {
       <ObsCard />
       <DiscordPresenceCard />
       <RenditionSettings />
+      <StartupCard />
       <LogsCard />
     </View>
   );
@@ -154,12 +157,12 @@ export default function Desktop() {
     }
   }, [isReady, userProfile, openLoginModal]);
 
+  let content: React.ReactNode;
   if (!isReady) {
-    return <Loading />;
-  }
-  // The login modal can be dismissed; keep a way back to it.
-  if (!userProfile) {
-    return (
+    content = <Loading />;
+  } else if (!userProfile) {
+    // The login modal can be dismissed; keep a way back to it.
+    content = (
       <View
         style={{
           flex: 1,
@@ -183,13 +186,20 @@ export default function Desktop() {
         )}
       </View>
     );
+  } else {
+    content = (
+      <LivestreamProvider src={userProfile.did}>
+        <PlayerProvider>
+          <DesktopInner />
+        </PlayerProvider>
+      </LivestreamProvider>
+    );
   }
 
   return (
-    <LivestreamProvider src={userProfile.did}>
-      <PlayerProvider>
-        <DesktopInner />
-      </PlayerProvider>
-    </LivestreamProvider>
+    <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
+      <DesktopTitleBar />
+      <View style={{ flex: 1 }}>{content}</View>
+    </View>
   );
 }

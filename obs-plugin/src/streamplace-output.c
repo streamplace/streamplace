@@ -763,6 +763,19 @@ static bool connect_and_start(struct sp_output *sp, struct dstr *err)
 
 	read_mixer_names(sp);
 	obs_data_t *config = fetch_config(sp, server, key ? key : "", err);
+	if (!config && !is_stopping(sp) && http_is_loopback_url(server) && !http_is_reachable(server, 200)) {
+		if (sp_launch_desktop_hidden(server)) {
+			for (int i = 0; i < 60 && !is_stopping(sp); i++) {
+				if (http_is_reachable(server, 250))
+					break;
+				os_sleep_ms(250);
+			}
+			if (!is_stopping(sp)) {
+				dstr_free(err);
+				config = fetch_config(sp, server, key ? key : "", err);
+			}
+		}
+	}
 	if (!config)
 		return false;
 

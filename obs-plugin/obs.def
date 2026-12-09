@@ -102,4 +102,5 @@ EXPORTS
     os_mkdirs
     os_quick_write_utf8_file_safe
     os_set_thread_name
+    os_sleep_ms
     video_output_get_info

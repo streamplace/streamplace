@@ -1,23 +1,20 @@
 package vod
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/xrpc"
-	"github.com/google/uuid"
 	glex "github.com/streamplace/glex/runtime"
 
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
-	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/statedb"
@@ -72,140 +69,103 @@ func PublishVODClip(ctx context.Context, state *statedb.StatefulDB, store blob.S
 	return &PublishClipResult{URI: uri, CID: cid, Record: video}, nil
 }
 
-// PublishLiveClip materializes a livestream Clip into the playback blob store (preserving live C2PA signatures)
-// and publishes media.origin, media.track, and place.stream.video records.
-func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, callerDID, streamerDID, signingKey string, livestreamRef *comatproto.RepoStrongRef, clip *Clip, title, description string) (*PublishClipResult, error) {
-	client, err := getUserXRPCClient(ctx, state, callerDID)
+// LiveClipPublishInput specifies the target livestream(s) and wall-clock bounds of a zero-copy livestream clip.
+type LiveClipPublishInput struct {
+	CallerDID         string
+	StreamerDID       string
+	Start             time.Time
+	End               time.Time
+	PrimaryLivestream string
+	Livestreams       []string
+	LivestreamRefs    []comatproto.RepoStrongRef
+	Clip              *Clip
+	Title             string
+	Description       string
+}
+
+// PublishLiveClip writes a zero-copy #sourceLivestream place.stream.video record into callerDID's repo,
+// referencing the streamer's place.stream.livestream record(s) and wall-clock timestamps without creating
+// standalone MUXL content blobs or media.track records.
+func PublishLiveClip(ctx context.Context, state *statedb.StatefulDB, in LiveClipPublishInput) (*PublishClipResult, error) {
+	if in.Clip == nil || len(in.Clip.parts) == 0 {
+		return nil, ErrClipNotFound
+	}
+	client, err := getUserXRPCClient(ctx, state, in.CallerDID)
 	if err != nil {
 		return nil, fmt.Errorf("get user xrpc client: %w", err)
 	}
 
-	stagingKey := StagingPrefix + "clip-" + uuid.NewString() + ".mp4"
-	defer func() { _ = store.Delete(ctx, stagingKey) }()
-
-	r, closeParts, err := clip.open(ctx)
-	if err != nil {
-		return nil, err
-	}
-	staging, err := store.NewWriter(ctx, stagingKey, "video/mp4")
-	if err != nil {
-		closeParts()
-		return nil, fmt.Errorf("open clip staging writer: %w", err)
-	}
-	defer staging.Close()
-
-	hasher := bdasl.NewWriter()
-	counter := &countingWriter{}
-	mb := newFragmentMetafileBuilder(ctx, store)
-	tee := io.TeeReader(r, io.MultiWriter(hasher, counter, staging))
-
-	eventCh := make(chan *muxl.MuxlEvent, 16)
-	producerErr := make(chan error, 1)
-	go func() {
-		producerErr <- muxl.RunMuxlUnwrapEvents(ctx, tee, eventCh)
-		close(eventCh)
-	}()
-
-	var obsErr error
-	for ev := range eventCh {
-		if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil && obsErr == nil {
-			obsErr = e
-		}
-	}
-	perr := <-producerErr
-	closeParts()
-	if perr != nil {
-		return nil, fmt.Errorf("muxl unwrap clip: %w", perr)
-	}
-	if obsErr != nil {
-		return nil, fmt.Errorf("build clip metafile: %w", obsErr)
-	}
-	if err := staging.Complete(); err != nil {
-		return nil, fmt.Errorf("complete clip staging: %w", err)
-	}
-
-	muxlCID := hasher.CID()
-	fragSize := counter.load()
-	if fragSize == 0 {
-		return nil, ErrClipNotFound
-	}
-	flatHeader, err := synthFlatHeaderForObjects(ctx, store, []string{stagingKey})
-	if err != nil {
-		return nil, fmt.Errorf("synthesize clip flat header: %w", err)
-	}
-	blobSize := int64(len(flatHeader)) + fragSize
-	contentKey := BlobsPrefix + muxlCID + ".mp4"
-	if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, contentKey); err != nil {
-		return nil, fmt.Errorf("assemble clip content blob: %w", err)
-	}
-	metafile := mb.Finalize(muxlCID, fragSize)
-	metafile.FlatHeaderSize = int64(len(flatHeader))
-	metafile.SourceDID = streamerDID
-	metafile.SourceSigningKey = signingKey
-	metafile.IsClip = true
-	populateMetafileFromStore(ctx, store, muxlCID, metafile)
-	if err := writeMetafile(ctx, store, muxlCID, metafile); err != nil {
-		return nil, fmt.Errorf("write clip metafile: %w", err)
-	}
-
-	if err := PublishOrigin(ctx, cli, muxlCID, blobSize, "video/mp4"); err != nil {
-		return nil, fmt.Errorf("publish clip origin: %w", err)
-	}
-	if state != nil {
-		if err := state.IndexOwnMediaOrigin(ctx, muxlCID, blobSize, "video/mp4"); err != nil {
-			log.Warn(ctx, "failed to index clip media.origin locally", "cid", muxlCID, "error", err)
+	durationMS := in.End.Sub(in.Start).Milliseconds()
+	if meta, _, merr := in.Clip.BuildVirtualMetafile(ctx); merr == nil && meta != nil {
+		if probe := metafileToVODResult(meta); probe.DurationMS > 0 {
+			durationMS = probe.DurationMS
 		}
 	}
 
-	probe := metafileToVODResult(metafile)
-	var trackRefs []comatproto.RepoStrongRef
-	var publishedTracks []PublishedTrack
-	if probe.Video != nil {
-		ref, rec, err := publishTrackWithRecord(ctx, client, callerDID, muxlCID, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
-		if err != nil {
-			return nil, err
-		}
-		trackRefs = append(trackRefs, *ref)
-		publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
+	startMillis := in.Start.UnixMilli()
+	if first := in.Clip.StartMs(); first > 0 && first < startMillis {
+		startMillis = first
 	}
-	for i := range probe.Audio {
-		a := &probe.Audio[i]
-		ref, rec, err := publishTrackWithRecord(ctx, client, callerDID, muxlCID, blobSize, probe.DurationMS, a.TrackID, "audio", signingKey, nil, a)
-		if err != nil {
-			return nil, err
-		}
-		trackRefs = append(trackRefs, *ref)
-		publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
+	endMillis := in.End.UnixMilli()
+	if last := in.Clip.EndMs(); last > endMillis {
+		endMillis = last
 	}
-	if len(trackRefs) == 0 {
-		return nil, ErrClipNotFound
+	if endMillis <= startMillis {
+		endMillis = startMillis + max(durationMS, 1000)
 	}
 
-	video := buildClipVideoRecord(title, description, probe.DurationMS)
+	srcLive := &placestream.MediaDefs_SourceLivestream{
+		LexiconTypeID: "place.stream.media.defs#sourceLivestream",
+		Streamer:      in.StreamerDID,
+		Start:         time.UnixMilli(startMillis).UTC().Format(time.RFC3339Nano),
+		End:           time.UnixMilli(endMillis).UTC().Format(time.RFC3339Nano),
+	}
+	if in.PrimaryLivestream != "" {
+		primary := in.PrimaryLivestream
+		srcLive.Livestream = &primary
+	}
+	if len(in.Livestreams) > 0 {
+		srcLive.Livestreams = append([]string(nil), in.Livestreams...)
+	}
+
+	video := buildClipVideoRecord(in.Title, in.Description, durationMS)
 	video.Source = placestream.Video_Source{
-		MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
-			LexiconTypeID: "place.stream.media.defs#sourceTracks",
-			Tracks:        trackRefs,
-		},
+		MediaDefs_SourceLivestream: srcLive,
 	}
-	if livestreamRef != nil && livestreamRef.Uri != "" && livestreamRef.Cid != "" {
-		refCopy := *livestreamRef
-		video.Connections = []placestream.Video_Connections_Elem{
-			{
+	if len(in.LivestreamRefs) > 0 {
+		conns := make([]placestream.Video_Connections_Elem, 0, len(in.LivestreamRefs))
+		for i := range in.LivestreamRefs {
+			ref := in.LivestreamRefs[i]
+			if ref.Uri == "" || ref.Cid == "" {
+				continue
+			}
+			conns = append(conns, placestream.Video_Connections_Elem{
 				Video_Connection: &placestream.Video_Connection{
 					LexiconTypeID: "place.stream.video#connection",
-					Ref:           &refCopy,
+					Ref:           &ref,
 				},
-			},
+			})
+		}
+		if len(conns) > 0 {
+			video.Connections = conns
 		}
 	}
-	if thumb, terr := generateAndUploadThumbnailAt(ctx, client, store, muxlCID, -1); terr != nil {
-		log.Warn(ctx, "publishLiveClip: thumbnail generation failed; publishing without thumb", "error", terr)
-	} else {
-		video.Thumb = thumb
+
+	if midBytes, merr := in.Clip.MidpointSegmentBytes(ctx); merr == nil && len(midBytes) > 0 {
+		var thumbBuf bytes.Buffer
+		if terr := media.SegmentThumbnail(ctx, midBytes, &thumbBuf, thumbnailFormat); terr != nil {
+			log.Warn(ctx, "publishLiveClip: midpoint thumbnail render failed; publishing without thumb", "error", terr)
+		} else {
+			var uploadOut comatproto.RepoUploadBlob_Output
+			if uerr := client.Do(ctx, xrpc.Procedure, thumbnailMimeType, "com.atproto.repo.uploadBlob", nil, bytes.NewReader(thumbBuf.Bytes()), &uploadOut); uerr != nil {
+				log.Warn(ctx, "publishLiveClip: thumbnail upload failed; publishing without thumb", "error", uerr)
+			} else {
+				video.Thumb = &uploadOut.Blob
+			}
+		}
 	}
 
-	uri, cid, err := putVideoRecord(ctx, client, callerDID, video)
+	uri, cid, err := putVideoRecord(ctx, client, in.CallerDID, video)
 	if err != nil {
 		return nil, err
 	}
@@ -213,8 +173,7 @@ func PublishLiveClip(ctx context.Context, cli *config.CLI, state *statedb.Statef
 		URI:               uri,
 		CID:               cid,
 		Record:            video,
-		Tracks:            publishedTracks,
-		SourceStreamerDID: streamerDID,
+		SourceStreamerDID: in.StreamerDID,
 	}, nil
 }
 
@@ -287,10 +246,14 @@ func buildClipVideoRecord(title, description string, durationMS int64) *placestr
 }
 
 func putVideoRecord(ctx context.Context, client XRPCClient, did string, video *placestream.Video) (string, string, error) {
+	return putVideoRecordWithRkey(ctx, client, did, spid.TIDClock.Next().String(), video)
+}
+
+func putVideoRecordWithRkey(ctx context.Context, client XRPCClient, did, rkey string, video *placestream.Video) (string, string, error) {
 	inp := comatproto.RepoPutRecord_Input{
 		Collection: constants.PLACE_STREAM_VIDEO,
 		Record:     &glex.LexiconTypeDecoder{Val: video},
-		Rkey:       spid.TIDClock.Next().String(),
+		Rkey:       rkey,
 		Repo:       did,
 	}
 	var out comatproto.RepoPutRecord_Output

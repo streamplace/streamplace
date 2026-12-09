@@ -229,6 +229,23 @@ test.describe("clipping", () => {
       timeout: 30_000,
     });
     await expectPlaying(page);
+
+    // Live clips must be lightweight #sourceLivestream timestamp references with zero standalone media.track records.
+    const listResp = await page.request.get(
+      `${HTTPS_URL}/xrpc/place.stream.media.getVideoList?limit=50`,
+      { ignoreHTTPSErrors: true },
+    );
+    expect(listResp.ok()).toBe(true);
+    const listJson = await listResp.json();
+    const publishedLiveClip = (listJson.videos as Array<any>).find(
+      (v) => v.record?.title === liveClipTitle,
+    );
+    expect(publishedLiveClip).toBeTruthy();
+    expect(publishedLiveClip.record?.source?.$type).toBe(
+      "place.stream.media.defs#sourceLivestream",
+    );
+    expect(publishedLiveClip.record?.source?.streamer).toBeTruthy();
+    expect(publishedLiveClip.tracks ?? []).toHaveLength(0);
   });
 
   test("enforces clipping policy (off and mods-only) and gates deleted clips from listings and HLS playback", async ({

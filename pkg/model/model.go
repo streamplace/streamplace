@@ -24,6 +24,7 @@ type ClipPlayableFunc func(ctx context.Context, uri string, rec *placestream.Vid
 type DBModel struct {
 	DB                  *gorm.DB
 	clipPlayableChecker atomic.Pointer[ClipPlayableFunc]
+	liveClipHostChecker func(ctx context.Context, src *placestream.MediaDefs_SourceLivestream) bool
 }
 
 func (m *DBModel) SetClipPlayableChecker(fn ClipPlayableFunc) {
@@ -32,6 +33,10 @@ func (m *DBModel) SetClipPlayableChecker(fn ClipPlayableFunc) {
 		return
 	}
 	m.clipPlayableChecker.Store(&fn)
+}
+
+func (m *DBModel) SetLiveClipHostChecker(fn func(ctx context.Context, src *placestream.MediaDefs_SourceLivestream) bool) {
+	m.liveClipHostChecker = fn
 }
 
 type Model interface {
@@ -80,6 +85,7 @@ type Model interface {
 	CreateLivestream(ctx context.Context, ls *Livestream) error
 	GetLivestream(uri string) (*Livestream, error)
 	GetLatestLivestreamForRepo(repoDID string) (*Livestream, error)
+	GetLivestreamsForRepoInRange(repoDID string, from, to time.Time) ([]Livestream, error)
 	GetLivestreamByPostURI(postURI string) (*Livestream, error)
 	GetLatestLivestreams(limit int, before *time.Time, dids []string) ([]Livestream, error)
 
@@ -174,6 +180,8 @@ type Model interface {
 	GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error)
 	GetLatestVideosForRepo(ctx context.Context, repoDID string, limit int) ([]*Video, error)
 	SetClipPlayableChecker(fn ClipPlayableFunc)
+	ListActiveLivestreamClipRanges(ctx context.Context, streamerDID string) ([][2]int64, error)
+	SetLiveClipHostChecker(fn func(ctx context.Context, src *placestream.MediaDefs_SourceLivestream) bool)
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error

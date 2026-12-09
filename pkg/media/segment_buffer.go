@@ -112,6 +112,52 @@ func (b *segmentBuffer) evict(now time.Time) {
 	}
 }
 
+// BufferedSegmentAt returns the in-memory bare canonical segment bytes at exact media startMs, or nil.
+func (mm *MediaManager) BufferedSegmentAt(did string, startMs int64) []byte {
+	now := time.Now()
+	mm.segBuffersMut.Lock()
+	defer mm.segBuffersMut.Unlock()
+	b := mm.segBuffers[did]
+	if b == nil {
+		return nil
+	}
+	b.evict(now)
+	for i := range b.segs {
+		if b.segs[i].Start.UnixMilli() == startMs {
+			return b.segs[i].Data
+		}
+	}
+	return nil
+}
+
+// MutateBufferedSegments updates or deletes in-memory buffered segments whose Start.UnixMilli()
+// falls in [fromMs, toMs]. For each matching segment, fn returns (newData, keep).
+func (mm *MediaManager) MutateBufferedSegments(did string, fromMs, toMs int64, fn func(startMs int64, data []byte) ([]byte, bool)) int {
+	mm.segBuffersMut.Lock()
+	defer mm.segBuffersMut.Unlock()
+	b := mm.segBuffers[did]
+	if b == nil {
+		return 0
+	}
+	touched := 0
+	kept := b.segs[:0]
+	for _, seg := range b.segs {
+		ms := seg.Start.UnixMilli()
+		if ms < fromMs || ms > toMs {
+			kept = append(kept, seg)
+			continue
+		}
+		touched++
+		next, keep := fn(ms, seg.Data)
+		if keep {
+			seg.Data = append([]byte(nil), next...)
+			kept = append(kept, seg)
+		}
+	}
+	b.segs = kept
+	return touched
+}
+
 // BufferedSegments returns the stream's segments held in memory, oldest
 // first. A buffer whose segments have all aged out (a stream that ended) is
 // dropped so it's freed.

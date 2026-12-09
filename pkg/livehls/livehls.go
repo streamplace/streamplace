@@ -50,6 +50,15 @@ type Segment struct {
 	DurationTicks uint64
 	SampleCount   uint32
 	data          []byte
+	byteSize      int
+	// SourceStarts records the wall-clock start times (Unix ms) of the signed
+	// canonical segments joined into this fragment, so older DVR segments whose
+	// in-memory data was pruned can be served on demand from storage.
+	SourceStarts []int64
+	// Discontinuity flags a timeline jump before this fragment (e.g. excised segments).
+	Discontinuity bool
+	// Rev increments when a segment's track bytes are rewritten in-place by redaction.
+	Rev uint32
 	// addedAt is the wall-clock time the segment was observed; segments older
 	// than the Writer's retention are evicted so a stalled/ended stream's
 	// window empties instead of a player replaying it forever.
@@ -62,7 +71,12 @@ type Segment struct {
 }
 
 // Size is the segment's byte length.
-func (s Segment) Size() int { return len(s.data) }
+func (s Segment) Size() int {
+	if len(s.data) > 0 {
+		return len(s.data)
+	}
+	return s.byteSize
+}
 
 // Track is the per-track config plus its (windowed) in-memory segments.
 type Track struct {
@@ -83,8 +97,9 @@ type Track struct {
 
 	// init is the per-track ftyp+moov (EXT-X-MAP target); not part of the
 	// window. nextSeq is the next media-sequence number to hand out.
-	init    []byte
-	nextSeq uint64
+	init             []byte
+	nextSeq          uint64
+	discontinuitySeq int
 }
 
 // Writer assembles an in-memory live HLS window from the muxl event stream.
@@ -97,6 +112,9 @@ type Writer struct {
 	lastArrival time.Time
 	finished    bool
 	sealed      bool
+	dvrActive   bool
+	dvrEnabled  bool
+	dvrWindow   time.Duration // <= 0 means keep full active stream DVR history
 	writerConfig
 }
 
@@ -184,8 +202,29 @@ func (w *Writer) Cutover() *Writer {
 		tracks:       map[string]*Track{},
 		firstSeq:     firstSeq,
 		lastArrival:  w.now(),
+		dvrActive:    w.dvrActive,
+		dvrEnabled:   w.dvrEnabled,
+		dvrWindow:    w.dvrWindow,
 		writerConfig: w.writerConfig,
 	}
+}
+
+// SetDVR updates whether this live window serves a DVR rewind playlist and its max rewind window.
+// When dvrWindow <= 0 and enabled is true, the entire active stream session is rewindable.
+func (w *Writer) SetDVR(enabled bool, dvrWindow time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.dvrActive = true
+	w.dvrEnabled = enabled
+	w.dvrWindow = dvrWindow
+	w.evictExpired(w.now())
+}
+
+// DVREnabled reports whether DVR rewind is currently enabled on this window.
+func (w *Writer) DVREnabled() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.dvrActive && w.dvrEnabled
 }
 
 // Observe folds one muxl event into the window. An "init" event supplies the
@@ -193,6 +232,12 @@ func (w *Writer) Cutover() *Writer {
 // append each track's canonical-segment bytes (copied — the caller may reuse
 // its buffer) and evict beyond the window.
 func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
+	return w.ObserveAt(ev, time.Time{})
+}
+
+// ObserveAt is Observe with the source segment's media wall-clock start time,
+// used to resolve storage-backed DVR segments once their in-memory bytes age out.
+func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sealed {
@@ -211,6 +256,8 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 	case "segment", "signed-segment":
 		now := w.now()
 		w.lastArrival = now
+		hasStart := !sourceStart.IsZero()
+		startMs := sourceStart.UnixMilli()
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
@@ -219,15 +266,25 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 				f.DurationTicks += ev.Durations[tid]
 				f.SampleCount += ev.SampleCounts[tid]
 				f.data = append(f.data, ev.Tracks[tid]...)
+				f.byteSize += len(ev.Tracks[tid])
+				if hasStart {
+					f.SourceStarts = append(f.SourceStarts, startMs)
+				}
 				f.pieces++
 				f.open = w.minFrag > 0 && f.seconds(t.Timescale) < w.minFrag.Seconds()
 				continue
+			}
+			var starts []int64
+			if hasStart {
+				starts = []int64{startMs}
 			}
 			seg := Segment{
 				Seq:           t.nextSeq,
 				DurationTicks: ev.Durations[tid],
 				SampleCount:   ev.SampleCounts[tid],
 				data:          append([]byte(nil), ev.Tracks[tid]...),
+				byteSize:      len(ev.Tracks[tid]),
+				SourceStarts:  starts,
 				addedAt:       now,
 				pieces:        1,
 			}
@@ -236,12 +293,12 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 			seg.open = w.minFrag > 0 && t.Timescale > 0 && seg.seconds(t.Timescale) < w.minFrag.Seconds()
 			t.Segments = append(t.Segments, seg)
 			t.nextSeq++
-			if w.retention <= 0 && w.window > 0 {
+			if (!w.dvrActive || !w.dvrEnabled) && w.retention <= 0 && w.window > 0 {
 				// No time-based retention: hold a window's worth of grace
 				// behind the advertised playlist, then let go.
 				if start, _ := w.advertisedRange(t); start > w.window {
 					drop := start - w.window
-					t.Segments = append(t.Segments[:0:0], t.Segments[drop:]...)
+					w.dropLeading(t, drop)
 				}
 			}
 		}
@@ -253,11 +310,77 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 	return nil
 }
 
+func (w *Writer) dropLeading(t *Track, drop int) {
+	if drop <= 0 {
+		return
+	}
+	if drop > len(t.Segments) {
+		drop = len(t.Segments)
+	}
+	for i := 0; i < drop; i++ {
+		if t.Segments[i].Discontinuity {
+			t.discontinuitySeq++
+		}
+	}
+	t.Segments = append(t.Segments[:0:0], t.Segments[drop:]...)
+	if len(t.Segments) > 0 && t.Segments[0].Discontinuity {
+		t.Segments[0].Discontinuity = false
+		t.discontinuitySeq++
+	}
+}
+
 // evictExpired drops segments older than the retention window (leading entries,
 // since they're in arrival order). Caller holds w.mu. No-op when retention is
 // unset. Called both on Observe and on reads so a stalled stream — which sends
 // no more events to trigger Observe — still ages out and empties.
 func (w *Writer) evictExpired(now time.Time) {
+	if w.dvrActive && w.dvrEnabled {
+		// If the stream itself stalled/ended past w.retention, drop everything so
+		// Status() reports expired and the stream reads as offline.
+		if w.retention > 0 && now.Sub(w.lastArrival) >= w.retention {
+			for _, t := range w.tracks {
+				w.dropLeading(t, len(t.Segments))
+			}
+			return
+		}
+		// Evict DVR playlist entries past dvrWindow when a bounded DVR window is configured.
+		if w.dvrWindow > 0 {
+			dvrCutoff := now.Add(-w.dvrWindow)
+			dvrCutoffMs := dvrCutoff.UnixMilli()
+			for _, t := range w.tracks {
+				drop := 0
+				for drop < len(t.Segments) {
+					s := &t.Segments[drop]
+					expired := s.addedAt.Before(dvrCutoff)
+					if len(s.SourceStarts) > 0 {
+						expired = s.SourceStarts[len(s.SourceStarts)-1] < dvrCutoffMs && s.addedAt.Before(dvrCutoff)
+					}
+					if !expired {
+						break
+					}
+					drop++
+				}
+				w.dropLeading(t, drop)
+			}
+		}
+		// Prune raw byte payloads in memory beyond 2×window (default 24 fragments)
+		// so RAM stays bounded while SegmentSources still resolves older DVR segments from storage.
+		keepInRAM := 24
+		if w.window > 0 && 2*w.window > keepInRAM {
+			keepInRAM = 2 * w.window
+		}
+		for _, t := range w.tracks {
+			if len(t.Segments) > keepInRAM {
+				limit := len(t.Segments) - keepInRAM
+				for i := 0; i < limit; i++ {
+					if len(t.Segments[i].SourceStarts) > 0 {
+						t.Segments[i].data = nil
+					}
+				}
+			}
+		}
+		return
+	}
 	if w.retention <= 0 {
 		return
 	}
@@ -268,7 +391,7 @@ func (w *Writer) evictExpired(now time.Time) {
 			drop++
 		}
 		if drop > 0 {
-			t.Segments = append(t.Segments[:0:0], t.Segments[drop:]...)
+			w.dropLeading(t, drop)
 		}
 	}
 }
@@ -302,7 +425,7 @@ func (w *Writer) advertisedRange(t *Track) (start, end int) {
 	for end > 0 && t.Segments[end-1].open {
 		end--
 	}
-	if w.window <= 0 || end <= w.window {
+	if (w.dvrActive && w.dvrEnabled) || w.window <= 0 || end <= w.window {
 		return 0, end
 	}
 	start = end - w.window
@@ -415,6 +538,76 @@ func (w *Writer) SegmentData(trackID string, seq uint64) []byte {
 	return nil
 }
 
+// SegmentSources returns the canonical segment start timestamps (Unix ms) backing
+// media-sequence seq on trackID when the segment is part of the window, or nil if unknown/aged out.
+func (w *Writer) SegmentSources(trackID string, seq uint64) []int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.evictExpired(w.now())
+	t := w.tracks[trackID]
+	if t == nil {
+		return nil
+	}
+	for _, s := range t.Segments {
+		if s.Seq == seq && !s.open {
+			return append([]int64(nil), s.SourceStarts...)
+		}
+	}
+	return nil
+}
+
+// RedactRange excises (when excise is true) or cache-busts/flushes in-memory bytes (when excise is false)
+// for any fragment whose SourceStarts overlap [fromMs, toMs].
+func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	touched := 0
+	for _, t := range w.tracks {
+		if !excise {
+			for i := range t.Segments {
+				if overlapsRange(t.Segments[i].SourceStarts, fromMs, toMs) {
+					t.Segments[i].data = nil
+					t.Segments[i].Rev++
+					touched++
+				}
+			}
+			continue
+		}
+		kept := t.Segments[:0]
+		cutPrev := false
+		for _, s := range t.Segments {
+			if overlapsRange(s.SourceStarts, fromMs, toMs) {
+				if s.Discontinuity && len(kept) == 0 {
+					t.discontinuitySeq++
+				}
+				cutPrev = true
+				touched++
+				continue
+			}
+			if cutPrev {
+				if len(kept) == 0 {
+					t.discontinuitySeq++
+				} else {
+					s.Discontinuity = true
+				}
+				cutPrev = false
+			}
+			kept = append(kept, s)
+		}
+		t.Segments = kept
+	}
+	return touched
+}
+
+func overlapsRange(starts []int64, fromMs, toMs int64) bool {
+	for _, ms := range starts {
+		if ms >= fromMs && ms <= toMs {
+			return true
+		}
+	}
+	return false
+}
+
 // PrimaryAudioTrackID returns the track ID of the primary audio track,
 // preferring AAC (broadest HLS support) over other codecs. Returns ""
 // if no audio track exists. The selection mirrors MasterPlaylist's logic.
@@ -495,13 +688,32 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", target)
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", mediaSeq)
+	if t.discontinuitySeq > 0 {
+		fmt.Fprintf(&b, "#EXT-X-DISCONTINUITY-SEQUENCE:%d\n", t.discontinuitySeq)
+	}
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 	if w.finished {
 		b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
+	} else if w.dvrActive && w.dvrEnabled {
+		var totalDur float64
+		for _, s := range segs {
+			totalDur += s.seconds(t.Timescale)
+		}
+		if totalDur > float64(3*target) {
+			startOffset := math.Max(6.0, float64(3*target))
+			fmt.Fprintf(&b, "#EXT-X-START:TIME-OFFSET=-%.1f\n", startOffset)
+		}
 	}
 	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initURL)
-	for _, s := range segs {
-		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", s.seconds(t.Timescale), segURI(s.Seq))
+	for i, s := range segs {
+		if s.Discontinuity && i > 0 {
+			b.WriteString("#EXT-X-DISCONTINUITY\n")
+		}
+		uri := segURI(s.Seq)
+		if s.Rev > 0 && strings.HasSuffix(uri, ".m4s") {
+			uri = strings.TrimSuffix(uri, ".m4s") + fmt.Sprintf("r%d.m4s", s.Rev)
+		}
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", s.seconds(t.Timescale), uri)
 	}
 	if w.finished {
 		b.WriteString("#EXT-X-ENDLIST\n")

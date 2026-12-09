@@ -127,14 +127,12 @@ type MetafileSegment struct {
 	Size          int64  `json:"size"`
 	DurationTicks uint64 `json:"durationTicks"`
 	SampleCount   uint32 `json:"sampleCount"`
+	// StartTicks records this segment's original pre-redaction timeline offset
+	// (in the track's timescale) when earlier segments were excised via redaction,
+	// so existing timestamp-referenced clips do not shift across jump-cuts.
+	StartTicks *uint64 `json:"startTicks,omitempty"`
 	// Discontinuity marks a segment that begins a new continuous timeline —
-	// its decode time jumped backward relative to the previous segment of the
-	// same track. This happens when a recording concatenates multiple ingest
-	// sessions (the streamer disconnected/reconnected or stopped and restarted),
-	// each restarting its tfdt near zero. The HLS playlist generator emits an
-	// EXT-X-DISCONTINUITY before such a segment so players re-anchor the
-	// timeline instead of choking on the backward jump. Omitted (false) for the
-	// common single-session case.
+	// its decode time jumped backward or forward across an excised gap.
 	Discontinuity bool `json:"discontinuity,omitempty"`
 	// ClippingPolicy records this segment's S2PA-burned clipping policy ("everyone", "mods", "off").
 	ClippingPolicy string `json:"clippingPolicy,omitempty"`
@@ -166,10 +164,10 @@ type metafileBuilder struct {
 	// fragment-relative (from 0) and HLS adds the flat-header size at serve time.
 	leadingInitInBlob bool
 
-	// lastTFDT / tfdtSeen track each track's previous baseMediaDecodeTime so a
-	// backward jump (a concatenated reconnect/restart) can be flagged as a
-	// discontinuity. See MetafileSegment.Discontinuity.
+	// lastTFDT / lastDur / tfdtSeen track each track's previous baseMediaDecodeTime
+	// and duration so backward resets or forward jump-cut gaps can be flagged as discontinuities.
 	lastTFDT      map[string]uint64
+	lastDur       map[string]uint64
 	tfdtSeen      map[string]bool
 	summaryPolicy string
 }
@@ -182,6 +180,7 @@ func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder 
 		trackSegments:     map[string][]MetafileSegment{},
 		leadingInitInBlob: true,
 		lastTFDT:          map[string]uint64{},
+		lastDur:           map[string]uint64{},
 		tfdtSeen:          map[string]bool{},
 	}
 }
@@ -230,6 +229,9 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		// [0, len(ev.Data)) in the output; advance runningOffset by
 		// that amount so the first segment's offset is correct.
 		for tid, initBytes := range ev.TrackInits {
+			if b.store == nil {
+				continue
+			}
 			cid, err := writeInitBlob(b.ctx, b.store, initBytes)
 			if err != nil {
 				return fmt.Errorf("write init blob for track %s: %w", tid, err)
@@ -268,10 +270,15 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			// clean single-session recording.
 			disc := false
 			if tfdt, ok := firstTFDT(chunk); ok {
-				if b.tfdtSeen[tid] && tfdt < b.lastTFDT[tid] {
-					disc = true
+				if b.tfdtSeen[tid] {
+					expected := b.lastTFDT[tid] + b.lastDur[tid]
+					tolerance := max(b.lastDur[tid], uint64(1))
+					if tfdt < b.lastTFDT[tid] || (b.lastDur[tid] > 0 && tfdt > expected+tolerance) {
+						disc = true
+					}
 				}
 				b.lastTFDT[tid] = tfdt
+				b.lastDur[tid] = ev.Durations[tid]
 				b.tfdtSeen[tid] = true
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], MetafileSegment{

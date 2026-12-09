@@ -667,17 +667,28 @@ export function MobileUi({
               <SafeAreaView
                 edges={hideMobileChat ? [] : ["bottom"]}
                 pointerEvents="box-none"
-                style={[
-                  layout.flex.row,
-                  layout.flex.alignCenter,
-                  layout.flex.spaceBetween,
-                  px[2],
-                ]}
+                style={[layout.flex.column, w.percent[100]]}
               >
-                <View pointerEvents="box-none" style={{ flex: 1 }}>
-                  <LiveStats />
+                <PlayerUI.SeekBar
+                  onScrubbingChange={(active) => {
+                    setScrubbing(active);
+                    if (!active) resetFadeTimer();
+                  }}
+                />
+                <View
+                  pointerEvents="box-none"
+                  style={[
+                    layout.flex.row,
+                    layout.flex.alignCenter,
+                    layout.flex.spaceBetween,
+                    px[2],
+                  ]}
+                >
+                  <View pointerEvents="box-none" style={{ flex: 1 }}>
+                    <LiveStats />
+                  </View>
+                  <RotateButton />
                 </View>
-                <RotateButton />
               </SafeAreaView>
             )}
           </Gradient>

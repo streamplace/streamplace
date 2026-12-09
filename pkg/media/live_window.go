@@ -138,6 +138,10 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 // a new one, so a request still holding the old writer never reads bytes of
 // the other visibility appended after it was authorized.
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
+	mm.feedLiveWindowWithDVR(ctx, did, segment, start, published, nil, 0)
+}
+
+func (mm *MediaManager) feedLiveWindowWithDVR(ctx context.Context, did string, segment []byte, start time.Time, published bool, dvrEnabled *bool, dvrWindowSeconds int64) {
 	// Segments are fed from concurrent goroutines, so the window's state
 	// change and the choice of writer happen under one lock. Nor is arrival
 	// order segment order: ignore older segments of the other visibility.
@@ -169,6 +173,13 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 		mm.liveWindowLatest[did] = start
 	}
 	mm.liveWindowsMut.Unlock()
+	if dvrEnabled != nil && published {
+		var win time.Duration
+		if dvrWindowSeconds > 0 {
+			win = time.Duration(dvrWindowSeconds) * time.Second
+		}
+		w.SetDVR(*dvrEnabled, win)
+	}
 	eventCh := make(chan *muxl.MuxlEvent, 8)
 	errCh := make(chan error, 1)
 	go func() {
@@ -177,13 +188,24 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 		errCh <- err
 	}()
 	for ev := range eventCh {
-		if err := w.Observe(ev); err != nil {
+		if err := w.ObserveAt(ev, start); err != nil {
 			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", err)
 		}
 	}
 	if err := <-errCh; err != nil {
 		log.Error(ctx, "live-hls: window feed failed", "streamer", did, "error", err)
 	}
+}
+
+// RedactLiveWindow excises or cache-busts segments in streamer's active live-HLS window.
+func (mm *MediaManager) RedactLiveWindow(did string, fromMs, toMs int64, excise bool) int {
+	mm.liveWindowsMut.Lock()
+	w := mm.liveWindows[did]
+	mm.liveWindowsMut.Unlock()
+	if w == nil {
+		return 0
+	}
+	return w.RedactRange(fromMs, toMs, excise)
 }
 
 // FeedLiveRenditions folds an addendum of signed rendition tracks (see

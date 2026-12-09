@@ -7,6 +7,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/localdb"
@@ -35,6 +36,11 @@ type Director struct {
 	replicator       replication.Replicator
 	localDB          localdb.LocalDB
 	atsync           *atproto.ATProtoSynchronizer
+	vodStore         blob.Store
+}
+
+func (d *Director) SetVODStore(store blob.Store) {
+	d.vodStore = store
 }
 
 func NewDirector(mm *media.MediaManager, mod model.Model, cli *config.CLI, bus *bus.Bus, op *oatproxy.OATProxy, statefulDB *statedb.StatefulDB, replicator replication.Replicator, ldb localdb.LocalDB, atsync *atproto.ATProtoSynchronizer) *Director {
@@ -104,6 +110,7 @@ func (d *Director) Start(ctx context.Context) error {
 					viewCountUpdateChan:  make(chan struct{}, 1),
 					localDB:              d.localDB,
 					atsync:               d.atsync,
+					vodStore:             d.vodStore,
 				}
 				d.streamSessions[not.Segment.RepoDID] = ss
 				g.Go(func() error {

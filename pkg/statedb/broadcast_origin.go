@@ -38,12 +38,16 @@ func (state *StatefulDB) UpsertBroadcastOrigin(streamerRepoDID, serverRepoDID, m
 		Save(broadcastOrigin).Error
 }
 
-// GetLatestBroadcastOriginForStreamer retrieves the most recent BroadcastOrigin for a given streamerRepoDID,
-// ordered by UpdatedAt descending, and returns the first found.
+// BroadcastOriginFreshness is how long a row still names the node ingesting a
+// stream; the ingest node refreshes its row on every segment.
+const BroadcastOriginFreshness = 5 * time.Minute
+
+// GetLatestBroadcastOriginForStreamer returns the streamer's most recently
+// refreshed origin, or nil when none is fresher than BroadcastOriginFreshness.
 func (state *StatefulDB) GetLatestBroadcastOriginForStreamer(streamerRepoDID string) (*BroadcastOrigin, error) {
 	var origin BroadcastOrigin
 	tx := state.DB.
-		Where("streamer_repo_did = ?", streamerRepoDID).
+		Where("streamer_repo_did = ? AND updated_at >= ?", streamerRepoDID, time.Now().Add(-BroadcastOriginFreshness).UTC()).
 		Order("updated_at DESC").
 		Limit(1).
 		Find(&origin)

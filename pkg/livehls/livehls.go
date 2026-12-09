@@ -134,15 +134,16 @@ type Track struct {
 	// init is the latest per-track ftyp+moov (EXT-X-MAP target); inits retains
 	// distinct revisions observed on the track so older DVR segments always pair
 	// with the ftyp+moov (e.g. avcC SPS/PPS) they were muxed with.
-	init             []byte
-	inits            [][]byte
-	curInit          int
-	lastTFDT         uint64
-	lastDur          uint64
-	tfdtSeen         bool
-	nextSeq          uint64
-	discontinuitySeq int
-	archived         bool
+	init                 []byte
+	inits                [][]byte
+	curInit              int
+	lastTFDT             uint64
+	lastDur              uint64
+	tfdtSeen             bool
+	nextSeq              uint64
+	discontinuitySeq     int
+	pendingDiscontinuity bool
+	archived             bool
 }
 
 // Writer assembles an in-memory live HLS window from the muxl event stream.
@@ -158,7 +159,14 @@ type Writer struct {
 	dvrActive   bool
 	dvrEnabled  bool
 	dvrWindow   time.Duration // <= 0 means keep full active stream DVR history
+	redacted    []redactedRange
 	writerConfig
+}
+
+type redactedRange struct {
+	fromMs int64
+	toMs   int64
+	excise bool
 }
 
 type writerConfig struct {
@@ -248,6 +256,7 @@ func (w *Writer) Cutover() *Writer {
 		dvrActive:    w.dvrActive,
 		dvrEnabled:   w.dvrEnabled,
 		dvrWindow:    w.dvrWindow,
+		redacted:     append([]redactedRange(nil), w.redacted...),
 		writerConfig: w.writerConfig,
 	}
 }
@@ -337,13 +346,29 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 		w.lastArrival = now
 		hasStart := !sourceStart.IsZero()
 		startMs := sourceStart.UnixMilli()
+		var isRedacted, isExcised bool
+		if hasStart {
+			isRedacted, isExcised = w.redactionFor(startMs)
+		}
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
 			if archived {
 				t.archived = true
 			}
+			// Reject late canonical or rendition feeds for excised ranges, and any
+			// unarchived rendition feed whose source timestamp was redacted.
+			if isRedacted && (isExcised || !t.archived) {
+				if n := len(t.Segments); n > 0 {
+					if t.Segments[n-1].open {
+						t.Segments[n-1].open = false
+					}
+					t.pendingDiscontinuity = true
+				}
+				continue
+			}
 			chunk := ev.Tracks[tid]
-			disc := false
+			disc := t.pendingDiscontinuity
+			t.pendingDiscontinuity = false
 			if tfdt, ok := firstTFDT(chunk); ok {
 				if t.tfdtSeen {
 					expected := t.lastTFDT + t.lastDur
@@ -367,8 +392,12 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 				f := &t.Segments[n-1]
 				f.DurationTicks += ev.Durations[tid]
 				f.SampleCount += ev.SampleCounts[tid]
-				f.data = append(f.data, chunk...)
-				f.byteSize += len(chunk)
+				if isRedacted {
+					f.data = nil
+					f.Rev++
+				} else if f.data != nil {
+					f.data = append(f.data, chunk...)
+				}
 				if hasStart {
 					f.SourceStarts = append(f.SourceStarts, startMs)
 				}
@@ -380,14 +409,22 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 			if hasStart {
 				starts = []int64{startMs}
 			}
+			var segData []byte
+			var segRev uint32
+			if isRedacted {
+				segRev = 1
+			} else {
+				segData = append([]byte(nil), chunk...)
+			}
 			seg := Segment{
 				Seq:           t.nextSeq,
 				DurationTicks: ev.Durations[tid],
 				SampleCount:   ev.SampleCounts[tid],
-				data:          append([]byte(nil), chunk...),
+				data:          segData,
 				byteSize:      len(chunk),
 				SourceStarts:  starts,
 				Discontinuity: disc && len(t.Segments) > 0,
+				Rev:           segRev,
 				initIdx:       t.curInit,
 				addedAt:       now,
 				pieces:        1,
@@ -688,6 +725,7 @@ func (w *Writer) SegmentSources(trackID string, seq uint64) []int64 {
 func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.recordRedaction(fromMs, toMs, excise)
 	touched := 0
 	for _, t := range w.tracks {
 		if !excise && t.archived {
@@ -726,6 +764,9 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 			}
 			kept = append(kept, s)
 		}
+		if cutPrev && len(kept) > 0 {
+			t.pendingDiscontinuity = true
+		}
 		if cutAfterKept && len(kept) > 0 {
 			// Excising a non-leading fragment would leave a gap in surviving Seq numbers
 			// while HLS numbers playlist entries consecutively from EXT-X-MEDIA-SEQUENCE.
@@ -739,6 +780,27 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 		t.Segments = kept
 	}
 	return touched
+}
+
+func (w *Writer) recordRedaction(fromMs, toMs int64, excise bool) {
+	for _, r := range w.redacted {
+		if r.fromMs == fromMs && r.toMs == toMs && r.excise == excise {
+			return
+		}
+	}
+	w.redacted = append(w.redacted, redactedRange{fromMs: fromMs, toMs: toMs, excise: excise})
+}
+
+func (w *Writer) redactionFor(startMs int64) (redacted, excise bool) {
+	for _, r := range w.redacted {
+		if startMs >= r.fromMs && startMs <= r.toMs {
+			redacted = true
+			if r.excise {
+				return true, true
+			}
+		}
+	}
+	return redacted, false
 }
 
 func overlapsRange(starts []int64, fromMs, toMs int64) bool {

@@ -98,14 +98,85 @@ export function formatClipSpan(seconds: number): string {
   return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
 }
 
-// Align [inTime, outTime] (seconds within a live buffer starting at windowStartMs)
-// to wall-clock RFC3339 timestamps covering the overlapping MUXL segments.
+export interface LiveClipSegment {
+  startMs: number;
+  durationMs: number;
+}
+
+// Parse the X-Clip-Segments header ("startMs:durationMs,...") emitted by place.stream.live.getClip.
+export function parseClipSegmentsHeader(
+  header: string | null | undefined,
+): LiveClipSegment[] {
+  if (!header) return [];
+  const out: LiveClipSegment[] = [];
+  for (const entry of header.split(",")) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf(":");
+    if (sep <= 0) continue;
+    const startMs = Number(trimmed.slice(0, sep));
+    const durationMs = Number(trimmed.slice(sep + 1));
+    if (
+      Number.isFinite(startMs) &&
+      startMs > 0 &&
+      Number.isFinite(durationMs) &&
+      durationMs > 0
+    ) {
+      out.push({ startMs, durationMs });
+    }
+  }
+  return out;
+}
+
+// Align [inTime, outTime] (seconds within a live preview MP4) to wall-clock RFC3339
+// timestamps covering the overlapping surviving MUXL segments. When clipSegments is
+// present (from X-Clip-Segments), maps through the preview's actual surviving segment
+// timeline so earlier jump-cut excisions do not shift selections onto deleted gaps.
 export function resolveLiveClipRange(
   windowStartMs: number,
   inTime: number,
   outTime: number,
   segmentStartsMs: number[],
+  clipSegments?: LiveClipSegment[],
 ): { startIso: string; endIso: string } {
+  if (clipSegments && clipSegments.length > 0) {
+    const startMs = Math.max(0, Math.floor(inTime * 1000));
+    const endMs = Math.max(startMs + 1, Math.ceil(outTime * 1000));
+    let firstIdx = -1;
+    let lastIdx = -1;
+    let presCur = 0;
+    for (let i = 0; i < clipSegments.length; i++) {
+      const durMs = Math.max(1, Math.round(clipSegments[i].durationMs));
+      const presEnd = presCur + durMs;
+      if (presEnd > startMs && presCur < endMs) {
+        if (firstIdx < 0) firstIdx = i;
+        lastIdx = i;
+      }
+      presCur = presEnd;
+    }
+    if (firstIdx < 0) {
+      firstIdx = clipSegments.length - 1;
+      lastIdx = clipSegments.length - 1;
+    }
+    const fromMs = clipSegments[firstIdx].startMs;
+    const lastSeg = clipSegments[lastIdx];
+    let toMs =
+      lastSeg.startMs + Math.max(Math.round(lastSeg.durationMs) - 1, 1);
+    if (
+      lastIdx + 1 < clipSegments.length &&
+      clipSegments[lastIdx + 1].startMs > lastSeg.startMs
+    ) {
+      toMs = Math.min(toMs, clipSegments[lastIdx + 1].startMs - 1);
+    }
+    if (toMs <= fromMs) {
+      toMs = fromMs + 1;
+    }
+    return {
+      startIso: new Date(fromMs).toISOString(),
+      endIso: new Date(toMs).toISOString(),
+    };
+  }
+
   const rawStartMs = windowStartMs + Math.floor(Math.max(0, inTime) * 1000);
   const rawEndMs =
     windowStartMs + Math.ceil(Math.max(inTime + 1, outTime) * 1000);

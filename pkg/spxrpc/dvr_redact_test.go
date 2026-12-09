@@ -603,6 +603,21 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, t0.Add(4*time.Second).UnixMilli(), reclipParsedStart.UnixMilli(), "re-clip must map post-cut playback range onto surviving post-cut wall-clock segment")
 
+	// Live getClip preview after an earlier jump-cut must emit X-Clip-Segments listing only surviving segments.
+	postCutGetClipReq := httptest.NewRequest(http.MethodGet,
+		"/xrpc/place.stream.live.getClip?streamer="+url.QueryEscape(streamerDID)+
+			"&start="+url.QueryEscape(t0.Add(-1*time.Second).Format(time.RFC3339Nano))+
+			"&end="+url.QueryEscape(t0.Add(6*time.Second).Format(time.RFC3339Nano))+"&redact=1",
+		nil).WithContext(authCtx(modSess))
+	postCutGetClipRec := httptest.NewRecorder()
+	require.NoError(t, s.HandleGetClip(s.e.NewContext(postCutGetClipReq, postCutGetClipRec)))
+	require.Equal(t, http.StatusOK, postCutGetClipRec.Code)
+	require.Contains(t, postCutGetClipRec.Header().Get("Access-Control-Expose-Headers"), "X-Clip-Segments")
+	segHeader := postCutGetClipRec.Header().Get("X-Clip-Segments")
+	segEntries := strings.Split(segHeader, ",")
+	require.Len(t, segEntries, 2, "X-Clip-Segments must list only the 2 surviving segments, got %q", segHeader)
+	require.True(t, strings.HasPrefix(segEntries[0], strconv.FormatInt(t0.UnixMilli(), 10)+":"))
+	require.True(t, strings.HasPrefix(segEntries[1], strconv.FormatInt(t0.Add(4*time.Second).UnixMilli(), 10)+":"))
 	// 5. VOD redaction ("audio" and "both") ripples out to #sourceClip child clips while preserving post-cut clip timestamps.
 	vodCID, vodMeta := buildStoredVODFromSegments(t, store, threeSegs)
 	refTrack := vodMeta.Tracks["1"]

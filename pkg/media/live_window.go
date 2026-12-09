@@ -144,6 +144,12 @@ type liveWindowFeedQueue struct {
 	running bool
 }
 
+type liveWindowRedaction struct {
+	fromMs int64
+	toMs   int64
+	excise bool
+}
+
 // enqueueLiveWindowFeed serializes live-HLS window feeds per streamer off the
 // critical path so segments always enter livehls.Writer in distributeSegment order.
 func (mm *MediaManager) enqueueLiveWindowFeed(did string, fn func()) {
@@ -217,6 +223,9 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 		} else {
 			w = w.Cutover()
 		}
+		for _, r := range mm.liveWindowRedactions[did] {
+			w.RedactRange(r.fromMs, r.toMs, r.excise)
+		}
 		mm.liveWindows[did] = w
 	}
 	mm.liveWindowPublished[did] = published
@@ -254,9 +263,25 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 	}
 }
 
-// RedactLiveWindow excises or cache-busts segments in streamer's active live-HLS window.
+// RedactLiveWindow excises or cache-busts segments in streamer's active live-HLS window
+// and remembers the range so queued or transcoded feeds cannot re-insert redacted media.
 func (mm *MediaManager) RedactLiveWindow(did string, fromMs, toMs int64, excise bool) int {
 	mm.liveWindowsMut.Lock()
+	if mm.liveWindowRedactions == nil {
+		mm.liveWindowRedactions = map[string][]liveWindowRedaction{}
+	}
+	cutoffMs := time.Now().Add(-24 * time.Hour).UnixMilli()
+	kept := mm.liveWindowRedactions[did][:0]
+	for _, r := range mm.liveWindowRedactions[did] {
+		if r.toMs >= cutoffMs {
+			kept = append(kept, r)
+		}
+	}
+	mm.liveWindowRedactions[did] = append(kept, liveWindowRedaction{
+		fromMs: fromMs,
+		toMs:   toMs,
+		excise: excise,
+	})
 	w := mm.liveWindows[did]
 	mm.liveWindowsMut.Unlock()
 	if w == nil {

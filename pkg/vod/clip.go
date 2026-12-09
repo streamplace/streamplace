@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"time"
 
@@ -38,6 +39,12 @@ type clipPart struct {
 	data           []byte
 	key            string
 	off, size      int64
+}
+
+// ClipSegmentSpan describes one surviving canonical segment included in a Clip.
+type ClipSegmentSpan struct {
+	StartMs    int64
+	DurationMs int64
 }
 
 // Clip is a stream between two instants, as the canonical segments starting
@@ -252,6 +259,62 @@ func (c *Clip) Header(ctx context.Context) ([]byte, error) {
 	return synthFlatHeader(ctx, r)
 }
 
+// HeaderWithSegments synthesizes the clip's flat-MP4 faststart header and returns
+// each surviving segment's wall-clock start and presentation duration in one pass.
+func (c *Clip) HeaderWithSegments(ctx context.Context) ([]byte, []ClipSegmentSpan, error) {
+	r, closeParts, err := c.open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer closeParts()
+
+	pr, pw := io.Pipe()
+	type metaRes struct {
+		meta *Metafile
+		err  error
+	}
+	resCh := make(chan metaRes, 1)
+	go func() {
+		mb := newFragmentMetafileBuilder(ctx, nil)
+		eventCh := make(chan *muxl.MuxlEvent, 16)
+		prodErr := make(chan error, 1)
+		go func() {
+			prodErr <- muxl.RunMuxlUnwrapEvents(ctx, pr, eventCh)
+			close(eventCh)
+		}()
+		var obsErr error
+		for ev := range eventCh {
+			if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil && obsErr == nil {
+				obsErr = e
+			}
+		}
+		perr := <-prodErr
+		if perr == nil {
+			perr = obsErr
+		}
+		_, _ = io.Copy(io.Discard, pr)
+		_ = pr.CloseWithError(perr)
+		if perr != nil {
+			resCh <- metaRes{err: perr}
+			return
+		}
+		resCh <- metaRes{meta: mb.Finalize("", c.BodySize())}
+	}()
+
+	header, herr := synthFlatHeader(ctx, io.TeeReader(r, pw))
+	_ = pw.CloseWithError(herr)
+	mres := <-resCh
+	if herr != nil {
+		return nil, nil, herr
+	}
+	return header, c.SegmentSpans(mres.meta), nil
+}
+
+// PartCount returns the number of canonical segments included in the clip.
+func (c *Clip) PartCount() int {
+	return len(c.parts)
+}
+
 // BodySize is the byte length of the clip's segments.
 func (c *Clip) BodySize() int64 {
 	var n int64
@@ -351,12 +414,11 @@ func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
 	return &Clip{store: c.store, parts: sub}, nil
 }
 
-// MapPresentationRange maps a clip-local playback span [startMS, endMS) across c's surviving
-// segments (accounting for jump-cuts where excised segments are absent from c.parts) back
-// onto wall-clock timestamps suitable for FindClip.
-func (c *Clip) MapPresentationRange(meta *Metafile, startMS, endMS int64) (time.Time, time.Time, bool) {
-	if c == nil || len(c.parts) == 0 || endMS <= startMS {
-		return time.Time{}, time.Time{}, false
+// SegmentSpans returns the surviving segments' wall-clock starts and presentation durations
+// in playback order, using meta's reference track durations when available.
+func (c *Clip) SegmentSpans(meta *Metafile) []ClipSegmentSpan {
+	if c == nil || len(c.parts) == 0 {
+		return nil
 	}
 	var refTrack *MetafileTrack
 	if meta != nil {
@@ -376,37 +438,49 @@ func (c *Clip) MapPresentationRange(meta *Metafile, startMS, endMS int64) (time.
 			}
 		}
 	}
-
-	firstIdx := -1
-	lastIdx := -1
-	var lastDurMS int64
-	var presCur int64
-	for i := range c.parts {
+	spans := make([]ClipSegmentSpan, len(c.parts))
+	for i, p := range c.parts {
 		durMS := int64(2000)
 		if refTrack != nil {
-			durMS = max(int64(1), int64(float64(refTrack.Segments[i].DurationTicks)*1e3/float64(refTrack.Timescale)))
+			durMS = max(int64(1), int64(math.Round(float64(refTrack.Segments[i].DurationTicks)*1e3/float64(refTrack.Timescale))))
 		} else if i+1 < len(c.parts) {
-			if gap := c.parts[i+1].startMs - c.parts[i].startMs; gap > 0 && gap <= 15_000 {
+			if gap := c.parts[i+1].startMs - p.startMs; gap > 0 && gap <= 15_000 {
 				durMS = gap
 			}
 		}
-		presEnd := presCur + durMS
+		spans[i] = ClipSegmentSpan{StartMs: p.startMs, DurationMs: durMS}
+	}
+	return spans
+}
+
+// MapPresentationRange maps a clip-local playback span [startMS, endMS) across c's surviving
+// segments (accounting for jump-cuts where excised segments are absent from c.parts) back
+// onto wall-clock timestamps suitable for FindClip.
+func (c *Clip) MapPresentationRange(meta *Metafile, startMS, endMS int64) (time.Time, time.Time, bool) {
+	spans := c.SegmentSpans(meta)
+	if len(spans) == 0 || endMS <= startMS {
+		return time.Time{}, time.Time{}, false
+	}
+	firstIdx := -1
+	lastIdx := -1
+	var presCur int64
+	for i, sp := range spans {
+		presEnd := presCur + sp.DurationMs
 		if presEnd > startMS && presCur < endMS {
 			if firstIdx < 0 {
 				firstIdx = i
 			}
 			lastIdx = i
-			lastDurMS = durMS
 		}
 		presCur = presEnd
 	}
 	if firstIdx < 0 || lastIdx < firstIdx {
 		return time.Time{}, time.Time{}, false
 	}
-	fromMs := c.parts[firstIdx].startMs
-	toMs := c.parts[lastIdx].startMs + max(lastDurMS-1, int64(1))
-	if lastIdx+1 < len(c.parts) && c.parts[lastIdx+1].startMs > c.parts[lastIdx].startMs {
-		toMs = min(toMs, c.parts[lastIdx+1].startMs-1)
+	fromMs := spans[firstIdx].StartMs
+	toMs := spans[lastIdx].StartMs + max(spans[lastIdx].DurationMs-1, int64(1))
+	if lastIdx+1 < len(spans) && spans[lastIdx+1].StartMs > spans[lastIdx].StartMs {
+		toMs = min(toMs, spans[lastIdx+1].StartMs-1)
 	}
 	if toMs <= fromMs {
 		toMs = fromMs + 1

@@ -157,7 +157,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	// 4. Standalone live clip blob (meta.IsClip == true) also rejects getVideoBlob when gated.
-	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{DID: "did:key:zLiveKey1", RepoDID: streamerDID, CreatedAt: time.Now()}))
+	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{URI: "at://" + streamerDID + "/place.stream.key/livekey1", DID: "did:key:zLiveKey1", RepoDID: streamerDID, CreatedAt: time.Now()}))
 	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
 		Track: placestream.MediaTrack_Track{
 			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyliveclip", TrackId: "1", MediaType: "video"},
@@ -277,4 +277,87 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	var lateStart, lateEnd int64 = 0, 4000
 	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &lateStart, &lateEnd, true)
 	require.Equal(t, constants.ClippingPolicyOff, pol)
+
+	// 7. Transferred clip blobs (Metafile.IsClip == false) and same-author live clips indexed via UpsertVideo
+	// (no local sourceStreamerDID hint) still enforce deletion without treating full livestream VODs as clips.
+	const (
+		transferredTrackURI = "at://" + streamerDID + "/place.stream.media.track/selfclip1tr"
+		selfClipURI         = "at://" + streamerDID + "/place.stream.video/selfclip1"
+		fullLiveVodURI      = "at://" + streamerDID + "/place.stream.video/fulllivevod1"
+		livestreamURI       = "at://" + streamerDID + "/place.stream.livestream/3lls1"
+	)
+	sk := "did:key:zLiveKey1"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafytransferredclip", TrackId: "1", MediaType: "video", SigningKey: &sk},
+		},
+	}, parse(transferredTrackURI)))
+	isClipTrue := true
+	lsConn := []placestream.Video_Connections_Elem{{
+		Video_Connection: &placestream.Video_Connection{
+			LexiconTypeID: "place.stream.video#connection",
+			Ref:           &comatproto.RepoStrongRef{Uri: livestreamURI, Cid: "bafyls1"},
+		},
+	}}
+	// Indexed via UpsertVideo (as on a remote firehose node) without UpsertClipVideo's hint.
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title:       "Streamer Own Live Clip",
+		IsClip:      &isClipTrue,
+		Connections: lsConn,
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: transferredTrackURI, Cid: "bafytrself"}},
+			},
+		},
+	}, parse(selfClipURI)))
+	// Full finalized livestream VOD shares the same livestream connection but IsClip is nil.
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title:       "Full Finalized Livestream VOD",
+		Connections: lsConn,
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: trackURI, Cid: "bafyref"}},
+			},
+		},
+	}, parse(fullLiveVodURI)))
+	fullRow, err := m.GetVideoRowByURI(ctx, fullLiveVodURI)
+	require.NoError(t, err)
+	require.Empty(t, fullRow.SourceStreamerDID)
+
+	transferredMeta := fixtureMetafile()
+	transferredMeta.BlobCID = "bafytransferredclip"
+	transferredMeta.SourceDID = streamerDID
+	transferredMeta.SourceSigningKey = sk
+	transferredMeta.IsClip = false // TransferVOD rebuilds metafile from MP4 without IsClip
+	transferredMetaBytes, err := json.Marshal(transferredMeta)
+	require.NoError(t, err)
+	put(vod.BlobsPrefix+"bafytransferredclip.json", transferredMetaBytes)
+	put(vod.BlobsPrefix+"bafytransferredclip.mp4", []byte("transferred-clip-bytes"))
+
+	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
+		URI:        "at://" + streamerDID + "/place.stream.clip.gate/3lgateself",
+		RKey:       "3lgateself",
+		CID:        "bafygateself",
+		RepoDID:    streamerDID,
+		HiddenClip: selfClipURI,
+		CreatedAt:  time.Now().UTC(),
+	}))
+
+	// Same-author gated clip is hidden from GetLatestVideosForRepo while full livestream VOD stays listed.
+	listed, err := m.GetLatestVideosForRepo(ctx, streamerDID, 25)
+	require.NoError(t, err)
+	var listedURIs []string
+	for _, row := range listed {
+		listedURIs = append(listedURIs, row.URI)
+	}
+	require.NotContains(t, listedURIs, selfClipURI)
+	require.Contains(t, listedURIs, fullLiveVodURI)
+
+	// Direct getVideoBlob against the transferred clip blob (IsClip == false) returns 403 for both author and third-party DIDs.
+	tReq1 := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(streamerDID)+"&cid=bafytransferredclip.m4s", nil)
+	tRec1 := httptest.NewRecorder()
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(tReq1, tRec1))).Code)
+	tReq2 := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(chatModDID)+"&cid=bafytransferredclip.m4s", nil)
+	tRec2 := httptest.NewRecorder()
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(tReq2, tRec2))).Code)
 }

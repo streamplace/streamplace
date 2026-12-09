@@ -73,11 +73,16 @@ func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string,
 	if rec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
 		if blobCID, berr := s.firstTrackBlob(ctx, rec.Source.MediaDefs_SourceTracks); berr == nil {
 			if meta, merr := s.cachedMetafile(ctx, blobCID); merr == nil && meta != nil {
-				if meta.IsClip || (meta.SourceDID != "" && meta.SourceDID != row.RepoDID) {
-					return meta.SourceDID, true, nil
+				if srcDID, serr := s.verifiedMetaSourceDID(ctx, meta); serr == nil && srcDID != "" {
+					if meta.IsClip || (rec.IsClip != nil && *rec.IsClip) || srcDID != row.RepoDID {
+						return srcDID, true, nil
+					}
 				}
 			}
 		}
+	}
+	if rec.IsClip != nil && *rec.IsClip {
+		return row.RepoDID, true, nil
 	}
 	return "", true, nil
 }
@@ -208,7 +213,7 @@ func (s *Server) resolveGoverningVideoPolicy(ctx context.Context, ownerDID strin
 		return ownerDID, "", false
 	}
 
-	if meta != nil && (meta.IsClip || (meta.SourceDID != "" && meta.SourceDID != ownerDID)) && meta.SourceDID != "" {
+	if meta != nil && (meta.IsClip || (videoRec.IsClip != nil && *videoRec.IsClip) || (meta.SourceDID != "" && meta.SourceDID != ownerDID)) && meta.SourceDID != "" {
 		if ownerDID == meta.SourceDID && videoRec.ClippingPolicy != nil && media.IsValidClippingPolicy(*videoRec.ClippingPolicy) {
 			return meta.SourceDID, *videoRec.ClippingPolicy, true
 		}

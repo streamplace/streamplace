@@ -141,9 +141,9 @@ func TestVideoManifestPlayback(t *testing.T) {
 		const liveClipURI = "at://" + clipperDID + "/place.stream.video/liveclip"
 
 		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			URI:       "at://" + fixtureDID + "/place.stream.key/key1",
 			DID:       signerDID,
 			RepoDID:   fixtureDID,
-			RKey:      "key1",
 			CreatedAt: time.Now(),
 		}))
 		signingKey := signerDID
@@ -190,15 +190,15 @@ func TestVideoManifestPlayback(t *testing.T) {
 		const honestVideoURI = "at://" + honestDID + "/place.stream.video/vid1"
 
 		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			URI:       "at://" + honestDID + "/place.stream.key/key1",
 			DID:       honestKeyDID,
 			RepoDID:   honestDID,
-			RKey:      "key1",
 			CreatedAt: time.Now(),
 		}))
 		require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+			URI:       "at://" + bannedImpostorDID + "/place.stream.key/copiedkey",
 			DID:       honestKeyDID,
 			RepoDID:   bannedImpostorDID,
-			RKey:      "copiedkey",
 			CreatedAt: time.Now(),
 		}))
 		putLabel(t, m, bannedImpostorDID, atproto.LabelTakedown)

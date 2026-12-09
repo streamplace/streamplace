@@ -174,9 +174,9 @@ func (s *Server) verifiedMetaSourceDID(ctx context.Context, meta *vod.Metafile) 
 }
 
 // gateDirectClipBlob enforces record-specific clip gates on direct getVideoBlob?cid=...&did=...
-// requests without storing a single ClipURI on a shared content-addressed metafile: when two clip
-// records reference the same content hash, hiding one rejects that record while leaving any ungated
-// clip record playable.
+// requests using indexed records and verified segment provenance rather than relying on Metafile.IsClip
+// (which TransferVOD does not persist): when two clip records reference the same content hash, hiding one
+// rejects that record while leaving any ungated sibling clip or full VOD playable.
 func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error {
 	if s.playbackStore == nil || s.model == nil {
 		return nil
@@ -188,23 +188,18 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 	if len(tracks) == 0 {
 		return nil
 	}
-	meta, err := s.cachedMetafile(ctx, cid)
-	if err != nil {
+	var meta *vod.Metafile
+	if m, merr := s.cachedMetafile(ctx, cid); merr == nil {
+		meta = m
+	} else {
 		var he *echo.HTTPError
-		if errors.As(err, &he) && he.Code == http.StatusNotFound {
-			return nil
+		if !errors.As(merr, &he) || he.Code != http.StatusNotFound {
+			return merr
 		}
-		return err
 	}
-	if meta == nil || !meta.IsClip {
-		return nil
-	}
-	sourceDID, err := s.verifiedMetaSourceDID(ctx, meta)
+	verifiedSourceDID, err := s.verifiedMetaSourceDID(ctx, meta)
 	if err != nil {
 		return err
-	}
-	if sourceDID == "" {
-		return nil
 	}
 	trackSet := make(map[string]bool, len(tracks))
 	repoSet := map[string]bool{did: true}
@@ -220,8 +215,10 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	rootClipUngated := map[string]bool{}
+	rootUngated := map[string]bool{}
+	rootSourceDID := map[string]string{}
 	anyRootClip := false
+	hasFullVOD := false
 	for _, v := range videos {
 		rec, rerr := v.ToRecord()
 		if rerr != nil || rec.Source.MediaDefs_SourceTracks == nil {
@@ -237,22 +234,46 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 		if !matchesBlob {
 			continue
 		}
+		clipStreamer := v.SourceStreamerDID
+		if clipStreamer == "" && rec.IsClip != nil && *rec.IsClip {
+			if verifiedSourceDID != "" {
+				clipStreamer = verifiedSourceDID
+			} else {
+				clipStreamer = v.RepoDID
+			}
+		}
+		if clipStreamer == "" && verifiedSourceDID != "" && ((meta != nil && meta.IsClip) || verifiedSourceDID != v.RepoDID) {
+			clipStreamer = verifiedSourceDID
+		}
+		if clipStreamer == "" {
+			hasFullVOD = true
+			rootUngated[v.URI] = true
+			rootSourceDID[v.URI] = v.RepoDID
+			if v.RepoDID == did {
+				return nil
+			}
+			continue
+		}
 		anyRootClip = true
-		gated, gerr := s.model.IsClipGated(ctx, v.URI, sourceDID)
+		rootSourceDID[v.URI] = clipStreamer
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, clipStreamer)
 		if gerr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
 		}
-		rootClipUngated[v.URI] = !gated
+		rootUngated[v.URI] = !gated
 	}
-	if !anyRootClip {
-		return nil
-	}
+	didHasMatching := false
+	didHasUngated := false
 	for _, v := range videos {
 		if v.RepoDID != did {
 			continue
 		}
-		if ungated, ok := rootClipUngated[v.URI]; ok && ungated {
-			return nil
+		if ungated, ok := rootUngated[v.URI]; ok {
+			didHasMatching = true
+			if ungated {
+				didHasUngated = true
+			}
+			continue
 		}
 		rec, rerr := v.ToRecord()
 		if rerr != nil || rec.Source.MediaDefs_SourceClip == nil {
@@ -262,18 +283,37 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 		if pNorm, nerr := s.normalizeURI(ctx, parentURI); nerr == nil {
 			parentURI = pNorm.String()
 		}
-		if !rootClipUngated[parentURI] {
+		parentAllowed, ok := rootUngated[parentURI]
+		if !ok {
 			continue
 		}
-		gated, gerr := s.model.IsClipGated(ctx, v.URI, sourceDID)
+		didHasMatching = true
+		if !parentAllowed {
+			continue
+		}
+		govDID := rootSourceDID[parentURI]
+		if govDID == "" {
+			govDID = v.SourceStreamerDID
+		}
+		if govDID == "" {
+			didHasUngated = true
+			continue
+		}
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, govDID)
 		if gerr != nil {
 			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
 		}
 		if !gated {
-			return nil
+			didHasUngated = true
 		}
 	}
-	return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
+	if didHasUngated {
+		return nil
+	}
+	if didHasMatching || (anyRootClip && !hasFullVOD) {
+		return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
+	}
+	return nil
 }
 
 // parseRangeForLog is the lenient counterpart of parseSingleRange used

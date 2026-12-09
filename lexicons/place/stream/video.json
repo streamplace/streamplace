@@ -93,6 +93,10 @@
             "type": "string",
             "enum": ["everyone", "mods", "off"],
             "description": "Optional post-facto override for who may create clips from this video ('everyone', 'mods', or 'off'). When absent, the policy burned into the media segments' S2PA manifest applies."
+          },
+          "isClip": {
+            "type": "boolean",
+            "description": "True when this video record was published as a clip rather than a full VOD."
           }
         }
       }

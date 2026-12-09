@@ -39,40 +39,6 @@ func (v *Video) ToRecord() (placestream.Video, error) {
 	return video, nil
 }
 
-func (m *DBModel) signingKeyOwnerDID(signingKey string) string {
-	var repoDIDs []string
-	if err := m.DB.Model(&SigningKey{}).Where("did = ? AND repo_did != ''", signingKey).Distinct("repo_did").Pluck("repo_did", &repoDIDs).Error; err != nil || len(repoDIDs) != 1 {
-		return ""
-	}
-	return repoDIDs[0]
-}
-
-func (m *DBModel) deriveTrackSigningStreamerDID(rec placestream.Video, repoDID string) string {
-	if rec.Source.MediaDefs_SourceTracks == nil {
-		return ""
-	}
-	isClip := rec.IsClip != nil && *rec.IsClip
-	for _, trackRef := range rec.Source.MediaDefs_SourceTracks.Tracks {
-		tr, terr := m.GetMediaTrackByURI(context.Background(), trackRef.Uri)
-		if terr != nil || tr == nil || tr.Track.MediaDefs_MuxlTrack == nil {
-			continue
-		}
-		sk := tr.Track.MediaDefs_MuxlTrack.SigningKey
-		if sk == nil || *sk == "" {
-			continue
-		}
-		if ownerDID := m.signingKeyOwnerDID(*sk); ownerDID != "" && (ownerDID != repoDID || isClip) {
-			return ownerDID
-		}
-		if isClip {
-			if ok, _ := m.HasRepoSigningKey(*sk, repoDID); ok {
-				return repoDID
-			}
-		}
-	}
-	return ""
-}
-
 func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID string) string {
 	if rec.Source.MediaDefs_SourceClip != nil {
 		parentURI, err := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video)
@@ -90,9 +56,6 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 		}
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil {
-		if signedDID := m.deriveTrackSigningStreamerDID(rec, repoDID); signedDID != "" {
-			return signedDID
-		}
 		isClip := rec.IsClip != nil && *rec.IsClip
 		for _, c := range rec.Connections {
 			if c.Video_Connection == nil || c.Video_Connection.Ref == nil {
@@ -105,6 +68,9 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 			if did, derr := connURI.Authority().AsDID(); derr == nil && (did.String() != repoDID || isClip) {
 				return did.String()
 			}
+		}
+		if isClip {
+			return repoDID
 		}
 	}
 	return ""
@@ -128,22 +94,13 @@ func (m *DBModel) UpsertClipVideo(ctx context.Context, rec placestream.Video, at
 		return fmt.Errorf("marshal video record: %w", err)
 	}
 	if sourceStreamerDID == "" && rec.Source.MediaDefs_SourceTracks != nil {
-		sourceStreamerDID = m.deriveTrackSigningStreamerDID(rec, repoDID.String())
-		if sourceStreamerDID == "" {
-			var existing Video
-			if eerr := m.DB.WithContext(ctx).Select("source_streamer_did").Where("uri = ?", aturi.String()).First(&existing).Error; eerr == nil {
-				sourceStreamerDID = existing.SourceStreamerDID
-			}
-		}
-	}
-	if sourceStreamerDID == "" {
-		sourceStreamerDID = m.deriveClipSourceStreamerDID(rec, repoDID.String())
-	}
-	if sourceStreamerDID == "" {
 		var existing Video
 		if eerr := m.DB.WithContext(ctx).Select("source_streamer_did").Where("uri = ?", aturi.String()).First(&existing).Error; eerr == nil {
 			sourceStreamerDID = existing.SourceStreamerDID
 		}
+	}
+	if sourceStreamerDID == "" {
+		sourceStreamerDID = m.deriveClipSourceStreamerDID(rec, repoDID.String())
 	}
 	v := &Video{
 		URI:               aturi.String(),
@@ -302,15 +259,58 @@ func (m *DBModel) GetLatestVideosForRepo(ctx context.Context, repoDID string, li
 	if limit <= 0 {
 		limit = 25
 	}
-	var out []*Video
-	err := m.DB.WithContext(ctx).
-		Where("repo_did = ?", repoDID).
-		Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
-		Order("indexed_at DESC").
-		Limit(limit).
-		Find(&out).Error
-	if err != nil {
-		return nil, fmt.Errorf("list videos for repo: %w", err)
+	checkerPtr := m.clipPlayableChecker.Load()
+	if checkerPtr == nil {
+		var out []*Video
+		err := m.DB.WithContext(ctx).
+			Where("repo_did = ?", repoDID).
+			Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
+			Order("indexed_at DESC, uri DESC").
+			Limit(limit).
+			Find(&out).Error
+		if err != nil {
+			return nil, fmt.Errorf("list videos for repo: %w", err)
+		}
+		return out, nil
+	}
+	checker := *checkerPtr
+	batchSize := max(limit*2, 50)
+	out := make([]*Video, 0, limit)
+	var anchorAt time.Time
+	var anchorURI string
+	haveAnchor := false
+	for scanned := 0; len(out) < limit && scanned < videoListMaxScan; {
+		q := m.DB.WithContext(ctx).
+			Where("repo_did = ?", repoDID).
+			Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
+			Order("indexed_at DESC, uri DESC")
+		if haveAnchor {
+			q = q.Where("indexed_at < ? OR (indexed_at = ? AND uri < ?)", anchorAt, anchorAt, anchorURI)
+		}
+		var rows []*Video
+		if err := q.Limit(batchSize).Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("list videos for repo: %w", err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			scanned++
+			anchorAt = row.IndexedAt
+			anchorURI = row.URI
+			haveAnchor = true
+			rec, rerr := row.ToRecord()
+			if rerr != nil || !checker(ctx, row.URI, &rec) {
+				continue
+			}
+			out = append(out, row)
+			if len(out) >= limit {
+				break
+			}
+		}
+		if len(rows) < batchSize {
+			break
+		}
 	}
 	return out, nil
 }

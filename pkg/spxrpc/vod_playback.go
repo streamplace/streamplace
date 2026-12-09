@@ -78,14 +78,32 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
-		return nil, err
-	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
-	if err != nil {
-		return nil, err
+	var meta *vod.Metafile
+	if resolved.liveMeta != nil {
+		meta = resolved.liveMeta
+	} else {
+		if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+			return nil, err
+		}
+		meta, err = s.cachedMetafile(ctx, resolved.blobCID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	effectiveStart, effectiveEnd := composeClipBounds(resolved.clipStartMS, resolved.clipEndMS, start, end)
+	if resolved.clipEndMS != nil && meta != nil && len(meta.Tracks) > 0 {
+		hasPlayableSegments := false
+		for _, tr := range meta.Tracks {
+			segs, _ := filterSegments(tr.Segments, tr.Timescale, effectiveStart, effectiveEnd)
+			if len(segs) > 0 {
+				hasPlayableSegments = true
+				break
+			}
+		}
+		if !hasPlayableSegments {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipRedacted")
+		}
+	}
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
 }
 
@@ -108,6 +126,9 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	resolved, err := s.resolveVideoBlob(ctx, aturi.String())
 	if err != nil {
 		return nil, err
+	}
+	if resolved.blobCID == "" {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
 	}
 	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
 		return nil, err

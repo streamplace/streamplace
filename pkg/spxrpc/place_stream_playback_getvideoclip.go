@@ -50,7 +50,12 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
 	}
 
-	clip, err := vod.NewVODClip(ctx, s.playbackStore, playback.resolved.blobCID, playback.meta, firstIdx, count)
+	var clip *vod.Clip
+	if playback.resolved.liveClip != nil {
+		clip, err = playback.resolved.liveClip.SliceParts(firstIdx, count)
+	} else {
+		clip, err = vod.NewVODClip(ctx, s.playbackStore, playback.resolved.blobCID, playback.meta, firstIdx, count)
+	}
 	switch {
 	case errors.Is(err, vod.ErrClipNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")

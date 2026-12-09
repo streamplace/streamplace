@@ -266,8 +266,21 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// Hold the canonical segment in the stream's in-memory buffer, the recent
 	// part of the stream that clips (and moderation reports) draw on.
 	clipPolicy := ""
-	if meta.DistributionPolicy != nil && meta.DistributionPolicy.ClippingPolicy != nil {
-		clipPolicy = *meta.DistributionPolicy.ClippingPolicy
+	dvrEnabled := constants.DefaultDVREnabled
+	dvrWindow := int64(constants.DefaultDVRWindowSeconds)
+	if meta.DistributionPolicy != nil {
+		if meta.DistributionPolicy.ClippingPolicy != nil {
+			clipPolicy = *meta.DistributionPolicy.ClippingPolicy
+		}
+		if meta.DistributionPolicy.DVREnabled != nil {
+			dvrEnabled = *meta.DistributionPolicy.DVREnabled
+		}
+		if meta.DistributionPolicy.DVRWindowSeconds != nil {
+			dvrWindow = *meta.DistributionPolicy.DVRWindowSeconds
+		}
+	}
+	if !dvrEnabled {
+		clipPolicy = constants.ClippingPolicyOff
 	}
 	mm.bufferSegmentWithPolicy(vs.repoDID, meta.StartTime.Time(), meta.Published, vs.local, clipPolicy, seg)
 
@@ -277,7 +290,8 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// serve its live HLS. WithoutCancel keeps the feed alive past this request.
 	// Pre-live segments are folded in too; the handlers gate them on a
 	// playback token (see feedLiveWindow).
-	go mm.feedLiveWindow(context.WithoutCancel(ctx), vs.repoDID, seg, meta.StartTime.Time(), meta.Published)
+	dvrFlag := dvrEnabled
+	go mm.feedLiveWindowWithDVR(context.WithoutCancel(ctx), vs.repoDID, seg, meta.StartTime.Time(), meta.Published, &dvrFlag, dvrWindow)
 	if !vs.local {
 		// A replicated stream's renditions arrive separately; keep this
 		// segment's audio to pair them with (see PublishRenditionsForPlayback).

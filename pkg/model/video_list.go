@@ -60,7 +60,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 		// keep the number of round trips down. Unfiltered, limit+1 reproduces
 		// the original single-query behavior exactly.
 		batchSize := limit + 1
-		if hostedByServerDID != "" || checkerPtr != nil {
+		if hostedByServerDID != "" || checkerPtr != nil || m.liveClipHostChecker != nil {
 			batchSize = 100
 		}
 
@@ -116,6 +116,13 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 				rec, rerr := row.ToRecord()
 				if rerr != nil || !(*checkerPtr)(ctx, row.URI, &rec) {
 					continue
+				}
+			}
+			if hostedByServerDID == "" && m.liveClipHostChecker != nil {
+				if rec, rerr := row.ToRecord(); rerr == nil && rec.Source.MediaDefs_SourceLivestream != nil {
+					if !m.liveClipHostChecker(ctx, rec.Source.MediaDefs_SourceLivestream) {
+						continue
+					}
 				}
 			}
 
@@ -197,10 +204,17 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string, checkerPtr *ClipPlayableFunc) (map[string]bool, error) {
 	uriToBlob := make(map[string]string, len(rows))
 	blobSet := make(map[string]struct{}, len(rows))
+	out := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		rec, err := row.ToRecord()
 		if err != nil {
 			return nil, fmt.Errorf("decode video record for %s: %w", row.URI, err)
+		}
+		if rec.Source.MediaDefs_SourceLivestream != nil {
+			if m.liveClipHostChecker != nil && m.liveClipHostChecker(ctx, rec.Source.MediaDefs_SourceLivestream) {
+				out[row.URI] = true
+			}
+			continue
 		}
 		if checkerPtr != nil && !(*checkerPtr)(ctx, row.URI, &rec) {
 			continue
@@ -225,7 +239,6 @@ func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID 
 		return nil, err
 	}
 
-	out := make(map[string]bool, len(uriToBlob))
 	for uri, blob := range uriToBlob {
 		if hostedBlobs[blob] {
 			out[uri] = true

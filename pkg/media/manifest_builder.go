@@ -163,7 +163,18 @@ func (mb *ManifestBuilder) BuildManifest(ctx context.Context, streamerName strin
 		notAllowed := constants.DefaultAllowGenAITraining
 		streamplaceMetadata.DistributionPolicy.AllowGenAiTraining = &notAllowed
 	}
-	if streamplaceMetadata.DistributionPolicy.ClippingPolicy == nil {
+	if streamplaceMetadata.DistributionPolicy.DvrEnabled == nil {
+		defaultDVR := constants.DefaultDVREnabled
+		streamplaceMetadata.DistributionPolicy.DvrEnabled = &defaultDVR
+	}
+	if streamplaceMetadata.DistributionPolicy.DvrWindowSeconds == nil {
+		defaultWindow := int64(constants.DefaultDVRWindowSeconds)
+		streamplaceMetadata.DistributionPolicy.DvrWindowSeconds = &defaultWindow
+	}
+	if !*streamplaceMetadata.DistributionPolicy.DvrEnabled {
+		clipOff := constants.ClippingPolicyOff
+		streamplaceMetadata.DistributionPolicy.ClippingPolicy = &clipOff
+	} else if streamplaceMetadata.DistributionPolicy.ClippingPolicy == nil {
 		defaultClip := constants.DefaultClippingPolicy
 		streamplaceMetadata.DistributionPolicy.ClippingPolicy = &defaultClip
 	}

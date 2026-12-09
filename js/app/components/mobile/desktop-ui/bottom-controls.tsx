@@ -27,6 +27,7 @@ import {
 import type { ReactNode } from "react";
 import { Platform } from "react-native";
 import { useIsSidebarCollapsed } from "store/hooks";
+import { LiveDvrControls } from "../live-stats";
 import { Mu } from "./mu";
 import { VolumeSlider } from "./volume-slider";
 
@@ -210,11 +211,16 @@ export function BottomControlBar({
           px[2],
         ]}
       >
-        <View style={[layout.flex.row, layout.flex.alignCenter]}>
+        <View style={[layout.flex.row, layout.flex.alignCenter, gap.all[2]]}>
           {playbackMode === "vod" ? (
             <PlayerUI.VodControls>{volume}</PlayerUI.VodControls>
+          ) : liveStats ? (
+            liveStats
           ) : (
-            (liveStats ?? volume)
+            <>
+              <LiveDvrControls />
+              {volume}
+            </>
           )}
         </View>
 

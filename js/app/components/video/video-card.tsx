@@ -52,7 +52,8 @@ export default function VideoCard({
   const isClip = Boolean(
     record.source &&
     "$type" in record.source &&
-    record.source.$type === "place.stream.media.defs#sourceClip",
+    (record.source.$type === "place.stream.media.defs#sourceClip" ||
+      record.source.$type === "place.stream.media.defs#sourceLivestream"),
   );
 
   return (

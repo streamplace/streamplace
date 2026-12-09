@@ -496,6 +496,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if err != nil {
 		return fmt.Errorf("make vod store: %w", err)
 	}
+	d.SetVODStore(vodStore)
 	viewLog, err := makeViewLog(ctx, cli, vodStore, ldb)
 	if err != nil {
 		return fmt.Errorf("make view log: %w", err)

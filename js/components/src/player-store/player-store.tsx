@@ -40,8 +40,61 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     clearFeedback: () => set(() => ({ feedback: null })),
     duration: 0,
     setDuration: (duration) => set(() => ({ duration })),
+    seekableStart: 0,
+    setSeekableStart: (seekableStart) => set(() => ({ seekableStart })),
     bufferedEnd: 0,
     setBufferedEnd: (bufferedEnd) => set(() => ({ bufferedEnd })),
+    pendingDvrBehindSec: null,
+    setPendingDvrBehindSec: (pendingDvrBehindSec) =>
+      set(() => ({ pendingDvrBehindSec })),
+    dvrReturnToWebRTC: false,
+    requestLiveRewind: (behindSec: number) => {
+      const current = store.getState();
+      if (behindSec <= 2) {
+        current.jumpToLive();
+        return;
+      }
+      if (current.protocol !== PlayerProtocol.HLS) {
+        set({
+          protocol: PlayerProtocol.HLS,
+          dvrReturnToWebRTC: current.protocol === PlayerProtocol.WEBRTC,
+          pendingDvrBehindSec: behindSec,
+        });
+        return;
+      }
+      if (current.duration > 0) {
+        const target = Math.max(
+          current.seekableStart,
+          current.duration - behindSec,
+        );
+        current.seekTo(target);
+      } else {
+        set({ pendingDvrBehindSec: behindSec });
+      }
+    },
+    jumpToLive: () => {
+      const current = store.getState();
+      if (current.dvrReturnToWebRTC && !current.streamForcesHLS) {
+        set({
+          protocol: PlayerProtocol.WEBRTC,
+          dvrReturnToWebRTC: false,
+          pendingDvrBehindSec: null,
+          duration: 0,
+          seekableStart: 0,
+          playTime: 0,
+        });
+        return;
+      }
+      set({ pendingDvrBehindSec: null });
+      if (current.duration > 0) {
+        const target = Math.max(current.seekableStart, current.duration - 2);
+        current.seekTo(target);
+        const ref = current.videoRef;
+        if (ref && typeof ref === "object" && "current" in ref && ref.current) {
+          ref.current.play().catch(() => {});
+        }
+      }
+    },
     vodLevels: [],
     setVodLevels: (vodLevels) => set(() => ({ vodLevels })),
     playingVODRendition: null,
@@ -65,7 +118,12 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     protocol: PlayerProtocol.WEBRTC,
     setProtocol: (protocol: PlayerProtocol) => {
       storage.setItem(PROTOCOL_STORAGE_KEY, protocol).catch(console.error);
-      set((state) => ({ ...state, protocol: protocol }));
+      set((state) => ({
+        ...state,
+        protocol: protocol,
+        dvrReturnToWebRTC: false,
+        pendingDvrBehindSec: null,
+      }));
     },
     streamForcesHLS: false,
     setStreamForcesHLS: (forced: boolean) => {
@@ -311,6 +369,10 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     clipModalOpen: false,
     setClipModalOpen: (clipModalOpen: boolean) =>
       set(() => ({ clipModalOpen })),
+
+    redactModalOpen: false,
+    setRedactModalOpen: (redactModalOpen: boolean) =>
+      set(() => ({ redactModalOpen })),
   }));
 
   // Load persisted protocol from storage asynchronously

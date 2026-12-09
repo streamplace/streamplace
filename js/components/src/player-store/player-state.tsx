@@ -45,8 +45,15 @@ export interface PlayerState {
   clearFeedback: () => void;
   duration: number;
   setDuration: (duration: number) => void;
+  seekableStart: number;
+  setSeekableStart: (seekableStart: number) => void;
   bufferedEnd: number;
   setBufferedEnd: (bufferedEnd: number) => void;
+  pendingDvrBehindSec: number | null;
+  setPendingDvrBehindSec: (sec: number | null) => void;
+  dvrReturnToWebRTC: boolean;
+  requestLiveRewind: (behindSec: number) => void;
+  jumpToLive: () => void;
   selectedRendition: string;
   setSelectedRendition: (rendition: string) => void;
 
@@ -268,6 +275,12 @@ export interface PlayerState {
 
   /** Function to set the clip editor modal open state */
   setClipModalOpen: (clipModalOpen: boolean) => void;
+
+  /** Is the media redaction modal open? */
+  redactModalOpen: boolean;
+
+  /** Function to set the media redaction modal open state */
+  setRedactModalOpen: (redactModalOpen: boolean) => void;
 }
 
 export type PlayerEvent = {

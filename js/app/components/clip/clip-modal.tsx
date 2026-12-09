@@ -116,6 +116,9 @@ export function ClipModal() {
 
   const streamProfile = useLivestreamStore((x) => x.profile);
   const livestreamView = useLivestreamStore((x) => x.livestream);
+  const liveSegment = useLivestreamStore((x) => x.segment);
+  const liveSegmentRef = useRef(liveSegment);
+  liveSegmentRef.current = liveSegment;
   const videoView = useVideoStoreOptional((x) => x.video);
   const videoAturi = useVideoStoreOptional((x) => x.aturi);
 
@@ -160,7 +163,8 @@ export function ClipModal() {
   const isSourceClip = Boolean(
     videoRecord?.source &&
     "$type" in videoRecord.source &&
-    videoRecord.source.$type === "place.stream.media.defs#sourceClip",
+    (videoRecord.source.$type === "place.stream.media.defs#sourceClip" ||
+      videoRecord.source.$type === "place.stream.media.defs#sourceLivestream"),
   );
   const livestreamRecord = livestreamView?.record as
     place.stream.livestream.Main | undefined;
@@ -313,8 +317,32 @@ export function ClipModal() {
     setPreviewLoading(true);
     setPreviewSource(null);
 
-    const endNow = getSyncedDate();
-    const startWindow = new Date(endNow.getTime() - LIVE_BUFFER_SECONDS * 1000);
+    const nowDate = getSyncedDate();
+    const liveSeg = liveSegmentRef.current;
+    const dvrCapSec =
+      liveSeg?.distributionPolicy?.dvrWindowSeconds &&
+      liveSeg.distributionPolicy.dvrWindowSeconds > 0
+        ? liveSeg.distributionPolicy.dvrWindowSeconds
+        : 3600;
+    const playerSnapshot = playerStore.getState();
+    const behindLiveSec =
+      playerSnapshot.protocol === "hls" && playerSnapshot.duration > 0
+        ? Math.max(0, playerSnapshot.duration - openSnapshotPlayTimeRef.current)
+        : 0;
+    const bufferSpanSec = Math.min(LIVE_BUFFER_SECONDS, dvrCapSec);
+    const centerBehindSec =
+      behindLiveSec > 10 ? Math.min(behindLiveSec, dvrCapSec) : 0;
+    const endOffsetSec =
+      centerBehindSec > 0
+        ? Math.max(0, centerBehindSec - bufferSpanSec / 2)
+        : 0;
+    const endNow = new Date(nowDate.getTime() - endOffsetSec * 1000);
+    const startWindow = new Date(
+      Math.max(
+        nowDate.getTime() - dvrCapSec * 1000,
+        endNow.getTime() - bufferSpanSec * 1000,
+      ),
+    );
 
     const loadLiveBuffer = async () => {
       try {

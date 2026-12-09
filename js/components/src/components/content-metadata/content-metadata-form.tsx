@@ -190,11 +190,15 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
         allowedBroadcasters,
         allowGenAiTraining,
         clippingPolicy,
+        dvrEnabled,
+        dvrWindowSeconds,
       }: {
         deleteAfter?: string;
         allowedBroadcasters?: string;
         allowGenAiTraining?: boolean;
         clippingPolicy?: "everyone" | "mods" | "off";
+        dvrEnabled?: boolean;
+        dvrWindowSeconds?: number;
       }) => {
         let newDistributionPolicy: place.stream.metadata.distributionPolicy.Main =
           {
@@ -203,8 +207,23 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
         if (typeof allowGenAiTraining === "boolean") {
           newDistributionPolicy.allowGenAiTraining = allowGenAiTraining;
         }
+        if (typeof dvrEnabled === "boolean") {
+          newDistributionPolicy.dvrEnabled = dvrEnabled;
+          if (!dvrEnabled) {
+            newDistributionPolicy.clippingPolicy = "off";
+          }
+        }
+        if (typeof dvrWindowSeconds === "number") {
+          newDistributionPolicy.dvrWindowSeconds = dvrWindowSeconds;
+        }
         if (clippingPolicy) {
           newDistributionPolicy.clippingPolicy = clippingPolicy;
+          if (
+            clippingPolicy !== "off" &&
+            newDistributionPolicy.dvrEnabled === false
+          ) {
+            newDistributionPolicy.dvrEnabled = true;
+          }
         }
         if (typeof deleteAfter === "string") {
           let duration = parseInt(deleteAfter, 10);
@@ -322,6 +341,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             DEFAULT_CONTENT_METADATA.distributionPolicy.allowGenAiTraining,
           clippingPolicy:
             DEFAULT_CONTENT_METADATA.distributionPolicy.clippingPolicy,
+          dvrEnabled: DEFAULT_CONTENT_METADATA.distributionPolicy.dvrEnabled,
+          dvrWindowSeconds:
+            DEFAULT_CONTENT_METADATA.distributionPolicy.dvrWindowSeconds,
           ...distributionPolicy,
         };
 
@@ -707,6 +729,59 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                   <Text muted>(optional)</Text>
                 </View>
 
+                {/* Live DVR & Rewind */}
+                <View
+                  testID="content-metadata-dvr-enabled"
+                  style={[gap.all[2], w.percent[100]]}
+                >
+                  <Checkbox
+                    checked={distributionPolicy.dvrEnabled !== false}
+                    onCheckedChange={(checked) =>
+                      handleDistributionPolicyChange({ dvrEnabled: checked })
+                    }
+                    label="Allow live DVR & rewind"
+                    style={[{ fontSize: 12 }]}
+                  />
+                  <Text size="xs" color="muted">
+                    Lets viewers rewind your running livestream. Turning DVR off
+                    also disables live clipping.
+                  </Text>
+                </View>
+
+                {distributionPolicy.dvrEnabled !== false && (
+                  <View
+                    testID="content-metadata-dvr-window"
+                    style={[gap.all[2], w.percent[100]]}
+                  >
+                    <Text size="sm" weight="medium">
+                      DVR Rewind Window
+                    </Text>
+                    <Text size="xs" color="muted">
+                      Cap how far back viewers can rewind during a livestream.
+                    </Text>
+                    <SegmentedTabs
+                      options={[
+                        { label: "Full stream", value: "-1" },
+                        { label: "5m", value: "300" },
+                        { label: "15m", value: "900" },
+                        { label: "30m", value: "1800" },
+                        { label: "1h", value: "3600" },
+                      ]}
+                      value={String(
+                        distributionPolicy.dvrWindowSeconds &&
+                          distributionPolicy.dvrWindowSeconds > 0
+                          ? distributionPolicy.dvrWindowSeconds
+                          : -1,
+                      )}
+                      onChange={(val) =>
+                        handleDistributionPolicyChange({
+                          dvrWindowSeconds: parseInt(val, 10),
+                        })
+                      }
+                    />
+                  </View>
+                )}
+
                 {/* Clipping Policy */}
                 <View
                   testID="content-metadata-clipping-policy"
@@ -717,7 +792,7 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                   </Text>
                   <Text size="xs" color="muted">
                     Controls who can create clips from your livestreams and
-                    VODs. Stamped into every segment's Content Credentials.
+                    VODs. Live clipping requires DVR.
                   </Text>
                   <SegmentedTabs
                     options={[
@@ -726,9 +801,12 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                       { label: "Off", value: "off" },
                     ]}
                     value={
-                      (distributionPolicy.clippingPolicy as
-                        "everyone" | "mods" | "off" | undefined) ??
-                      DEFAULT_CONTENT_METADATA.distributionPolicy.clippingPolicy
+                      distributionPolicy.dvrEnabled === false
+                        ? "off"
+                        : ((distributionPolicy.clippingPolicy as
+                            "everyone" | "mods" | "off" | undefined) ??
+                          DEFAULT_CONTENT_METADATA.distributionPolicy
+                            .clippingPolicy)
                     }
                     onChange={(val) =>
                       handleDistributionPolicyChange({

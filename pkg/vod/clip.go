@@ -9,9 +9,12 @@ import (
 	"sort"
 	"time"
 
+	"crypto/sha256"
+	"encoding/hex"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -211,17 +214,6 @@ func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy
 	return c.SliceParts(firstAllowed, len(c.parts)-firstAllowed)
 }
 
-// SliceParts returns a sub-Clip over [firstIdx, firstIdx+count) parts of c.
-func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
-	if firstIdx < 0 || count <= 0 || firstIdx >= len(c.parts) {
-		return nil, ErrClipNotFound
-	}
-	end := min(len(c.parts), firstIdx+count)
-	sub := make([]clipPart, end-firstIdx)
-	copy(sub, c.parts[firstIdx:end])
-	return &Clip{store: c.store, parts: sub}, nil
-}
-
 // checkOpenRecording fails with ErrClipUnavailable when the range reaches into
 // a recording object still being uploaded whose segments this node can't
 // vouch for. Only segments this node ingested itself are known to be gap-free
@@ -306,6 +298,202 @@ func (c *Clip) WriteMP4(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	return c.WriteSegments(ctx, w)
+}
+
+// PartsFingerprint digests the clip's backing segment coordinates so virtual metafiles
+// self-invalidate whenever any underlying segment is added, compacted, or redacted.
+func (c *Clip) PartsFingerprint() string {
+	h := sha256.New()
+	for _, p := range c.parts {
+		if p.key != "" {
+			fmt.Fprintf(h, "%d:%s:%d:%d;", p.startMs, p.key, p.off, p.size)
+		} else {
+			sum := sha256.Sum256(p.data)
+			fmt.Fprintf(h, "%d:mem:%d:%x;", p.startMs, p.size, sum[:8])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// MidpointSegmentBytes reads the single canonical MUXL segment near the middle of c,
+// suitable for in-memory thumbnail rendering without materializing a VOD blob.
+func (c *Clip) MidpointSegmentBytes(ctx context.Context) ([]byte, error) {
+	if len(c.parts) == 0 {
+		return nil, ErrClipNotFound
+	}
+	p := c.parts[len(c.parts)/2]
+	if p.key == "" {
+		return p.data, nil
+	}
+	if c.store == nil {
+		return nil, ErrClipNotFound
+	}
+	r, err := c.store.Open(ctx, p.key)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	buf := make([]byte, p.size)
+	if _, err := r.ReadAt(buf, p.off); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// SliceParts returns a sub-Clip containing parts[firstIdx : firstIdx+count].
+func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
+	if firstIdx < 0 || count <= 0 || firstIdx >= len(c.parts) {
+		return nil, ErrClipNotFound
+	}
+	end := min(len(c.parts), firstIdx+count)
+	sub := make([]clipPart, end-firstIdx)
+	copy(sub, c.parts[firstIdx:end])
+	return &Clip{store: c.store, parts: sub}, nil
+}
+
+// BuildVirtualMetafile unwraps c's canonical MUXL stream in memory to produce a playback
+// Metafile (fragment-relative byte offsets into c's virtual body) and per-track init segments.
+func (c *Clip) BuildVirtualMetafile(ctx context.Context) (*Metafile, map[string][]byte, error) {
+	r, closeParts, err := c.open(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer closeParts()
+
+	mb := newFragmentMetafileBuilder(ctx, nil)
+	inits := map[string][]byte{}
+	eventCh := make(chan *muxl.MuxlEvent, 16)
+	producerErr := make(chan error, 1)
+	go func() {
+		producerErr <- muxl.RunMuxlUnwrapEvents(ctx, r, eventCh)
+		close(eventCh)
+	}()
+
+	var obsErr error
+	for ev := range eventCh {
+		if ev.Type == "init" {
+			for tid, initBytes := range ev.TrackInits {
+				inits[tid] = append([]byte(nil), initBytes...)
+			}
+		}
+		if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil && obsErr == nil {
+			obsErr = e
+		}
+	}
+	if perr := <-producerErr; perr != nil {
+		return nil, nil, fmt.Errorf("unwrap virtual clip: %w", perr)
+	}
+	if obsErr != nil {
+		return nil, nil, fmt.Errorf("observe virtual clip: %w", obsErr)
+	}
+	meta := mb.Finalize("", c.BodySize())
+	if policy, perr := c.ClippingPolicy(ctx); perr == nil {
+		meta.ClippingPolicy = policy
+		for tid, tr := range meta.Tracks {
+			if len(tr.Segments) == len(c.parts) {
+				for i := range c.parts {
+					if cp := c.parts[i].clippingPolicy; cp != "" {
+						tr.Segments[i].ClippingPolicy = cp
+					}
+				}
+				meta.Tracks[tid] = tr
+			}
+		}
+	}
+	return meta, inits, nil
+}
+
+type clipBlobReader struct {
+	parts   []clipReaderSpan
+	closers []io.Closer
+	size    int64
+}
+
+type clipReaderSpan struct {
+	vOff int64
+	size int64
+	data []byte
+	r    blob.Reader
+	rOff int64
+}
+
+func (r *clipBlobReader) Size() int64 { return r.size }
+
+func (r *clipBlobReader) Close() error {
+	closeAll(r.closers)
+	r.closers = nil
+	return nil
+}
+
+func (r *clipBlobReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= r.size {
+		return 0, io.EOF
+	}
+	idx := sort.Search(len(r.parts), func(i int) bool {
+		return r.parts[i].vOff+r.parts[i].size > off
+	})
+	var total int
+	curOff := off
+	for idx < len(r.parts) && len(p) > 0 {
+		sp := r.parts[idx]
+		localOff := curOff - sp.vOff
+		avail := sp.size - localOff
+		toRead := int64(len(p))
+		if toRead > avail {
+			toRead = avail
+		}
+		if sp.r != nil {
+			n, err := sp.r.ReadAt(p[:toRead], sp.rOff+localOff)
+			total += n
+			p = p[n:]
+			curOff += int64(n)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return total, err
+			}
+			if int64(n) < toRead {
+				return total, io.EOF
+			}
+		} else {
+			copy(p[:toRead], sp.data[localOff:localOff+toRead])
+			total += int(toRead)
+			p = p[toRead:]
+			curOff += toRead
+		}
+		idx++
+	}
+	if len(p) > 0 {
+		return total, io.EOF
+	}
+	return total, nil
+}
+
+// OpenReader exposes the clip's concatenated bare canonical segments as a random-access blob.Reader.
+func (c *Clip) OpenReader(ctx context.Context) (blob.Reader, error) {
+	opened := map[string]blob.Reader{}
+	var closers []io.Closer
+	spans := make([]clipReaderSpan, 0, len(c.parts))
+	var vOff int64
+	for _, p := range c.parts {
+		if p.key == "" {
+			spans = append(spans, clipReaderSpan{vOff: vOff, size: p.size, data: p.data})
+			vOff += p.size
+			continue
+		}
+		r, ok := opened[p.key]
+		if !ok {
+			var err error
+			r, err = c.store.Open(ctx, p.key)
+			if err != nil {
+				closeAll(closers)
+				return nil, fmt.Errorf("open recording %s: %w", p.key, err)
+			}
+			opened[p.key] = r
+			closers = append(closers, r)
+		}
+		spans = append(spans, clipReaderSpan{vOff: vOff, size: p.size, r: r, rOff: p.off})
+		vOff += p.size
+	}
+	return &clipBlobReader{parts: spans, closers: closers, size: vOff}, nil
 }
 
 // open returns a reader over the clip's segment bytes, in order, and a func

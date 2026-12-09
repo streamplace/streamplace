@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/moderation"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -60,17 +61,29 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
-		return s.checkClipAllowed(ctx, caller.DID, did, policy)
-	})
-	if ferr != nil {
-		var he *echo.HTTPError
-		if errors.As(ferr, &he) {
-			return he
+	isRedactPreview := false
+	if c.QueryParam("redact") == "1" && caller.DID != "" {
+		if caller.DID == did {
+			isRedactPreview = true
+		} else if s.model != nil {
+			if moderation.NewPermissionChecker(s.model).CheckPermission(ctx, caller.DID, did, "redactMedia") == nil {
+				isRedactPreview = true
+			}
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
 	}
-	clip = filtered
+	if !isRedactPreview {
+		filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
+			return s.checkClipAllowed(ctx, caller.DID, did, policy)
+		})
+		if ferr != nil {
+			var he *echo.HTTPError
+			if errors.As(ferr, &he) {
+				return he
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
+		}
+		clip = filtered
+	}
 	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
 	if s.mm != nil {
 		s.mm.RetainSegments(did, 10*time.Minute)

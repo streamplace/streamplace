@@ -24,6 +24,7 @@ import (
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
@@ -36,7 +37,6 @@ import (
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/renditions"
 	"stream.place/streamplace/pkg/replication"
-	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/spaces"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
@@ -74,11 +74,14 @@ type StreamSession struct {
 	statefulDB *statedb.StatefulDB
 	replicator replication.Replicator
 	atsync     *atproto.ATProtoSynchronizer
+	vodStore   blob.Store
 
 	lastLivestreamTime time.Time
 	lastViewCountTime  time.Time
 	s3Mu               sync.Mutex
-	s3Uploader         *s3.S3Uploader
+	s3Uploader         liveRecorder
+	vodRecording       bool
+	lastDVRReap        time.Time
 	// s3Pending counts the s3Uploader's queued segment workers.
 	s3Pending sync.WaitGroup
 	// roles enters the session into the stream's jobs once; see startRoles.

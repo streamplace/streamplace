@@ -36,6 +36,9 @@ func (s *Server) HandleGetVideoStoryboard(c echo.Context) error {
 		return err
 	}
 	cid := playback.resolved.blobCID
+	if cid == "" {
+		return errStoryboardNotFound
+	}
 	sb, err := s.loadStoryboard(ctx, cid)
 	if errors.Is(err, blob.ErrNotFound) {
 		if s.statefulDB != nil {

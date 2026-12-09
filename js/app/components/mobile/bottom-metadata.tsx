@@ -10,6 +10,7 @@ import {
   useAuthor,
   useAvatar,
   useCanClip,
+  useCanModerate,
   useDID,
   useLivestreamStore,
   usePlayerStore,
@@ -33,6 +34,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Eraser,
   Scissors,
 } from "lucide-react-native";
 import { useRef, useState } from "react";
@@ -143,7 +145,12 @@ function FullStreamInfo({
   const { theme } = useTheme();
   const { t } = useTranslation("common");
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const setRedactModalOpen = usePlayerStore((x) => x.setRedactModalOpen);
   const canClip = useCanClip("live");
+  const modPerms = useCanModerate(profile?.did);
+  const canRedact = Boolean(
+    isLive && profile?.did && (modPerms.isOwner || modPerms.canClip),
+  );
   const [showDetails, setShowDetails] = useState(false);
   const count = isLive ? views : presence;
 
@@ -265,6 +272,19 @@ function FullStreamInfo({
             >
               <Scissors size={spacing[4]} color={theme.colors.foreground} />
               <Text size="sm">Clip</Text>
+            </Button>
+          )}
+          {canRedact && (
+            <Button
+              testID="live-redact-button"
+              accessibilityLabel="Redact stream"
+              variant="secondary"
+              size="sm"
+              width="min"
+              onPress={() => setRedactModalOpen?.(true)}
+            >
+              <Eraser size={spacing[4]} color={theme.colors.foreground} />
+              <Text size="sm">Redact</Text>
             </Button>
           )}
           <ShareSheet />
@@ -421,6 +441,7 @@ function CompactStreamInfo() {
   const { theme } = useTheme();
   const { t } = useTranslation("common");
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const setRedactModalOpen = usePlayerStore((x) => x.setRedactModalOpen);
   const canClip = useCanClip("live");
   const {
     profile,
@@ -436,6 +457,10 @@ function CompactStreamInfo() {
     streamerName,
     pronouns,
   } = useStreamMeta();
+  const modPerms = useCanModerate(profile?.did);
+  const canRedact = Boolean(
+    isLive && profile?.did && (modPerms.isOwner || modPerms.canClip),
+  );
 
   let metadataTags = tags;
   if (activityLabel) {
@@ -605,6 +630,15 @@ function CompactStreamInfo() {
             onPress={() => setClipModalOpen(true)}
           >
             <Scissors size={spacing[4]} color={chevronColor} />
+          </IconButton>
+        )}
+        {canRedact && (
+          <IconButton
+            testID="live-redact-button"
+            accessibilityLabel="Redact stream"
+            onPress={() => setRedactModalOpen?.(true)}
+          >
+            <Eraser size={spacing[4]} color={chevronColor} />
           </IconButton>
         )}
         <IconButton

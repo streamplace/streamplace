@@ -164,3 +164,53 @@ func (state *StatefulDB) GetS3Segment(ctx context.Context, id string) (*S3Segmen
 	}
 	return &seg, nil
 }
+
+// FindS3SegmentAt locates the completed recording object key and byte range [off, off+size)
+// holding repoDID's canonical segment with exact media start time startMs.
+func (state *StatefulDB) FindS3SegmentAt(ctx context.Context, repoDID string, startMs int64) (key string, off, size int64, ok bool, err error) {
+	target := time.UnixMilli(startMs)
+	objs, err := state.ListS3SegmentsInRange(ctx, repoDID, target, target)
+	if err != nil {
+		return "", 0, 0, false, err
+	}
+	for _, obj := range objs {
+		var cur int64
+		for _, seg := range obj.Segments {
+			if seg.StartMs == startMs {
+				return obj.Key, cur, seg.Size, true, nil
+			}
+			cur += seg.Size
+		}
+	}
+	return "", 0, 0, false, nil
+}
+
+// ListCompletedS3SegmentsForRepo lists all completed recording objects for repoDID in recording order.
+func (state *StatefulDB) ListCompletedS3SegmentsForRepo(ctx context.Context, repoDID string) ([]S3Segment, error) {
+	var segs []S3Segment
+	err := state.DB.WithContext(ctx).
+		Where("user_did = ? AND completed_at IS NOT NULL", repoDID).
+		Order("started_at ASC").
+		Find(&segs).Error
+	return segs, err
+}
+
+// UpdateS3SegmentObject updates an existing completed S3Segment row after rewriting or compacting its object.
+func (state *StatefulDB) UpdateS3SegmentObject(ctx context.Context, id, key string, size int64, segments []s3.RecordedSegment) error {
+	row := S3Segment{Key: key, Size: size, Segments: segments}
+	cols := []string{"key", "size", "segments"}
+	if len(segments) > 0 {
+		earliest := segments[0].StartMs
+		for _, seg := range segments[1:] {
+			earliest = min(earliest, seg.StartMs)
+		}
+		row.StartedAt = time.UnixMilli(earliest)
+		cols = append(cols, "started_at")
+	}
+	return state.DB.WithContext(ctx).Model(&S3Segment{ID: id}).Select(cols).Updates(&row).Error
+}
+
+// DeleteS3Segment removes a completed S3Segment row from the index.
+func (state *StatefulDB) DeleteS3Segment(ctx context.Context, id string) error {
+	return state.DB.WithContext(ctx).Delete(&S3Segment{ID: id}).Error
+}

@@ -80,6 +80,43 @@ func (t *MediaDefs_SourceClip) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
 
+// MediaDefs_SourceLivestream is a "sourceLivestream" in the place.stream.media.defs schema.
+//
+// An object representing that this video's source is a wall-clock timestamp range of a livestream.
+type MediaDefs_SourceLivestream struct {
+	LexiconTypeID string `json:"$type,omitempty"`
+	// end: Wall-clock end time of the clip (RFC3339).
+	End string `json:"end"`
+	// livestream: Primary place.stream.livestream AT-URI active during the clip.
+	Livestream *string `json:"livestream,omitempty"`
+	// livestreams: All place.stream.livestream AT-URIs overlapping [start, end], in chronological order.
+	Livestreams []string `json:"livestreams,omitempty"`
+	// start: Wall-clock start time of the clip (RFC3339).
+	Start string `json:"start"`
+	// streamer: DID of the source streamer.
+	Streamer string `json:"streamer"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *MediaDefs_SourceLivestream) RecordTypeID() string {
+	return "place.stream.media.defs#sourceLivestream"
+}
+
+func (t *MediaDefs_SourceLivestream) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "place.stream.media.defs#sourceLivestream"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *MediaDefs_SourceLivestream) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}
+
 // MediaDefs_SourceTracks is a "sourceTracks" in the place.stream.media.defs schema.
 //
 // A collection of tracks representing the canonical source of a video.

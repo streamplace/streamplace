@@ -9,6 +9,7 @@ import (
 
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/moderation"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
@@ -37,7 +38,11 @@ func (s *Server) checkClipAllowed(ctx context.Context, callerDID, streamerDID, p
 // resolveClipSourceStreamer reports the source streamer DID when uri is an indexed clip,
 // or ("", true, nil) when uri is an indexed non-clip VOD, or ("", false, nil) when unindexed.
 func (s *Server) resolveClipSourceStreamer(ctx context.Context, uri string) (string, bool, error) {
-	if s.model == nil {
+	return s.resolveClipSourceStreamerDepth(ctx, uri, 0)
+}
+
+func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string, depth int) (string, bool, error) {
+	if s.model == nil || depth > 2 {
 		return "", false, nil
 	}
 	row, err := s.model.GetVideoRowByURI(ctx, uri)
@@ -47,17 +52,23 @@ func (s *Server) resolveClipSourceStreamer(ctx context.Context, uri string) (str
 	if row == nil {
 		return "", false, nil
 	}
-	if row.SourceStreamerDID != "" {
-		return row.SourceStreamerDID, true, nil
-	}
 	rec, err := row.ToRecord()
 	if err != nil {
+		if row.SourceStreamerDID != "" {
+			return row.SourceStreamerDID, true, nil
+		}
 		return "", true, err
 	}
 	if rec.Source.MediaDefs_SourceClip != nil {
 		if pURI, perr := s.normalizeURI(ctx, rec.Source.MediaDefs_SourceClip.Video); perr == nil {
+			if parentSrc, parentIndexed, serr := s.resolveClipSourceStreamerDepth(ctx, pURI.String(), depth+1); serr == nil && parentIndexed && parentSrc != "" {
+				return parentSrc, true, nil
+			}
 			return pURI.Authority().String(), true, nil
 		}
+	}
+	if row.SourceStreamerDID != "" {
+		return row.SourceStreamerDID, true, nil
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
 		if blobCID, berr := s.firstTrackBlob(ctx, rec.Source.MediaDefs_SourceTracks); berr == nil {
@@ -90,43 +101,143 @@ func (s *Server) gateClip(ctx context.Context, uri string) error {
 	return nil
 }
 
-// effectiveVideoClippingPolicy computes the governing streamer DID and clipping policy
+// effectiveVideoClippingPolicy computes the governing streamer DID and UI-level clipping policy
 // for a VOD or clip, layering the source streamer's record override on top of the S2PA manifest.
 func (s *Server) effectiveVideoClippingPolicy(ctx context.Context, ownerDID string, videoRec *placestream.Video, meta *vod.Metafile) (string, string) {
-	policy := constants.DefaultClippingPolicy
-	if meta != nil && media.IsValidClippingPolicy(meta.ClippingPolicy) {
-		policy = meta.ClippingPolicy
+	if videoRec != nil && videoRec.Source.MediaDefs_SourceClip != nil {
+		start, end := videoRec.Source.MediaDefs_SourceClip.Start, videoRec.Source.MediaDefs_SourceClip.End
+		return s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &start, &end, true)
 	}
-	if videoRec == nil {
-		return ownerDID, policy
+	return s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, nil, nil, false)
+}
+
+// effectiveVideoRangeClippingPolicy resolves the governing streamer DID and effective clipping policy
+// for a specific [startMS, endMS] range (or the entire video when strictRange is true and bounds are nil).
+// Unless the original streamer has set an explicit record-level override, every segment overlapping the
+// requested range is checked and the strictest policy wins.
+func (s *Server) effectiveVideoRangeClippingPolicy(ctx context.Context, ownerDID string, videoRec *placestream.Video, meta *vod.Metafile, startMS, endMS *int64, strictRange bool) (string, string) {
+	streamerDID, override, hasOverride := s.resolveGoverningVideoPolicy(ctx, ownerDID, videoRec, meta, 0)
+	if hasOverride {
+		return streamerDID, override
+	}
+	basePolicy := constants.DefaultClippingPolicy
+	if meta != nil && media.IsValidClippingPolicy(meta.ClippingPolicy) {
+		basePolicy = meta.ClippingPolicy
+	}
+	if meta == nil || !meta.HasSegmentClippingPolicies() {
+		return streamerDID, basePolicy
+	}
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || len(ref.Segments) == 0 {
+		return streamerDID, basePolicy
+	}
+	if !strictRange {
+		perm := ""
+		for _, seg := range ref.Segments {
+			cp := seg.ClippingPolicy
+			if !media.IsValidClippingPolicy(cp) {
+				cp = basePolicy
+			}
+			if perm == "" {
+				perm = cp
+			} else {
+				perm = vod.PermissiveClippingPolicy(perm, cp)
+			}
+		}
+		if perm != "" {
+			return streamerDID, perm
+		}
+		return streamerDID, basePolicy
+	}
+	segs, _ := filterSegments(ref.Segments, ref.Timescale, startMS, endMS)
+	if len(segs) == 0 {
+		segs = ref.Segments
+	}
+	effective := constants.DefaultClippingPolicy
+	for _, seg := range segs {
+		cp := seg.ClippingPolicy
+		if !media.IsValidClippingPolicy(cp) {
+			cp = basePolicy
+		}
+		effective = vod.RestrictiveClippingPolicy(effective, cp)
+	}
+	return streamerDID, effective
+}
+
+func (s *Server) resolveGoverningVideoPolicy(ctx context.Context, ownerDID string, videoRec *placestream.Video, meta *vod.Metafile, depth int) (string, string, bool) {
+	if videoRec == nil || depth > 2 {
+		if meta != nil && (meta.IsClip || (meta.SourceDID != "" && meta.SourceDID != ownerDID)) && meta.SourceDID != "" {
+			return meta.SourceDID, "", false
+		}
+		return ownerDID, "", false
 	}
 
 	if videoRec.Source.MediaDefs_SourceClip != nil {
-		parentOwner := ownerDID
-		var parentRec *placestream.Video
 		if pURI, err := s.normalizeURI(ctx, videoRec.Source.MediaDefs_SourceClip.Video); err == nil {
-			parentOwner = pURI.Authority().String()
+			parentOwner := pURI.Authority().String()
+			var parentRec *placestream.Video
+			var parentRow *model.Video
 			if s.model != nil {
-				parentRec, _ = s.model.GetVideoByURI(ctx, pURI.String())
+				parentRow, _ = s.model.GetVideoRowByURI(ctx, pURI.String())
+				if parentRow != nil {
+					if rec, rerr := parentRow.ToRecord(); rerr == nil {
+						parentRec = &rec
+					}
+				}
 			}
+			parentMeta := meta
+			if parentMeta == nil && parentRec != nil && parentRec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
+				if blobCID, berr := s.firstTrackBlob(ctx, parentRec.Source.MediaDefs_SourceTracks); berr == nil {
+					parentMeta, _ = s.cachedMetafile(ctx, blobCID)
+				}
+			}
+			streamer, ov, hasOv := s.resolveGoverningVideoPolicy(ctx, parentOwner, parentRec, parentMeta, depth+1)
+			if parentRow != nil && parentRow.SourceStreamerDID != "" && streamer == parentOwner && parentRow.SourceStreamerDID != parentOwner {
+				streamer = parentRow.SourceStreamerDID
+				ov = ""
+				hasOv = false
+			}
+			if !hasOv && ownerDID == streamer && videoRec.ClippingPolicy != nil && media.IsValidClippingPolicy(*videoRec.ClippingPolicy) {
+				return streamer, *videoRec.ClippingPolicy, true
+			}
+			return streamer, ov, hasOv
 		}
-		if parentRec != nil && parentRec.ClippingPolicy != nil && media.IsValidClippingPolicy(*parentRec.ClippingPolicy) {
-			policy = *parentRec.ClippingPolicy
+		if meta != nil && meta.SourceDID != "" {
+			return meta.SourceDID, "", false
 		}
-		return parentOwner, policy
+		return ownerDID, "", false
 	}
 
 	if meta != nil && (meta.IsClip || (meta.SourceDID != "" && meta.SourceDID != ownerDID)) && meta.SourceDID != "" {
 		if ownerDID == meta.SourceDID && videoRec.ClippingPolicy != nil && media.IsValidClippingPolicy(*videoRec.ClippingPolicy) {
-			policy = *videoRec.ClippingPolicy
+			return meta.SourceDID, *videoRec.ClippingPolicy, true
 		}
-		return meta.SourceDID, policy
+		return meta.SourceDID, "", false
 	}
 
 	if videoRec.ClippingPolicy != nil && media.IsValidClippingPolicy(*videoRec.ClippingPolicy) {
-		policy = *videoRec.ClippingPolicy
+		return ownerDID, *videoRec.ClippingPolicy, true
 	}
-	return ownerDID, policy
+	return ownerDID, "", false
+}
+
+func referenceMetafileTrack(meta *vod.Metafile) *vod.MetafileTrack {
+	if meta == nil {
+		return nil
+	}
+	for tid := range meta.Tracks {
+		tr := meta.Tracks[tid]
+		if tr.Type == "video" && len(tr.Segments) > 0 {
+			return &tr
+		}
+	}
+	for tid := range meta.Tracks {
+		tr := meta.Tracks[tid]
+		if len(tr.Segments) > 0 {
+			return &tr
+		}
+	}
+	return nil
 }
 
 // populateVideoClippingView enriches a hydrated VideoView with its effective clippingPolicy

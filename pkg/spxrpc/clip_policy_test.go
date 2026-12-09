@@ -178,11 +178,31 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	liveMeta.SourceDID = streamerDID
 	liveMeta.SourceSigningKey = "did:key:zLiveKey1"
 	liveMeta.IsClip = true
-	liveMeta.ClipURI = liveClipURI
 	liveMetaBytes, err := json.Marshal(liveMeta)
 	require.NoError(t, err)
 	put(vod.BlobsPrefix+"bafyliveclip.json", liveMetaBytes)
 	put(vod.BlobsPrefix+"bafyliveclip.mp4", []byte("live-clip-bytes"))
+
+	// Publishing the exact same live segment range a second time shares bafyliveclip without sharing fate when one clip is gated.
+	const (
+		secondTrackURI = "at://" + clipModDID + "/place.stream.media.track/livetrack2"
+		secondClipURI  = "at://" + clipModDID + "/place.stream.video/liveclip2"
+	)
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyliveclip", TrackId: "1", MediaType: "video"},
+		},
+	}, parse(secondTrackURI)))
+	secondLiveClipRec := placestream.Video{
+		Title:          "Mod Live Clip",
+		ClippingPolicy: &everyone,
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: secondTrackURI, Cid: "bafyref2"}},
+			},
+		},
+	}
+	require.NoError(t, m.UpsertClipVideo(ctx, secondLiveClipRec, parse(secondClipURI), streamerDID))
 
 	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
 		URI:        "at://" + streamerDID + "/place.stream.clip.gate/3lgate2",
@@ -197,4 +217,64 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	blobRec := httptest.NewRecorder()
 	err = s.HandleGetVideoBlob(s.e.NewContext(blobReq, blobRec))
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
+
+	// Ungated second clip sharing bafyliveclip still plays both playlist and blob.
+	rec, err = playlistReq(secondClipURI)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, rec.Code)
+	blobReq2 := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(clipModDID)+"&cid=bafyliveclip.m4s", nil)
+	blobRec2 := httptest.NewRecorder()
+	require.NoError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq2, blobRec2)))
+	require.Equal(t, http.StatusOK, blobRec2.Code)
+
+	// 5. Re-clipping a mod-owned live clip checks the original streamer's policy and mods, ignoring mod's clippingPolicy="everyone".
+	liveMeta.ClippingPolicy = constants.ClippingPolicyMods
+	s.evictVideoParts("bafyliveclip")
+	liveMetaBytes, err = json.Marshal(liveMeta)
+	require.NoError(t, err)
+	put(vod.BlobsPrefix+"bafyliveclip.json", liveMetaBytes)
+	reclipOfModLive := placestream.Video{
+		Title:          "Reclip of Mod Live Clip",
+		ClippingPolicy: &everyone,
+		Source: placestream.Video_Source{
+			MediaDefs_SourceClip: &placestream.MediaDefs_SourceClip{Video: secondClipURI, Start: 0, End: 1000},
+		},
+	}
+	reclipURI := "at://" + viewerDID + "/place.stream.video/reclipmod1"
+	require.NoError(t, m.UpsertVideo(ctx, reclipOfModLive, parse(reclipURI)))
+	owner, pol = s.effectiveVideoClippingPolicy(ctx, viewerDID, &reclipOfModLive, liveMeta)
+	require.Equal(t, streamerDID, owner)
+	require.Equal(t, constants.ClippingPolicyMods, pol)
+	srcDID, indexed, err := s.resolveClipSourceStreamer(ctx, reclipURI)
+	require.NoError(t, err)
+	require.True(t, indexed)
+	require.Equal(t, streamerDID, srcDID)
+
+	// 6. Mid-stream policy tightening on later segments blocks clipping/exporting the restricted range while allowing earlier segments.
+	mixedMeta := fixtureMetafile()
+	for tid, tr := range mixedMeta.Tracks {
+		for i := range tr.Segments {
+			if i == 0 {
+				tr.Segments[i].ClippingPolicy = constants.ClippingPolicyEveryone
+			} else {
+				tr.Segments[i].ClippingPolicy = constants.ClippingPolicyOff
+			}
+		}
+		mixedMeta.Tracks[tid] = tr
+	}
+	mixedMeta.ClippingPolicy = constants.ClippingPolicyEveryone
+	unoverriddenParent := placestream.Video{
+		Title: "Mixed Policy VOD",
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: trackURI, Cid: "bafyref"}},
+			},
+		},
+	}
+	var earlyStart, earlyEnd int64 = 0, 500
+	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &earlyStart, &earlyEnd, true)
+	require.Equal(t, constants.ClippingPolicyEveryone, pol)
+	var lateStart, lateEnd int64 = 0, 4000
+	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &lateStart, &lateEnd, true)
+	require.Equal(t, constants.ClippingPolicyOff, pol)
 }

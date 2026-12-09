@@ -865,11 +865,11 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.NoError(t, dmw.Complete())
 
 	draftUploadID := "draft-live-upload-1"
-	require.NoError(t, state.CreateUpload(ctx, &statedb.Upload{
-		ID:      draftUploadID,
-		RepoDID: streamerDID,
-	}))
-	require.NoError(t, state.SetUploadProcessed(ctx, draftUploadID, totalMS, draftVodCID, signingKeyDID, "{}", draftVodMeta.BlobSize))
+	siblingUploadID := "draft-live-upload-2"
+	for _, id := range []string{draftUploadID, siblingUploadID} {
+		require.NoError(t, state.CreateUpload(ctx, &statedb.Upload{ID: id, RepoDID: streamerDID}))
+		require.NoError(t, state.SetUploadProcessed(ctx, id, totalMS, draftVodCID, signingKeyDID, "{}", draftVodMeta.BlobSize))
+	}
 
 	draftCutStart := draftStarts[1].Add(100 * time.Millisecond).Format(time.RFC3339Nano)
 	draftCutEnd := draftStarts[1].Add(1800 * time.Millisecond).Format(time.RFC3339Nano)
@@ -888,6 +888,10 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	wasRedacted, err := state.IsBlobRedacted(ctx, draftVodCID)
 	require.NoError(t, err)
 	require.True(t, wasRedacted, "old unpublished draft blob CID must be marked redacted")
+	// A second draft sharing the same recording must be repointed too, not left on the deleted blob.
+	siblingUpload, err := state.GetUpload(ctx, siblingUploadID)
+	require.NoError(t, err)
+	require.Equal(t, updatedUpload.ContentCID, siblingUpload.ContentCID)
 }
 
 func clipModDIDSession(s *oatproxy.OAuthSession) *oatproxy.OAuthSession { return s }

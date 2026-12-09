@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/s3"
@@ -220,4 +221,41 @@ func TestReadVODClip(t *testing.T) {
 	}
 	require.Equal(t, 0, segmentIndexAtMS(&videoTrack, 100))
 	require.Equal(t, 1, segmentIndexAtMS(&videoTrack, 50000))
+}
+
+func TestRedactLiveSegmentsExclusiveEndKeepsBoundarySegment(t *testing.T) {
+	ctx := context.Background()
+	segs := liveSegments(t)
+	require.Len(t, segs, 2)
+
+	state, err := statedb.MakeDB(ctx, &config.CLI{DBURL: ":memory:"}, nil, nil)
+	require.NoError(t, err)
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	did := "did:plc:boundarytest"
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	t1 := t0.Add(2 * time.Second)
+	t2 := t0.Add(4 * time.Second)
+
+	allSegs := [][]byte{segs[0], segs[1], segs[0]}
+	times := []time.Time{t0, t1, t2}
+	recordObject(t, state, store, did, "live-rec/"+did+"/rec.m4s", allSegs, times)
+	mm := &media.MediaManager{}
+	for i, b := range allSegs {
+		mm.FeedLiveRenditions(ctx, did, b, times[i], true)
+	}
+	w := mm.GetLiveWindow(did)
+	require.NotNil(t, w)
+
+	// Redacting [t0, t2) must remove t0 and t1 from live HLS while keeping the boundary segment at t2.
+	count, _, err := RedactLiveSegmentsUnlocked(ctx, state, store, mm, did, t0, t2, constants.RedactModeBoth)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	for _, tid := range w.TrackIDs() {
+		tr := w.Track(tid)
+		require.Len(t, tr.Segments, 1, "track %s must retain boundary segment at t2", tid)
+		require.Equal(t, []int64{t2.UnixMilli()}, tr.Segments[0].SourceStarts)
+	}
 }

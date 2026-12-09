@@ -73,7 +73,8 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 	var livestreamURIs []string
 	var redactErr error
 
-	windowFromMs, windowToMs := fromMs, toMs
+	// RedactLiveWindow uses an inclusive [fromMs, toMs] end while redaction matches [fromMs, toMs).
+	windowFromMs, windowToMs := fromMs, toMs-1
 
 	// 1. Redact in-memory buffered segments + active livehls window.
 	if mm != nil {
@@ -204,6 +205,8 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 					continue
 				}
 				redactedStarts[seg.StartMs] = true
+				windowFromMs = min(windowFromMs, seg.StartMs)
+				windowToMs = max(windowToMs, seg.StartMs)
 				if mode == constants.RedactModeBoth {
 					continue
 				}

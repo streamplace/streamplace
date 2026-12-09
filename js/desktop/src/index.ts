@@ -86,6 +86,12 @@ if (require("electron-squirrel-startup")) {
   let tray: Tray | undefined;
   let isQuitting = false;
   let pendingShow = false;
+  const prepareQuit = () => {
+    isQuitting = true;
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+    }
+  };
 
   const gotLock = selfTest ? true : app.requestSingleInstanceLock();
   if (!gotLock) {
@@ -100,12 +106,7 @@ if (require("electron-squirrel-startup")) {
       }
     });
 
-    app.on("before-quit", () => {
-      isQuitting = true;
-      if (tray && !tray.isDestroyed()) {
-        tray.destroy();
-      }
-    });
+    app.on("before-quit", prepareQuit);
 
     app.on("ready", async () => {
       if (selfTest) {
@@ -163,7 +164,7 @@ if (require("electron-squirrel-startup")) {
     });
     const { skipNode, noUpdate } = getEnv();
     if (!noUpdate) {
-      initUpdater();
+      initUpdater(prepareQuit);
     }
     initStartOnBoot().catch((e) =>
       console.error("Failed to initialize start-on-boot", e),

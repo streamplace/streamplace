@@ -64,11 +64,16 @@ export const desktopLaunchCommand = (
   return { executable: execPath, args: ["--hidden"] };
 };
 
+const isPackagedApp = (): boolean =>
+  !getEnv().isDev && electronApp().isPackaged;
+
 // Tells obs-streamplace how to launch Desktop hidden when OBS starts first.
 export const writeDesktopLaunchConfig = async (
   configDir: string = obsConfigDir(),
   cmd: LaunchCommand = desktopLaunchCommand(),
-): Promise<string> => {
+  packaged: boolean = isPackagedApp(),
+): Promise<string | null> => {
+  if (!packaged) return null;
   const dir = join(configDir, "plugin_config", "obs-streamplace");
   const file = join(dir, "desktop.json");
   await mkdir(dir, { recursive: true });
@@ -105,9 +110,46 @@ const windowsLoginItemOpts = () => {
   return { path: cmd.executable, args: cmd.args };
 };
 
+const isDesktopEntryDisabled = (content: string): boolean =>
+  /^\s*(?:Hidden\s*=\s*true|X-GNOME-Autostart-enabled\s*=\s*false)\s*$/im.test(
+    content,
+  );
+
+export const isLinuxAutostartEnabled = async (
+  file: string = linuxAutostartPath(),
+): Promise<boolean> => {
+  try {
+    const content = await readFile(file, "utf8");
+    return !isDesktopEntryDisabled(content);
+  } catch {
+    return false;
+  }
+};
+
+export const refreshLinuxAutostart = async (
+  executable: string,
+  file: string = linuxAutostartPath(),
+): Promise<boolean> => {
+  let existing: string;
+  try {
+    existing = await readFile(file, "utf8");
+  } catch {
+    return false;
+  }
+  if (isDesktopEntryDisabled(existing)) {
+    return false;
+  }
+  const desired = formatDesktopEntry(executable);
+  if (existing === desired) {
+    return false;
+  }
+  await writeFile(file, desired);
+  return true;
+};
+
 export const getStartOnBoot = async (): Promise<boolean> => {
   if (process.platform === "linux") {
-    return existsSync(linuxAutostartPath());
+    return isLinuxAutostartEnabled();
   }
   if (process.platform === "win32") {
     return electronApp().getLoginItemSettings(windowsLoginItemOpts())
@@ -143,10 +185,16 @@ export const setStartOnBoot = async (enabled: boolean): Promise<boolean> => {
   return getStartOnBoot();
 };
 
-// Enables start-on-boot once on first packaged launch; respects user changes after.
+// Enables start-on-boot once on first packaged launch; respects user changes
+// after, while keeping Linux AppImage paths up to date when still enabled.
 export const initStartOnBoot = async (): Promise<void> => {
-  if (getEnv().isDev) return;
+  if (!isPackagedApp()) return;
   const settings = await readSettings();
-  if (settings.startOnBoot !== undefined) return;
-  await setStartOnBoot(true);
+  if (settings.startOnBoot === undefined) {
+    await setStartOnBoot(true);
+    return;
+  }
+  if (settings.startOnBoot && process.platform === "linux") {
+    await refreshLinuxAutostart(desktopLaunchCommand("linux").executable);
+  }
 };

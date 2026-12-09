@@ -119,7 +119,10 @@ static void install_service_entry(void)
 static float service_elapsed;
 static atomic_bool service_pending;
 static atomic_bool service_stopped;
-static atomic_bool desktop_launch_active;
+static pthread_mutex_t desktop_launch_mutex;
+static pthread_t desktop_launch_tid;
+static bool desktop_launch_joinable;
+static bool desktop_launch_running;
 
 #ifdef _WIN32
 static wchar_t *utf8_to_wide(const char *s)
@@ -318,6 +321,8 @@ bool sp_launch_desktop_hidden(const char *server_url)
 		return false;
 	if (http_is_reachable(server_url, 500))
 		return true;
+	if (atomic_load(&service_stopped))
+		return false;
 	if (launch_from_config())
 		return true;
 	if (launch_from_default_path())
@@ -334,7 +339,9 @@ static void *desktop_launch_thread(void *arg)
 	if (!atomic_load(&service_stopped))
 		sp_launch_desktop_hidden(server);
 	free(server);
-	atomic_store(&desktop_launch_active, false);
+	pthread_mutex_lock(&desktop_launch_mutex);
+	desktop_launch_running = false;
+	pthread_mutex_unlock(&desktop_launch_mutex);
 	return NULL;
 }
 
@@ -351,15 +358,25 @@ static void maybe_launch_desktop(void *unused)
 	const char *server = obs_data_get_string(settings, "server");
 	if (is_streamplace) {
 		const char *target = (server && *server) ? server : "http://127.0.0.1:39090";
-		if (http_is_loopback_url(target) && !atomic_exchange(&desktop_launch_active, true)) {
-			char *copy = strdup(target);
-			pthread_t tid;
-			if (!copy || pthread_create(&tid, NULL, desktop_launch_thread, copy) != 0) {
-				free(copy);
-				atomic_store(&desktop_launch_active, false);
-			} else {
-				pthread_detach(tid);
+		if (http_is_loopback_url(target)) {
+			pthread_mutex_lock(&desktop_launch_mutex);
+			if (!atomic_load(&service_stopped) && !desktop_launch_running) {
+				if (desktop_launch_joinable) {
+					pthread_join(desktop_launch_tid, NULL);
+					desktop_launch_joinable = false;
+				}
+				char *copy = strdup(target);
+				if (copy) {
+					desktop_launch_running = true;
+					if (pthread_create(&desktop_launch_tid, NULL, desktop_launch_thread, copy) == 0) {
+						desktop_launch_joinable = true;
+					} else {
+						desktop_launch_running = false;
+						free(copy);
+					}
+				}
 			}
+			pthread_mutex_unlock(&desktop_launch_mutex);
 		}
 	}
 	obs_data_release(settings);
@@ -425,6 +442,10 @@ static void service_event(enum obs_frontend_event event, void *unused)
 
 bool obs_module_load(void)
 {
+	atomic_store(&service_stopped, false);
+	desktop_launch_joinable = false;
+	desktop_launch_running = false;
+	pthread_mutex_init(&desktop_launch_mutex, NULL);
 	http_init();
 	obs_register_output(&streamplace_output_info);
 	do_log(LOG_INFO, "loaded version %s", PLUGIN_VERSION);
@@ -440,8 +461,23 @@ void obs_module_post_load(void)
 
 void obs_module_unload(void)
 {
+	pthread_t tid;
+	bool join = false;
+
 	atomic_store(&service_stopped, true);
 	obs_remove_tick_callback(service_tick, NULL);
 	obs_frontend_remove_event_callback(service_event, NULL);
+
+	pthread_mutex_lock(&desktop_launch_mutex);
+	if (desktop_launch_joinable) {
+		tid = desktop_launch_tid;
+		desktop_launch_joinable = false;
+		join = true;
+	}
+	pthread_mutex_unlock(&desktop_launch_mutex);
+
+	if (join)
+		pthread_join(tid, NULL);
+	pthread_mutex_destroy(&desktop_launch_mutex);
 	http_free();
 }

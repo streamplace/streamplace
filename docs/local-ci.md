@@ -196,6 +196,12 @@ before using the same publisher as the host command. Registry credentials are
 not forwarded across origin-changing redirects. Existing GitLab releases and
 other distribution jobs remain enabled.
 
+On branch and release-tag pipelines, `make ci-check-release-atproto` checks the
+uploaded package inventory for unknown or missing files without downloading
+artifacts or using PDS credentials. OBS plugin archives are used to build the
+desktop app, which already bundles the plugin; they are not published as
+separate ATProto downloads.
+
 The lower-level Node publisher can also run directly on a host with workspace
 dependencies installed; `node js/streamplace/scripts/release.mjs` prints its
 required flags. Unlike the Make wrappers, it publishes the supplied subset of

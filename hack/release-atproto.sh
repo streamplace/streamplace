@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# Build + publish, publish an existing artifact directory, or collect the exact
-# GitLab package version + publish. See the release-atproto Make targets.
+# Build/publish artifacts or check/publish the exact GitLab package version.
+# See the release-atproto Make targets.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 MODE="${1:-publish}"
-case "$MODE" in build|publish|ci) ;; *) echo "unknown release mode: $MODE" >&2; exit 1 ;; esac
+case "$MODE" in
+  ci|check) CI_MODE=1 ;;
+  build|publish) CI_MODE=0 ;;
+  *) echo "unknown release mode: $MODE" >&2; exit 1 ;;
+esac
 
 # Check before starting the builder or an expensive make all. Secrets stay in
 # the environment, not Make recipes, CLI arguments, or diagnostic output.
-if [ "${RELEASE_DRY_RUN:-0}" != "1" ]; then
+if [ "$MODE" != check ] && [ "${RELEASE_DRY_RUN:-0}" != "1" ]; then
   : "${SP_RELEASE_PDS:?set SP_RELEASE_PDS to the publishing PDS URL}"
   : "${SP_RELEASE_PASSWORD:?set SP_RELEASE_PASSWORD to the publishing app password}"
 fi
-if [ "$MODE" = ci ]; then
+if [ "$CI_MODE" = 1 ]; then
   : "${CI_API_V4_URL:?CI_API_V4_URL is required}"
   : "${CI_PROJECT_ID:?CI_PROJECT_ID is required}"
   : "${CI_JOB_TOKEN:?CI_JOB_TOKEN is required}"
@@ -44,7 +48,7 @@ fi
 
 # CI already has its configured build environment. Kubernetes runners need not
 # expose Docker/Podman marker files, and publishing does not need nested Docker.
-if [ "$MODE" = ci ]; then
+if [ "$CI_MODE" = 1 ]; then
   CONTAINER=""
   run() { "$@"; }
 else
@@ -89,7 +93,10 @@ export STREAMPLACE_VERSION_OVERRIDE="$VERSION"
 # A Make VERSION= override must also reach Go/Expo/Forge and recursive makes.
 export VERSION
 
-ARTIFACTS="$(realpath "${RELEASE_ARTIFACTS:-bin}")"
+ARTIFACTS=""
+if [ "$CI_MODE" = 0 ]; then
+  ARTIFACTS="$(realpath "${RELEASE_ARTIFACTS:-bin}")"
+fi
 if [ "$MODE" = build ] && [ "$ARTIFACTS" != "$REPO/bin" ]; then
   echo "release-atproto builds into bin; use publish-atproto for an existing artifact directory" >&2
   exit 1
@@ -101,7 +108,7 @@ fi
 
 # Only the publishing/collection process receives these additional variables.
 PASS_ENV=(SP_RELEASE_PDS SP_RELEASE_DID SP_RELEASE_IDENTIFIER SP_RELEASE_PASSWORD)
-if [ "$MODE" = ci ]; then
+if [ "$CI_MODE" = 1 ]; then
   PASS_ENV+=(CI_API_V4_URL CI_PROJECT_ID CI_JOB_TOKEN CI_COMMIT_TAG CI_COMMIT_BRANCH)
 fi
 
@@ -109,7 +116,7 @@ fi
 # exact-version candidates, never signing inputs, directories, or symlinks.
 STAGED_INPUT=""
 trap 'if [ -n "$STAGED_INPUT" ]; then rm -rf "$STAGED_INPUT"; fi' EXIT
-if [ "$MODE" != ci ] && [ -n "$CONTAINER" ] && [[ "$ARTIFACTS" != "$PARENT"/* ]]; then
+if [ "$CI_MODE" = 0 ] && [ -n "$CONTAINER" ] && [[ "$ARTIFACTS" != "$PARENT"/* ]]; then
   mkdir -p .build
   STAGED_INPUT="$(mktemp -d "$REPO/.build/release-input.XXXXXX")"
   shopt -s nullglob

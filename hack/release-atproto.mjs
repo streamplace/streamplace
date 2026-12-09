@@ -48,6 +48,16 @@ const isNupkg = (name) =>
   /^[0-9a-f]{40}\.nupkg$/.test(
     name.slice(`${desktopPrefix}windows-amd64.`.length),
   );
+// GitLab transports these archives to Forge; the desktop apps already bundle them.
+const registryHelpers = new Set(
+  [
+    "linux-amd64.tar.gz",
+    "linux-arm64.tar.gz",
+    "darwin-amd64.tar.gz",
+    "darwin-arm64.tar.gz",
+    "windows-amd64.zip",
+  ].map((target) => `obs-streamplace-${version}-${target}`),
+);
 const isHelper = (name) => isReleaseBuildHelper(name, version);
 const isMatching = (name) => Boolean(releaseProjectForFile(name, version));
 const fail = (message) => {
@@ -114,7 +124,7 @@ async function list(url) {
   }
 }
 
-async function collect(destination) {
+async function packageInventory() {
   const api = new URL(process.env.CI_API_V4_URL);
   if (
     !["https:", "http:"].includes(api.protocol) ||
@@ -144,13 +154,13 @@ async function collect(destination) {
       `${project}/packages/${pkg.id}/package_files`,
     )) {
       const name = file.file_name;
-      if (
-        typeof name !== "string" ||
-        path.basename(name) !== name ||
-        !isMatching(name)
-      )
-        fail("unexpected file in exact-version GitLab package");
-      if (isHelper(name)) continue;
+      if (typeof name !== "string" || path.basename(name) !== name)
+        fail(`invalid GitLab package filename: ${JSON.stringify(name)}`);
+      if (registryHelpers.has(name) || isHelper(name)) continue;
+      if (!isMatching(name))
+        fail(
+          `unexpected file in exact-version GitLab package: ${JSON.stringify(name)}`,
+        );
       if (!known.has(name) && !isNupkg(name))
         fail(`unknown release deliverable: ${name}`);
       if (
@@ -169,11 +179,16 @@ async function collect(destination) {
       files.set(name, file);
     }
   }
+  validateDeliverables(files);
+  const url = `${project}/packages/generic/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}`;
+  return { url, files };
+}
+
+async function download({ url, files }, destination) {
   for (const [name, file] of [...files].sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
-    const url = `${project}/packages/generic/${encodeURIComponent(packageName)}/${encodeURIComponent(version)}/${encodeURIComponent(name)}`;
-    const response = await request(url);
+    const response = await request(`${url}/${encodeURIComponent(name)}`);
     const output = path.join(destination, name);
     await pipeline(
       Readable.fromWeb(response.body),
@@ -216,27 +231,38 @@ async function stage(source, destination) {
     await copyFile(file, path.join(destination, name));
     staged.add(name);
   }
-  const expected = [...required];
-  if (mode === "build" && macHost) expected.push(ios);
-  const missing = expected.filter((name) => !staged.has(name));
-  if (missing.length)
-    fail(`missing required release deliverables:\n  ${missing.join("\n  ")}`);
-  if ([...staged].filter(isNupkg).length !== 1)
-    fail("expected exactly one current Windows nupkg");
+  validateDeliverables(staged, mode === "build" && Boolean(macHost));
   if (!staged.has(ios))
     console.error(
       "iOS skipped: no macOS producer/archive (the GitLab iOS job is disabled).",
     );
 }
 
+function validateDeliverables(names, requireIos = false) {
+  const missing = required.filter((name) => !names.has(name));
+  if (requireIos && !names.has(ios)) missing.push(ios);
+  if (missing.length)
+    fail(`missing required release deliverables:\n  ${missing.join("\n  ")}`);
+  if ([...names.keys()].filter(isNupkg).length !== 1)
+    fail("expected exactly one current Windows nupkg");
+}
+
 let temporary;
-try {
+async function main() {
+  const registry =
+    mode === "ci" || mode === "check" ? await packageInventory() : undefined;
+  if (mode === "check") {
+    console.log(
+      `GitLab package ${version}: ${registry.files.size} deliverables`,
+    );
+    return;
+  }
   temporary = await mkdtemp(path.join(tmpdir(), "streamplace-release-"));
   let source = path.resolve(directory);
-  if (mode === "ci") {
+  if (registry) {
     source = path.join(temporary, "downloads");
     await mkdir(source);
-    await collect(source);
+    await download(registry, source);
   }
   const artifacts = path.join(temporary, "artifacts");
   await mkdir(artifacts);
@@ -260,6 +286,10 @@ try {
     child.on("exit", (status, signal) => resolve(signal ? 1 : status));
   });
   process.exitCode = code;
+}
+
+try {
+  await main();
 } catch (error) {
   console.error(`release-atproto: ${error.message}`);
   process.exitCode = 1;

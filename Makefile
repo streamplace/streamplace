@@ -633,7 +633,7 @@ all:
 # ATProto publishing is separate from `release` (the lerna version-cut target).
 # VERSION= (or RELEASE_VERSION=) overrides the version across every producer.
 # RELEASE_ARTIFACTS defaults to bin; RELEASE_DRY_RUN=1 previews without PDS auth.
-.PHONY: release-atproto publish-atproto ci-release-atproto
+.PHONY: release-atproto publish-atproto ci-release-atproto ci-check-release-atproto
 release-atproto:
 	bash hack/release-atproto.sh build
 
@@ -642,6 +642,9 @@ publish-atproto:
 
 ci-release-atproto:
 	bash hack/release-atproto.sh ci
+
+ci-check-release-atproto:
+	bash hack/release-atproto.sh check
 
 # Split build/sign workflow: build the macOS inputs here, sign them wherever
 # the Developer ID certificate lives, then publish from bin/.

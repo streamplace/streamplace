@@ -88,6 +88,7 @@ export function NativeVideo(props?: {
   const setPlayerWidth = usePlayerStore((x) => x.setPlayerWidth);
   const setPlayerHeight = usePlayerStore((x) => x.setPlayerHeight);
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
+  const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
   const setDuration = usePlayerStore((x) => x.setDuration);
   const setBufferedEnd = usePlayerStore((x) => x.setBufferedEnd);
   const setSeekTo = usePlayerStore((x) => x.setSeekTo);
@@ -182,6 +183,24 @@ export function NativeVideo(props?: {
   }, [mode, player, setPlayTime, setDuration, setBufferedEnd]);
 
   useEffect(() => {
+    if (mode !== "vod" || status !== PlayerStatus.PLAYING) return;
+    setObservePlayhead((onTime) => {
+      onTime(player.currentTime);
+      // Expo samples on the player thread; reading currentTime from JS on
+      // every frame would synchronously block on Android's main thread.
+      const sub = player.addListener("timeUpdate", ({ currentTime }) =>
+        onTime(currentTime),
+      );
+      player.timeUpdateEventInterval = 1 / 60;
+      return () => {
+        sub.remove();
+        player.timeUpdateEventInterval = 0;
+      };
+    });
+    return () => setObservePlayhead(undefined);
+  }, [mode, player, setObservePlayhead, status]);
+
+  useEffect(() => {
     setSeekTo((time) => {
       endedRef.current = false;
       player.currentTime = time;
@@ -248,8 +267,16 @@ export function NativeVideo(props?: {
     subs.push(
       player.addListener("playingChange", ({ isPlaying }) => {
         if (isPlaying) {
+          if (mode === "vod") {
+            const duration = player.duration;
+            if (Number.isFinite(duration) && duration > 0)
+              setDuration(duration);
+          }
           setStatus(PlayerStatus.PLAYING);
         } else {
+          if (mode === "vod" && !endedRef.current) {
+            setPlayTime(player.currentTime);
+          }
           setStatus(
             mode === "vod" &&
               (endedRef.current || player.status === "readyToPlay")
@@ -269,7 +296,7 @@ export function NativeVideo(props?: {
         sub.remove();
       }
     };
-  }, [player, playerEvent, setStatus, spurl, mode, setPlayTime]);
+  }, [player, playerEvent, setStatus, spurl, mode, setPlayTime, setDuration]);
 
   return (
     <>

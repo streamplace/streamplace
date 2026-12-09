@@ -148,6 +148,7 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
 
     playTime: 0,
     setPlayTime: (playTime: number) => set(() => ({ playTime })),
+    setObservePlayhead: (observePlayhead) => set({ observePlayhead }),
     seekTo: (time: number) =>
       set((state) => {
         const ref = state.videoRef;

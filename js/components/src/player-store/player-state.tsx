@@ -127,6 +127,10 @@ export interface PlayerState {
   /** Report playback progress; use seekTo to request a seek. */
   setPlayTime: (playTime: number) => void;
 
+  /** Observe the playback clock for the visible seek bar, without updating the store every frame. */
+  observePlayhead?: (onTime: (time: number) => void) => () => void;
+  setObservePlayhead: (observe: PlayerState["observePlayhead"]) => void;
+
   /** Seek the video element to a specific time */
   seekTo: (time: number) => void;
   setSeekTo: (fn: (time: number) => void) => void;

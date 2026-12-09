@@ -474,6 +474,7 @@ export function DesktopUi({
             setShowChat={setIsChatOpen || undefined}
             onMenuOpenChange={setSettingsOpen}
             onScrubbingChange={setScrubbing}
+            visible={isControlsVisible}
           />
         </Gradient>
       </Animated.View>

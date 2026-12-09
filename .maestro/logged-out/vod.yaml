@@ -74,3 +74,23 @@ appId: ${APP_ID}
     path: vod-seek-track
     cropOn:
       text: "Playback position"
+# Resuming moves the position forward from the drag target, not from the old
+# playback sample.
+- tapOn:
+    text: "^Play$"
+    waitToSettleTimeoutMs: 500
+- retry:
+    maxRetries: 2
+    commands:
+      - runFlow:
+          when:
+            notVisible: "Pause"
+          commands:
+            - tapOn:
+                point: 50%,20%
+                waitToSettleTimeoutMs: 500
+      - extendedWaitUntil:
+          visible:
+            text: "^(?!${output.scrubbedTo}$)(6:[0-5][0-9]|7:0[0-9])$"
+            leftOf: "/"
+          timeout: 5000

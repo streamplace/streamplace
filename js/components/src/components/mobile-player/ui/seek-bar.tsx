@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import {
   Image,
   KeyDownEvent,
@@ -14,6 +14,11 @@ import {
   useSimultaneousGestures,
   useTapGesture,
 } from "react-native-gesture-handler";
+import Animated, {
+  useAnimatedStyle,
+  useDerivedValue,
+  useSharedValue,
+} from "react-native-reanimated";
 import {
   borderAlphas,
   borderRadius,
@@ -33,9 +38,9 @@ import { Text, useTheme } from "../../ui";
 import { formatTime } from "./format-time";
 
 const TRACK_HEIGHT = spacing[1];
-const TRACK_HEIGHT_ACTIVE = spacing[2];
+const TRACK_HEIGHT_ACTIVE = spacing[4];
 const THUMB_SIZE = spacing[3];
-const THUMB_SIZE_ACTIVE = spacing[4];
+const THUMB_SIZE_ACTIVE = spacing[6];
 const EDGE_SNAP = spacing[2];
 const PREVIEW_MAX_WIDTH = 160;
 const PREVIEW_MAX_HEIGHT = 120;
@@ -154,16 +159,19 @@ function useVodStoryboard(
 export function SeekBar({
   onScrubbingChange,
   storyboard: storyboardProp,
+  visible = true,
 }: {
   onScrubbingChange?: (active: boolean) => void;
   storyboard?: VodStoryboard | null;
+  visible?: boolean;
 }) {
   const mode = usePlayerStore((x) => x.mode);
   const src = usePlayerStore((x) => x.src);
-  const playTime = usePlayerStore((x) => x.playTime);
+  const playTime = usePlayerStore((x) => (x.mode === "vod" ? x.playTime : 0));
   const duration = usePlayerStore((x) => x.duration);
   const bufferedEnd = usePlayerStore((x) => x.bufferedEnd);
   const seekTo = usePlayerStore((x) => x.seekTo);
+  const observePlayhead = usePlayerStore((x) => x.observePlayhead);
   const { theme } = useTheme();
   const storyboard = useVodStoryboard(mode, src, storyboardProp);
 
@@ -172,6 +180,34 @@ export function SeekBar({
   const [scrubTime, setScrubTime] = useState(0);
   const [hoverX, setHoverX] = useState<number | null>(null);
   const [previewWidth, setPreviewWidth] = useState(0);
+
+  const isActive = scrubbing || hoverX !== null;
+  const trackHeight = isActive ? TRACK_HEIGHT_ACTIVE : TRACK_HEIGHT;
+  const thumbSize = isActive ? THUMB_SIZE_ACTIVE : THUMB_SIZE;
+  const visualTime = useSharedValue(playTime);
+  const observe =
+    mode === "vod" && duration > 0 && visible && !scrubbing
+      ? observePlayhead
+      : undefined;
+  useLayoutEffect(() => {
+    return observe?.((time) => {
+      visualTime.value = time;
+    });
+  }, [observe, visualTime]);
+  useLayoutEffect(() => {
+    if (!observePlayhead) visualTime.value = playTime;
+  }, [observePlayhead, playTime, visualTime]);
+  const progress = useDerivedValue(() => {
+    const time = scrubbing ? scrubTime : visualTime.value;
+    return duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
+  });
+  const progressStyle = useAnimatedStyle(() => ({
+    width: `${progress.value * 100}%`,
+  }));
+  const seek = (time: number) => {
+    visualTime.value = time;
+    seekTo(time);
+  };
 
   // Full-bleed bar with a small magnetic snap margin at both ends so hitting
   // 0:00 or the end doesn't require pixel-exact aim at x=0 or x=width.
@@ -194,7 +230,7 @@ export function SeekBar({
       setScrubTime(timeAt(e.x));
     },
     onDeactivate: (e) => {
-      if (!e.canceled) seekTo(timeAt(e.x));
+      if (!e.canceled) seek(timeAt(e.x));
     },
     onFinalize: () => {
       setScrubbing(false);
@@ -205,7 +241,7 @@ export function SeekBar({
   const tap = useTapGesture({
     runOnJS: true,
     onDeactivate: (e) => {
-      if (!e.canceled) seekTo(timeAt(e.x));
+      if (!e.canceled) seek(timeAt(e.x));
       onScrubbingChange?.(false);
     },
   });
@@ -233,12 +269,8 @@ export function SeekBar({
   }
 
   const current = scrubbing ? scrubTime : playTime;
-  const progressPct = Math.max(0, Math.min(1, current / duration)) * 100;
   const bufferedPct = Math.max(0, Math.min(1, bufferedEnd / duration)) * 100;
 
-  const isActive = scrubbing || hoverX !== null;
-  const trackHeight = isActive ? TRACK_HEIGHT_ACTIVE : TRACK_HEIGHT;
-  const thumbSize = isActive ? THUMB_SIZE_ACTIVE : THUMB_SIZE;
   const showPreview = activeSpan > 0 && isActive;
   const previewTime = scrubbing
     ? scrubTime
@@ -258,16 +290,6 @@ export function SeekBar({
       previewCenterX - effectivePreviewWidth / 2,
     ),
   );
-  const thumbLeft =
-    containerWidth > 0
-      ? Math.max(
-          0,
-          Math.min(
-            containerWidth - thumbSize,
-            (progressPct / 100) * containerWidth - thumbSize / 2,
-          ),
-        )
-      : 0;
   const webTransition =
     Platform.OS === "web"
       ? ({
@@ -389,7 +411,7 @@ export function SeekBar({
                   return;
               }
               event.preventDefault();
-              seekTo(Math.max(0, Math.min(duration, time)));
+              seek(Math.max(0, Math.min(duration, time)));
               onScrubbingChange?.(false);
             },
           })}
@@ -397,7 +419,7 @@ export function SeekBar({
           onAccessibilityAction={({ nativeEvent: { actionName } }) => {
             if (actionName !== "increment" && actionName !== "decrement")
               return;
-            seekTo(
+            seek(
               Math.max(
                 0,
                 Math.min(
@@ -450,31 +472,36 @@ export function SeekBar({
                 }}
               />
             )}
-            <View
+            <Animated.View
               testID="seek-bar-progress"
-              style={{
-                position: "absolute",
-                top: 0,
-                bottom: 0,
-                left: 0,
-                width: `${progressPct}%`,
-                backgroundColor: theme.colors.primary,
-              }}
-            />
-            <View
               style={[
                 {
                   position: "absolute",
-                  top: -(thumbSize - trackHeight) / 2,
-                  left: thumbLeft,
-                  width: thumbSize,
-                  height: thumbSize,
-                  borderRadius: borderRadius.full,
-                  backgroundColor: colors.white,
+                  top: 0,
+                  bottom: 0,
+                  left: 0,
+                  backgroundColor: theme.colors.primary,
                 },
-                webTransition,
+                progressStyle,
               ]}
-            />
+            >
+              <View
+                testID="seek-bar-thumb"
+                style={[
+                  {
+                    position: "absolute",
+                    top: -(thumbSize - trackHeight) / 2,
+                    right: 0,
+                    width: thumbSize,
+                    height: thumbSize,
+                    transform: [{ translateX: "50%" }],
+                    borderRadius: borderRadius.full,
+                    backgroundColor: colors.white,
+                  },
+                  webTransition,
+                ]}
+              />
+            </Animated.View>
           </View>
         </View>
       </GestureDetector>

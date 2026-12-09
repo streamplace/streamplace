@@ -116,14 +116,35 @@ async function render(children?: ReactNode) {
 }
 
 it("keeps an intentional recording pause distinct from buffering and resumes", async () => {
+  vi.useFakeTimers();
   await render();
   expect(store.getState().status).toBe("playing");
+  expect(store.getState().duration).toBe(60);
+  native.player.currentTime = 12.125;
   await act(async () => store.getState().togglePlayPause());
   expect(native.player.playing).toBe(false);
   expect(store.getState().status).toBe("pause");
+  expect(store.getState().playTime).toBe(12.125);
   await act(async () => store.getState().togglePlayPause());
   expect(native.player.playing).toBe(true);
   expect(store.getState().status).toBe("playing");
+});
+
+it("reports the native playhead immediately and between store updates", async () => {
+  vi.useFakeTimers();
+  await render();
+  native.player.currentTime = 0.025;
+  const positions: number[] = [];
+  const unsubscribe = store.getState().observePlayhead!((time) =>
+    positions.push(time),
+  );
+  try {
+    native.player.emit("timeUpdate", { currentTime: 0.05 });
+    native.player.emit("timeUpdate", { currentTime: 0.075 });
+    expect(positions).toEqual([0.025, 0.05, 0.075]);
+  } finally {
+    unsubscribe();
+  }
 });
 
 it("keeps live playback waiting when the native player stops", async () => {

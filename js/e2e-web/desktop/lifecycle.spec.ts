@@ -20,7 +20,8 @@ test("tray close-to-hide, custom titlebar, start on boot, OBS launch config, and
   );
   expect(dragRegion.trim()).toBe("drag");
 
-  // OBS plugin launch config points back to Desktop with --hidden.
+  // Unpackaged/dev launches skip writing OBS's desktop.json so they don't
+  // clobber an installed Desktop path with bare Electron.
   const configHome = await app.evaluate(() => process.env.XDG_CONFIG_HOME!);
   const launchCfgPath = join(
     configHome,
@@ -29,16 +30,7 @@ test("tray close-to-hide, custom titlebar, start on boot, OBS launch config, and
     "obs-streamplace",
     "desktop.json",
   );
-  await expect
-    .poll(async () =>
-      JSON.parse(await readFile(launchCfgPath, "utf8").catch(() => "null")),
-    )
-    .toEqual(
-      expect.objectContaining({
-        executable: expect.any(String),
-        args: ["--hidden"],
-      }),
-    );
+  expect(existsSync(launchCfgPath)).toBe(false);
 
   // Start-on-boot toggle writes and deletes the Linux XDG autostart entry.
   const autostartFile = join(

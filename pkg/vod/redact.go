@@ -32,12 +32,26 @@ var ErrRedactAllSegments = errors.New("cannot excise every segment of the video;
 // of streamerDID whose time span overlaps [from, to], across both RAM buffers and completed
 // live-rec/ recording objects in store.
 func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store blob.Store, mm *media.MediaManager, streamerDID string, from, to time.Time, mode string) (int, error) {
+	if state != nil {
+		unlock, err := state.GetNamedLock("media-redact:" + streamerDID)
+		if err != nil {
+			return 0, fmt.Errorf("acquire redaction lock: %w", err)
+		}
+		defer unlock()
+	}
+	count, _, err := RedactLiveSegmentsUnlocked(ctx, state, store, mm, streamerDID, from, to, mode)
+	return count, err
+}
+
+// RedactLiveSegmentsUnlocked performs RedactLiveSegments when the caller already holds
+// the per-streamer "media-redact:<did>" lock, also returning any affected livestream URIs.
+func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, store blob.Store, mm *media.MediaManager, streamerDID string, from, to time.Time, mode string) (int, []string, error) {
 	if !isValidRedactMode(mode) {
-		return 0, fmt.Errorf("invalid redaction mode %q", mode)
+		return 0, nil, fmt.Errorf("invalid redaction mode %q", mode)
 	}
 	fromMs, toMs := from.UnixMilli(), to.UnixMilli()
 	if toMs <= fromMs {
-		return 0, fmt.Errorf("end must be after start")
+		return 0, nil, fmt.Errorf("end must be after start")
 	}
 
 	var cert, keyPEM []byte
@@ -49,11 +63,13 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 			cert, keyPEM, err = media.EphemeralRedactionSigner()
 		}
 		if err != nil {
-			return 0, fmt.Errorf("prepare redaction signer: %w", err)
+			return 0, nil, fmt.Errorf("prepare redaction signer: %w", err)
 		}
 	}
 
 	redactedStarts := map[int64]bool{}
+	seenLivestreams := map[string]bool{}
+	var livestreamURIs []string
 	var redactErr error
 
 	// 1. Redact in-memory buffered segments + active livehls window.
@@ -89,7 +105,7 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 					}
 					repl, rerr := media.RedactCanonicalSegment(ctx, seg.Data, mode, streamerDID, cert, keyPEM)
 					if rerr != nil {
-						return 0, rerr
+						return 0, nil, rerr
 					}
 					redactedCache[ms] = repl
 				}
@@ -112,7 +128,7 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 	if state != nil && store != nil {
 		objs, err := state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
 		if err != nil {
-			return 0, fmt.Errorf("list live recordings: %w", err)
+			return 0, nil, fmt.Errorf("list live recordings: %w", err)
 		}
 		for _, obj := range objs {
 			if len(obj.Segments) == 0 {
@@ -146,13 +162,17 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 			if !objMatches {
 				continue
 			}
+			if obj.LivestreamURI != "" && !seenLivestreams[obj.LivestreamURI] {
+				seenLivestreams[obj.LivestreamURI] = true
+				livestreamURIs = append(livestreamURIs, obj.LivestreamURI)
+			}
 
 			r, err := store.Open(ctx, obj.Key)
 			if err != nil {
 				if errors.Is(err, blob.ErrNotFound) {
 					continue
 				}
-				return 0, fmt.Errorf("open recording %s: %w", obj.Key, err)
+				return 0, nil, fmt.Errorf("open recording %s: %w", obj.Key, err)
 			}
 
 			var newSegs []s3.RecordedSegment
@@ -160,7 +180,7 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 			w, err := store.NewWriter(ctx, newKey, "video/iso.segment")
 			if err != nil {
 				_ = r.Close()
-				return 0, fmt.Errorf("open redacted writer: %w", err)
+				return 0, nil, fmt.Errorf("open redacted writer: %w", err)
 			}
 
 			var curOff int64
@@ -205,29 +225,31 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 			_ = r.Close()
 			if redactErr != nil {
 				_ = w.Abort()
-				return 0, redactErr
+				return 0, nil, redactErr
 			}
 
 			if len(newSegs) == 0 {
 				_ = w.Abort()
-				if err := store.Delete(ctx, obj.Key); err != nil {
-					return 0, err
+				if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil {
+					return 0, nil, fmt.Errorf("delete recording index %s: %w", obj.ID, err)
 				}
-				if err := state.DeleteS3Segment(ctx, obj.ID); err != nil {
-					return 0, err
+				if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+					return 0, nil, fmt.Errorf("delete redacted recording %s: %w", obj.Key, err)
 				}
 				continue
 			}
 
 			if err := w.Complete(); err != nil {
 				_ = w.Abort()
-				return 0, fmt.Errorf("complete redacted recording: %w", err)
+				return 0, nil, fmt.Errorf("complete redacted recording: %w", err)
 			}
-			if err := state.UpdateS3SegmentObject(ctx, obj.ID, newKey, newSize, newSegs); err != nil {
+			if err := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, obj.Key, newKey, newSize, newSegs); err != nil {
 				_ = store.Delete(ctx, newKey)
-				return 0, fmt.Errorf("update recording index: %w", err)
+				return 0, nil, fmt.Errorf("update recording index: %w", err)
 			}
-			_ = store.Delete(ctx, obj.Key)
+			if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+				return 0, nil, fmt.Errorf("delete superseded recording %s: %w", obj.Key, err)
+			}
 			if mm != nil {
 				mm.RedactLiveWindow(streamerDID, fromMs, toMs, mode == constants.RedactModeBoth)
 			}
@@ -235,9 +257,9 @@ func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store bl
 	}
 
 	if len(redactedStarts) == 0 {
-		return 0, ErrClipNotFound
+		return 0, nil, ErrClipNotFound
 	}
-	return len(redactedStarts), nil
+	return len(redactedStarts), livestreamURIs, nil
 }
 
 // RedactVODInput carries the resolved root VOD record and original-timeline millisecond bounds to redact.
@@ -262,6 +284,8 @@ type RedactVODResult struct {
 	VideoRecord      *placestream.Video
 	Tracks           []PublishedTrack
 	BlobSize         int64
+	WallStartMs      *int64
+	WallEndMs        *int64
 }
 
 // RedactVOD rewrites a root sourceTracks VOD blob with the specified range redacted ("both", "audio",
@@ -319,6 +343,7 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 	redactIdx := make([]bool, totalSegs)
 	redactedCount := 0
 	var cursor uint64
+	var minWallStartMs, maxWallEndMs *int64
 	for i, seg := range refTrack.Segments {
 		segOrigStart := cursor
 		if seg.StartTicks != nil {
@@ -328,6 +353,17 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		if segOrigEnd > startTicks && segOrigStart < endTicks {
 			redactIdx[i] = true
 			redactedCount++
+			if seg.WallStartMs != nil {
+				ws := *seg.WallStartMs
+				durMS := max(int64(1), int64(float64(seg.DurationTicks)*1e3/ts))
+				we := ws + durMS
+				if minWallStartMs == nil || ws < *minWallStartMs {
+					minWallStartMs = &ws
+				}
+				if maxWallEndMs == nil || we > *maxWallEndMs {
+					maxWallEndMs = &we
+				}
+			}
 		}
 		cursor = segOrigEnd
 	}
@@ -338,11 +374,13 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		return nil, ErrRedactAllSegments
 	}
 
-	// Precompute each track's per-segment original StartTicks and ClippingPolicy before any segments are excised.
+	// Precompute each track's per-segment original StartTicks, WallStartMs, and ClippingPolicy before any segments are excised.
 	origStartsByTrack := map[string][]uint64{}
+	origWallsByTrack := map[string][]*int64{}
 	origPolicyByTrack := map[string][]string{}
 	for tid, tr := range in.OldMeta.Tracks {
 		starts := make([]uint64, len(tr.Segments))
+		walls := make([]*int64, len(tr.Segments))
 		policies := make([]string, len(tr.Segments))
 		var cur uint64
 		for i, seg := range tr.Segments {
@@ -351,10 +389,15 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 				s = *seg.StartTicks
 			}
 			starts[i] = s
+			if seg.WallStartMs != nil {
+				ws := *seg.WallStartMs
+				walls[i] = &ws
+			}
 			policies[i] = seg.ClippingPolicy
 			cur = s + seg.DurationTicks
 		}
 		origStartsByTrack[tid] = starts
+		origWallsByTrack[tid] = walls
 		origPolicyByTrack[tid] = policies
 	}
 
@@ -474,9 +517,10 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 	newMeta.SourceDID = in.OldMeta.SourceDID
 	newMeta.SourceSigningKey = in.OldMeta.SourceSigningKey
 
-	// Stamp original pre-redaction StartTicks, ClippingPolicy, and jump-cut Discontinuity flags onto surviving segments.
+	// Stamp original pre-redaction StartTicks, WallStartMs, ClippingPolicy, and jump-cut Discontinuity flags onto surviving segments.
 	for tid, tr := range newMeta.Tracks {
 		origStarts := origStartsByTrack[tid]
+		origWalls := origWallsByTrack[tid]
 		origPolicies := origPolicyByTrack[tid]
 		if len(origStarts) == 0 || len(tr.Segments) != len(survivingIndices) {
 			continue
@@ -485,6 +529,10 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 			if origIdx < len(origStarts) {
 				st := origStarts[origIdx]
 				tr.Segments[j].StartTicks = &st
+			}
+			if origIdx < len(origWalls) && origWalls[origIdx] != nil {
+				ws := *origWalls[origIdx]
+				tr.Segments[j].WallStartMs = &ws
 			}
 			if origIdx < len(origPolicies) && origPolicies[origIdx] != "" {
 				tr.Segments[j].ClippingPolicy = origPolicies[origIdx]
@@ -557,11 +605,20 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		return nil, err
 	}
 
-	// Physically purge the unredacted content blob, metafile, and storyboard sprite sheets.
+	// Block direct access to the superseded CID in statedb first, then physically purge the unredacted blob + sidecars.
 	if newCID != in.OldBlobCID {
 		_ = contentReader.Close()
-		_ = store.Delete(ctx, oldContentKey)
-		_ = store.Delete(ctx, BlobsPrefix+in.OldBlobCID+".json")
+		if state != nil {
+			if err := state.MarkBlobRedacted(ctx, in.OldBlobCID, in.RepoDID, oldContentKey); err != nil {
+				return nil, fmt.Errorf("record redacted VOD blob %s: %w", in.OldBlobCID, err)
+			}
+		}
+		if err := store.Delete(ctx, oldContentKey); err != nil && !errors.Is(err, blob.ErrNotFound) {
+			return nil, fmt.Errorf("delete superseded VOD blob %s: %w", oldContentKey, err)
+		}
+		if err := store.Delete(ctx, BlobsPrefix+in.OldBlobCID+".json"); err != nil && !errors.Is(err, blob.ErrNotFound) {
+			return nil, fmt.Errorf("delete superseded VOD metafile %s: %w", in.OldBlobCID, err)
+		}
 		if sbKeys, lerr := store.List(ctx, StoryboardPrefix+in.OldBlobCID+"/"); lerr == nil {
 			for _, k := range sbKeys {
 				_ = store.Delete(ctx, k)
@@ -577,6 +634,8 @@ func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, 
 		VideoRecord:      &updatedVideo,
 		Tracks:           publishedTracks,
 		BlobSize:         blobSize,
+		WallStartMs:      minWallStartMs,
+		WallEndMs:        maxWallEndMs,
 	}, nil
 }
 

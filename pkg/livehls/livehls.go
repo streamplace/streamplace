@@ -100,6 +100,7 @@ type Track struct {
 	init             []byte
 	nextSeq          uint64
 	discontinuitySeq int
+	archived         bool
 }
 
 // Writer assembles an in-memory live HLS window from the muxl event stream.
@@ -232,12 +233,22 @@ func (w *Writer) DVREnabled() bool {
 // append each track's canonical-segment bytes (copied — the caller may reuse
 // its buffer) and evict beyond the window.
 func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
-	return w.ObserveAt(ev, time.Time{})
+	return w.observe(ev, time.Time{}, true)
 }
 
 // ObserveAt is Observe with the source segment's media wall-clock start time,
 // used to resolve storage-backed DVR segments once their in-memory bytes age out.
 func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
+	return w.observe(ev, sourceStart, true)
+}
+
+// ObserveUnarchived folds non-archived rendition addenda (e.g. live transcoded qualities)
+// into the live sliding window without advertising them in storage-backed DVR rewind.
+func (w *Writer) ObserveUnarchived(ev *muxl.MuxlEvent) error {
+	return w.observe(ev, time.Time{}, false)
+}
+
+func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sealed {
@@ -247,7 +258,11 @@ func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
 	switch ev.Type {
 	case "init":
 		for tid, initBytes := range ev.TrackInits {
-			w.track(tid).init = append([]byte(nil), initBytes...)
+			t := w.track(tid)
+			t.init = append([]byte(nil), initBytes...)
+			if archived {
+				t.archived = true
+			}
 		}
 		if ev.Catalog != nil {
 			w.applyCatalog(ev.Catalog)
@@ -256,10 +271,13 @@ func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
 	case "segment", "signed-segment":
 		now := w.now()
 		w.lastArrival = now
-		hasStart := !sourceStart.IsZero()
+		hasStart := archived && !sourceStart.IsZero()
 		startMs := sourceStart.UnixMilli()
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
+			if archived {
+				t.archived = true
+			}
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
 				// Grow the open fragment; it closes once it spans minFrag.
 				f := &t.Segments[n-1]
@@ -293,7 +311,7 @@ func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
 			seg.open = w.minFrag > 0 && t.Timescale > 0 && seg.seconds(t.Timescale) < w.minFrag.Seconds()
 			t.Segments = append(t.Segments, seg)
 			t.nextSeq++
-			if (!w.dvrActive || !w.dvrEnabled) && w.retention <= 0 && w.window > 0 {
+			if (!w.trackDVR(t)) && w.retention <= 0 && w.window > 0 {
 				// No time-based retention: hold a window's worth of grace
 				// behind the advertised playlist, then let go.
 				if start, _ := w.advertisedRange(t); start > w.window {
@@ -329,6 +347,10 @@ func (w *Writer) dropLeading(t *Track, drop int) {
 	}
 }
 
+func (w *Writer) trackDVR(t *Track) bool {
+	return w.dvrActive && w.dvrEnabled && t.archived
+}
+
 // evictExpired drops segments older than the retention window (leading entries,
 // since they're in arrival order). Caller holds w.mu. No-op when retention is
 // unset. Called both on Observe and on reads so a stalled stream — which sends
@@ -343,11 +365,27 @@ func (w *Writer) evictExpired(now time.Time) {
 			}
 			return
 		}
-		// Evict DVR playlist entries past dvrWindow when a bounded DVR window is configured.
-		if w.dvrWindow > 0 {
-			dvrCutoff := now.Add(-w.dvrWindow)
-			dvrCutoffMs := dvrCutoff.UnixMilli()
-			for _, t := range w.tracks {
+		keepInRAM := 24
+		if w.window > 0 && 2*w.window > keepInRAM {
+			keepInRAM = 2 * w.window
+		}
+		for _, t := range w.tracks {
+			if !t.archived {
+				if w.retention > 0 {
+					cutoff := now.Add(-w.retention)
+					drop := 0
+					for drop < len(t.Segments) && t.Segments[drop].addedAt.Before(cutoff) {
+						drop++
+					}
+					if drop > 0 {
+						w.dropLeading(t, drop)
+					}
+				}
+				continue
+			}
+			if w.dvrWindow > 0 {
+				dvrCutoff := now.Add(-w.dvrWindow)
+				dvrCutoffMs := dvrCutoff.UnixMilli()
 				drop := 0
 				for drop < len(t.Segments) {
 					s := &t.Segments[drop]
@@ -362,14 +400,6 @@ func (w *Writer) evictExpired(now time.Time) {
 				}
 				w.dropLeading(t, drop)
 			}
-		}
-		// Prune raw byte payloads in memory beyond 2×window (default 24 fragments)
-		// so RAM stays bounded while SegmentSources still resolves older DVR segments from storage.
-		keepInRAM := 24
-		if w.window > 0 && 2*w.window > keepInRAM {
-			keepInRAM = 2 * w.window
-		}
-		for _, t := range w.tracks {
 			if len(t.Segments) > keepInRAM {
 				limit := len(t.Segments) - keepInRAM
 				for i := 0; i < limit; i++ {
@@ -425,7 +455,7 @@ func (w *Writer) advertisedRange(t *Track) (start, end int) {
 	for end > 0 && t.Segments[end-1].open {
 		end--
 	}
-	if (w.dvrActive && w.dvrEnabled) || w.window <= 0 || end <= w.window {
+	if w.trackDVR(t) || w.window <= 0 || end <= w.window {
 		return 0, end
 	}
 	start = end - w.window
@@ -694,7 +724,7 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 	if w.finished {
 		b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
-	} else if w.dvrActive && w.dvrEnabled {
+	} else if w.trackDVR(t) {
 		var totalDur float64
 		for _, s := range segs {
 			totalDur += s.seconds(t.Timescale)
@@ -747,9 +777,21 @@ func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
 		fmt.Fprintf(&b, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=%q,NAME=%q,DEFAULT=%s,AUTOSELECT=YES,CHANNELS=%q,URI=%q\n",
 			"audio", t.Codec, def, strconv.Itoa(int(maxU32(t.Channels, 2))), trackURL(tid))
 	}
+	hasArchivedVideo := false
+	if w.dvrActive && w.dvrEnabled {
+		for _, tid := range w.order {
+			if t := w.tracks[tid]; t != nil && t.Type == "video" && t.archived {
+				hasArchivedVideo = true
+				break
+			}
+		}
+	}
 	for _, tid := range w.order {
 		t := w.tracks[tid]
 		if t.Type != "video" {
+			continue
+		}
+		if hasArchivedVideo && !t.archived {
 			continue
 		}
 		codecs := t.Codec

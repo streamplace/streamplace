@@ -103,6 +103,23 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 		return "", err
 	}
 	metafile.FlatHeaderSize = int64(len(flatHeader))
+	var wallStarts []int64
+	for _, obj := range segs {
+		for _, rs := range obj.Segments {
+			wallStarts = append(wallStarts, rs.StartMs)
+		}
+	}
+	if len(wallStarts) > 0 {
+		for tid, tr := range metafile.Tracks {
+			if len(tr.Segments) == len(wallStarts) {
+				for i := range tr.Segments {
+					ws := wallStarts[i]
+					tr.Segments[i].WallStartMs = &ws
+				}
+				metafile.Tracks[tid] = tr
+			}
+		}
+	}
 	blobSize := int64(len(flatHeader)) + fragSize
 	contentKey := BlobsPrefix + muxlCID + ".mp4"
 	span.SetAttributes(

@@ -190,9 +190,10 @@ func newS3Uploader(client uploadAPI, bucket, userDID, keyPrefix string, cutoverE
 // request to complete the current object now (cutover). Both travel the same
 // channel so a cutover stays FIFO-ordered behind the segments queued before it.
 type uploadCmd struct {
-	seg     []byte    // bare canonical MUXL segment to append; nil for a cutover
-	start   time.Time // the segment's media start time
-	cutover bool      // complete the current object now (see Cutover)
+	seg     []byte     // bare canonical MUXL segment to append; nil for a cutover
+	start   time.Time  // the segment's media start time
+	cutover bool       // complete the current object now (see Cutover)
+	ack     chan error // optional completion signal for synchronous Cutover
 }
 
 // AddSegment feeds one bare canonical MUXL segment (uuid+moof+mdat per track)
@@ -221,14 +222,29 @@ func (u *S3Uploader) AddSegment(ctx context.Context, data []byte, start time.Tim
 // can find the completed objects right away. A no-op if there's no current
 // object, and a no-op after Close.
 func (u *S3Uploader) Cutover(ctx context.Context) error {
+	_ = u.CutoverStrict(ctx)
+	return nil
+}
+
+// CutoverStrict completes the in-progress multipart upload synchronously and
+// surfaces any error completing that object instead of swallowing recovery.
+func (u *S3Uploader) CutoverStrict(ctx context.Context) error {
 	u.closing.RLock()
-	defer u.closing.RUnlock()
 	if u.closed.Load() {
+		u.closing.RUnlock()
 		return nil
 	}
+	ack := make(chan error, 1)
 	select {
-	case u.segCh <- uploadCmd{cutover: true}:
-		return nil
+	case u.segCh <- uploadCmd{cutover: true, ack: ack}:
+		u.closing.RUnlock()
+	case <-ctx.Done():
+		u.closing.RUnlock()
+		return ctx.Err()
+	}
+	select {
+	case err := <-ack:
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -455,8 +471,13 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 			if cmd.cutover {
 				// Close out the current object so it's immediately finalize-able
 				// (e.g. the livestream just ended). No-op if nothing is in flight.
-				if err := completeUpload(); err != nil {
-					abandonCurrent(fmt.Errorf("error completing upload on cutover: %w", err))
+				err := completeUpload()
+				if err != nil {
+					err = fmt.Errorf("error completing upload on cutover: %w", err)
+					abandonCurrent(err)
+				}
+				if cmd.ack != nil {
+					cmd.ack <- err
 				}
 				continue
 			}

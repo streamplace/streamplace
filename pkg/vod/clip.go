@@ -351,6 +351,69 @@ func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
 	return &Clip{store: c.store, parts: sub}, nil
 }
 
+// MapPresentationRange maps a clip-local playback span [startMS, endMS) across c's surviving
+// segments (accounting for jump-cuts where excised segments are absent from c.parts) back
+// onto wall-clock timestamps suitable for FindClip.
+func (c *Clip) MapPresentationRange(meta *Metafile, startMS, endMS int64) (time.Time, time.Time, bool) {
+	if c == nil || len(c.parts) == 0 || endMS <= startMS {
+		return time.Time{}, time.Time{}, false
+	}
+	var refTrack *MetafileTrack
+	if meta != nil {
+		for tid := range meta.Tracks {
+			tr := meta.Tracks[tid]
+			if len(tr.Segments) != len(c.parts) || tr.Timescale == 0 {
+				continue
+			}
+			if tr.Type == "video" {
+				tCopy := tr
+				refTrack = &tCopy
+				break
+			}
+			if refTrack == nil {
+				tCopy := tr
+				refTrack = &tCopy
+			}
+		}
+	}
+
+	firstIdx := -1
+	lastIdx := -1
+	var lastDurMS int64
+	var presCur int64
+	for i := range c.parts {
+		durMS := int64(2000)
+		if refTrack != nil {
+			durMS = max(int64(1), int64(float64(refTrack.Segments[i].DurationTicks)*1e3/float64(refTrack.Timescale)))
+		} else if i+1 < len(c.parts) {
+			if gap := c.parts[i+1].startMs - c.parts[i].startMs; gap > 0 && gap <= 15_000 {
+				durMS = gap
+			}
+		}
+		presEnd := presCur + durMS
+		if presEnd > startMS && presCur < endMS {
+			if firstIdx < 0 {
+				firstIdx = i
+			}
+			lastIdx = i
+			lastDurMS = durMS
+		}
+		presCur = presEnd
+	}
+	if firstIdx < 0 || lastIdx < firstIdx {
+		return time.Time{}, time.Time{}, false
+	}
+	fromMs := c.parts[firstIdx].startMs
+	toMs := c.parts[lastIdx].startMs + max(lastDurMS-1, int64(1))
+	if lastIdx+1 < len(c.parts) && c.parts[lastIdx+1].startMs > c.parts[lastIdx].startMs {
+		toMs = min(toMs, c.parts[lastIdx+1].startMs-1)
+	}
+	if toMs <= fromMs {
+		toMs = fromMs + 1
+	}
+	return time.UnixMilli(fromMs).UTC(), time.UnixMilli(toMs).UTC(), true
+}
+
 // BuildVirtualMetafile unwraps c's canonical MUXL stream in memory to produce a playback
 // Metafile (fragment-relative byte offsets into c's virtual body) and per-track init segments.
 func (c *Clip) BuildVirtualMetafile(ctx context.Context) (*Metafile, map[string][]byte, error) {

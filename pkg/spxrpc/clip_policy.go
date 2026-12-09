@@ -114,6 +114,9 @@ func (s *Server) isClipPlayable(ctx context.Context, uri string, rec *placestrea
 			return false
 		}
 	}
+	if rec != nil && (rec.Source.MediaDefs_SourceLivestream != nil || rec.Source.MediaDefs_SourceClip != nil) {
+		return s.isClipRecordPlayable(ctx, uri, rec)
+	}
 	return true
 }
 

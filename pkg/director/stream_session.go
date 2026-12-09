@@ -81,6 +81,8 @@ type StreamSession struct {
 	s3Mu               sync.Mutex
 	s3Uploader         liveRecorder
 	vodRecording       bool
+	dvrOnly            atomic.Bool
+	lastVODCheck       time.Time
 	lastDVRReap        time.Time
 	// s3Pending counts the s3Uploader's queued segment workers.
 	s3Pending sync.WaitGroup

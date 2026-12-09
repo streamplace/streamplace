@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -258,7 +259,7 @@ func synthesizeSignedSilentAudioTrack(ctx context.Context, ac muxl.MuxlAudioConf
 	if err != nil {
 		return nil, err
 	}
-	return retimeAndSignPieces(ctx, origChunk, timescale, pieces, outTimescale, cert, keyPEM, manifest)
+	return retimeAndSignPieces(ctx, origChunk, timescale, 0, pieces, outTimescale, cert, keyPEM, manifest)
 }
 
 func synthesizeSignedBlackVideoTrack(ctx context.Context, vc muxl.MuxlVideoConfig, origChunk []byte, durTicks uint64, sampleCount uint32, cert, keyPEM, manifest []byte) ([]byte, error) {
@@ -289,7 +290,7 @@ func synthesizeSignedBlackVideoTrack(ctx context.Context, vc muxl.MuxlVideoConfi
 	if frames <= 0 {
 		frames = int(math.Max(1, math.Round(durSec*30)))
 	}
-	fpsNum := int(math.Max(1, math.Round(float64(frames)/durSec)))
+	fpsNum, fpsDen := rationalFramerate(frames, timescale, durTicks)
 	fragMs := int(math.Max(500, math.Ceil(durSec*1000)+1000))
 
 	codecLower := strings.ToLower(vc.Codec)
@@ -315,8 +316,8 @@ func synthesizeSignedBlackVideoTrack(ctx context.Context, vc muxl.MuxlVideoConfi
 	}
 
 	pipelineDesc := fmt.Sprintf(
-		"videotestsrc pattern=black num-buffers=%d ! video/x-raw,format=I420,width=%d,height=%d,framerate=%d/1 ! %s ! mp4mux fragment-duration=%d ! appsink name=sink sync=false",
-		frames, width, height, fpsNum, encoderChain, fragMs,
+		"videotestsrc pattern=black num-buffers=%d ! video/x-raw,format=I420,width=%d,height=%d,framerate=%d/%d ! %s ! mp4mux fragment-duration=%d movie-timescale=%d trak-timescale=%d ! appsink name=sink sync=false",
+		frames, width, height, fpsNum, fpsDen, encoderChain, fragMs, timescale, timescale,
 	)
 
 	mp4Bytes, err := runOneShotSinkPipeline(ctx, pipelineDesc)
@@ -327,7 +328,7 @@ func synthesizeSignedBlackVideoTrack(ctx context.Context, vc muxl.MuxlVideoConfi
 	if err != nil {
 		return nil, err
 	}
-	return retimeAndSignPieces(ctx, origChunk, timescale, pieces, outTimescale, cert, keyPEM, manifest)
+	return retimeAndSignPieces(ctx, origChunk, timescale, durTicks, pieces, outTimescale, cert, keyPEM, manifest)
 }
 
 func runOneShotSinkPipeline(ctx context.Context, desc string) ([]byte, error) {
@@ -431,11 +432,18 @@ func canonicalizeSingleTrack(ctx context.Context, mp4Bytes []byte, wantTID uint3
 	return pieces, timescale, nil
 }
 
-func retimeAndSignPieces(ctx context.Context, origChunk []byte, origTimescale uint32, pieces [][]byte, outTimescale uint32, cert, keyPEM, manifest []byte) ([]byte, error) {
+func retimeAndSignPieces(ctx context.Context, origChunk []byte, origTimescale uint32, wantOrigDurTicks uint64, pieces [][]byte, outTimescale uint32, cert, keyPEM, manifest []byte) ([]byte, error) {
 	if delta, ok := retimeDelta(origChunk, origTimescale, pieces[0], outTimescale); ok {
 		for i := range pieces {
 			pieces[i] = shiftTfdt(pieces[i], delta)
 		}
+	}
+	if wantOrigDurTicks > 0 {
+		wantOutTicks := wantOrigDurTicks
+		if origTimescale > 0 && outTimescale > 0 && outTimescale != origTimescale {
+			wantOutTicks = uint64(math.Round(float64(wantOrigDurTicks) * float64(outTimescale) / float64(origTimescale)))
+		}
+		matchPiecesDuration(pieces, wantOutTicks)
 	}
 	var signedAll []byte
 	for _, piece := range pieces {
@@ -452,4 +460,138 @@ func retimeAndSignPieces(ctx context.Context, origChunk []byte, origTimescale ui
 		signedAll = append(signedAll, signed...)
 	}
 	return signedAll, nil
+}
+
+func rationalFramerate(frames int, timescale uint32, durTicks uint64) (int, int) {
+	if frames <= 0 || timescale == 0 || durTicks == 0 {
+		return 30, 1
+	}
+	num := uint64(frames) * uint64(timescale)
+	den := durTicks
+	g := gcdUint64(num, den)
+	num /= g
+	den /= g
+	if num > math.MaxInt32 || den > math.MaxInt32 {
+		scale := max(num, den)/math.MaxInt32 + 1
+		num = max(1, num/scale)
+		den = max(1, den/scale)
+	}
+	return int(num), int(den)
+}
+
+func gcdUint64(a, b uint64) uint64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a == 0 {
+		return 1
+	}
+	return a
+}
+
+// matchPiecesDuration adjusts the final sample's duration in-place so the
+// synthesized track matches wantTicks to the single tick before C2PA signing.
+func matchPiecesDuration(pieces [][]byte, wantTicks uint64) {
+	if wantTicks == 0 || len(pieces) == 0 {
+		return
+	}
+	var totalTicks uint64
+	lastPieceIdx := -1
+	lastDurOff := -1
+	var lastDurVal uint32
+
+	for pIdx, b := range pieces {
+		walkBoxesOffsets(b, 0, func(typ string, start, end int) bool {
+			if typ != "moof" {
+				return true
+			}
+			walkBoxesOffsets(b[:end], start+8, func(t2 string, s2, e2 int) bool {
+				if t2 != "traf" {
+					return true
+				}
+				var defaultSampleDur uint32
+				defaultSampleDurOff := -1
+				walkBoxesOffsets(b[:e2], s2+8, func(t3 string, s3, e3 int) bool {
+					if t3 != "tfhd" || e3-s3 < 16 {
+						return true
+					}
+					body := b[s3+8 : e3]
+					tfFlags := uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3])
+					pos := 8
+					if tfFlags&0x000001 != 0 {
+						pos += 8
+					}
+					if tfFlags&0x000002 != 0 {
+						pos += 4
+					}
+					if tfFlags&0x000008 != 0 && pos+4 <= len(body) {
+						defaultSampleDurOff = s3 + 8 + pos
+						defaultSampleDur = binary.BigEndian.Uint32(body[pos : pos+4])
+					}
+					return true
+				})
+				walkBoxesOffsets(b[:e2], s2+8, func(t3 string, s3, e3 int) bool {
+					if t3 != "trun" || e3-s3 < 16 {
+						return true
+					}
+					body := b[s3+8 : e3]
+					trFlags := uint32(body[1])<<16 | uint32(body[2])<<8 | uint32(body[3])
+					sampleCount := binary.BigEndian.Uint32(body[4:8])
+					pos := 8
+					if trFlags&0x000001 != 0 {
+						pos += 4
+					}
+					if trFlags&0x000004 != 0 {
+						pos += 4
+					}
+					hasDur := (trFlags & 0x000100) != 0
+					stride := 0
+					if hasDur {
+						stride += 4
+					}
+					if trFlags&0x000200 != 0 {
+						stride += 4
+					}
+					if trFlags&0x000400 != 0 {
+						stride += 4
+					}
+					if trFlags&0x000800 != 0 {
+						stride += 4
+					}
+					if hasDur && stride > 0 {
+						for k := uint32(0); k < sampleCount; k++ {
+							if pos+stride > len(body) {
+								break
+							}
+							durOff := s3 + 8 + pos
+							d := binary.BigEndian.Uint32(b[durOff : durOff+4])
+							totalTicks += uint64(d)
+							lastPieceIdx = pIdx
+							lastDurOff = durOff
+							lastDurVal = d
+							pos += stride
+						}
+					} else if !hasDur && defaultSampleDur > 0 {
+						totalTicks += uint64(sampleCount) * uint64(defaultSampleDur)
+						if sampleCount == 1 && defaultSampleDurOff >= 0 {
+							lastPieceIdx = pIdx
+							lastDurOff = defaultSampleDurOff
+							lastDurVal = defaultSampleDur
+						}
+					}
+					return true
+				})
+				return true
+			})
+			return true
+		})
+	}
+
+	if totalTicks == 0 || totalTicks == wantTicks || lastPieceIdx < 0 || lastDurOff < 0 {
+		return
+	}
+	adjusted := int64(lastDurVal) + (int64(wantTicks) - int64(totalTicks))
+	if adjusted > 0 && adjusted <= math.MaxUint32 {
+		binary.BigEndian.PutUint32(pieces[lastPieceIdx][lastDurOff:lastDurOff+4], uint32(adjusted))
+	}
 }

@@ -359,18 +359,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	s.e.IPExtractor = echo.ExtractIPDirect()
 	sessKey := []byte("01234567890123456789012345678901")
 	s.sessionKeyCache.Store(&sessKey)
-	m.SetLiveClipHostChecker(func(checkCtx context.Context, src *placestream.MediaDefs_SourceLivestream) bool {
-		if src == nil || src.Streamer == "" {
-			return false
-		}
-		start, serr := time.Parse(time.RFC3339, src.Start)
-		end, eerr := time.Parse(time.RFC3339, src.End)
-		if serr != nil || eerr != nil || !end.After(start) {
-			return false
-		}
-		_, ferr := vod.FindClip(checkCtx, s.statefulDB, s.playbackStore, s.mm, src.Streamer, start, end, false)
-		return ferr == nil
-	})
+	m.SetClipPlayableChecker(s.isClipPlayable)
 
 	parse := func(uri string) syntax.ATURI {
 		u, uerr := syntax.ParseATURI(uri)
@@ -518,6 +507,32 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, livePreviewReq(viewerSess, true)).Code)
 	require.NoError(t, livePreviewReq(clipModDIDSession(modSess), true))
 
+	// An imported #sourceLivestream record referencing dvrEnabled:false segments cannot bypass restrictions on playback or listings.
+	forgedDvrOffClipURI := "at://" + viewerDID + "/place.stream.video/3lforgeddvroff"
+	isClipTrue := true
+	require.NoError(t, m.UpsertClipVideo(ctx, placestream.Video{
+		Title:      "Forged DVR-Off Clip",
+		DurationMs: 2000,
+		CreatedAt:  tOff.Format(time.RFC3339),
+		IsClip:     &isClipTrue,
+		Source: placestream.Video_Source{
+			MediaDefs_SourceLivestream: &placestream.MediaDefs_SourceLivestream{
+				LexiconTypeID: "place.stream.media.defs#sourceLivestream",
+				Streamer:      streamerDID,
+				Start:         offStart,
+				End:           offEnd,
+			},
+		},
+	}, parse(forgedDvrOffClipURI), streamerDID))
+	reqForged := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(forgedDvrOffClipURI), nil)
+	recForged := httptest.NewRecorder()
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqForged, recForged))).Code)
+	listBefore, err := m.GetVideoList(ctx, viewerDID, 25, "", "")
+	require.NoError(t, err)
+	for _, v := range listBefore.Videos {
+		require.NotEqual(t, forgedDvrOffClipURI, v.Uri, "imported #sourceLivestream clip bypassing DVR/clipping policy must be omitted from listings")
+	}
+
 	// 4. Live "both" redaction ripples out: clip wholly inside redacted segment fails playback & drops from list; wider clip survives.
 	midOnlyStart := t0.Add(2 * time.Second).Format(time.RFC3339Nano)
 	midOnlyEnd := t0.Add(3 * time.Second).Format(time.RFC3339Nano)
@@ -569,6 +584,24 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqSpanAfter, recSpanAfter)))
 	}
 	require.Equal(t, http.StatusOK, recSpanAfter.Code, "partially overlapping #sourceLivestream clip must still play remaining segments")
+	require.Contains(t, recSpanAfter.Body.String(), "#EXT-X-DISCONTINUITY", "single excised live segment must emit HLS discontinuity marker")
+
+	// Re-clipping the jump-cut #sourceLivestream clip across the second surviving segment selects the post-cut segment (t0+4s), not the excised gap (t0+2s).
+	reclipStartMS, reclipEndMS := int64(1100), int64(1950)
+	reclipTitle := "Post-Cut Reclip"
+	reclipOut, err := s.handlePlaceStreamMediaCreateClip(authCtx(viewerSess), &placestream.MediaCreateClip_Input{
+		Video:   &spanClipOut.Uri,
+		StartMs: &reclipStartMS,
+		EndMs:   &reclipEndMS,
+		Title:   &reclipTitle,
+	})
+	require.NoError(t, err)
+	reclipRec, err := m.GetVideoByURI(ctx, reclipOut.Uri)
+	require.NoError(t, err)
+	require.NotNil(t, reclipRec.Source.MediaDefs_SourceLivestream)
+	reclipParsedStart, err := time.Parse(time.RFC3339, reclipRec.Source.MediaDefs_SourceLivestream.Start)
+	require.NoError(t, err)
+	require.Equal(t, t0.Add(4*time.Second).UnixMilli(), reclipParsedStart.UnixMilli(), "re-clip must map post-cut playback range onto surviving post-cut wall-clock segment")
 
 	// 5. VOD redaction ("audio" and "both") ripples out to #sourceClip child clips while preserving post-cut clip timestamps.
 	vodCID, vodMeta := buildStoredVODFromSegments(t, store, threeSegs)
@@ -641,6 +674,12 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, int64(1), audioRedactOut.RedactedSegments)
 	_, err = store.Open(ctx, vod.BlobsPrefix+vodCID+".mp4")
 	require.ErrorIs(t, err, blob.ErrNotFound, "original unredacted VOD blob must be deleted from storage")
+	isRed, err := state.IsBlobRedacted(ctx, vodCID)
+	require.NoError(t, err)
+	require.True(t, isRed, "superseded VOD blob CID must be recorded as redacted in statedb")
+	reqOldBlob := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(streamerDID)+"&cid="+url.QueryEscape(vodCID)+".m4s", nil)
+	recOldBlob := httptest.NewRecorder()
+	require.Equal(t, http.StatusNotFound, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(reqOldBlob, recOldBlob))).Code)
 
 	// 5b. "both" redaction excising middle GOP 1: middle clip 404s, post-cut clip still plays GOP 2 without shifting!
 	midStartMS, midEndMS := seg0MS+50, seg0MS+seg1MS-50
@@ -684,6 +723,115 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, http.StatusOK, recVodRoot.Code)
 	require.Equal(t, 2, strings.Count(recVodRoot.Body.String(), "#EXTINF:"))
 	require.Contains(t, recVodRoot.Body.String(), "#EXT-X-DISCONTINUITY")
+
+	// Wholly excised VOD #sourceClip is hidden from GetVideoList while post-cut #sourceClip remains listed.
+	viewerListAfter, err := m.GetVideoList(ctx, viewerDID, 25, "", "")
+	require.NoError(t, err)
+	foundLateClip := false
+	for _, v := range viewerListAfter.Videos {
+		require.NotEqual(t, vodMidClipURI, v.Uri, "wholly excised VOD #sourceClip must be omitted from GetVideoList")
+		if v.Uri == vodLateClipURI {
+			foundLateClip = true
+		}
+	}
+	require.True(t, foundLateClip, "surviving post-cut VOD #sourceClip must remain in GetVideoList")
+
+	// 6. Bilateral cross-copy propagation between a finalized livestream VOD and live-rec/ recordings.
+	tSync := t0.Add(30 * time.Minute)
+	syncStarts := []time.Time{tSync, tSync.Add(2 * time.Second), tSync.Add(4 * time.Second)}
+	lsSyncURI := "at://" + streamerDID + "/place.stream.livestream/3llssync"
+	indexLivestream(lsSyncURI, "Synced Stream", tSync)
+
+	syncRecBody := bytes.Join(threeSegs, nil)
+	syncRecKey := "live-rec/" + streamerDID + "/session-sync.m4s"
+	sw, err := store.NewWriter(ctx, syncRecKey, "video/iso.segment")
+	require.NoError(t, err)
+	_, err = sw.Write(syncRecBody)
+	require.NoError(t, err)
+	require.NoError(t, sw.Complete())
+	syncRecID, err := state.RecordStart(ctx, streamerDID, "local", syncRecKey, lsSyncURI, syncStarts[0])
+	require.NoError(t, err)
+	var syncRecSegs []s3.RecordedSegment
+	for i, seg := range threeSegs {
+		syncRecSegs = append(syncRecSegs, s3.RecordedSegment{StartMs: syncStarts[i].UnixMilli(), Size: int64(len(seg))})
+	}
+	require.NoError(t, state.RecordComplete(ctx, syncRecID, 1, int64(len(syncRecBody)), syncRecSegs))
+
+	syncVodCID, syncVodMeta := buildStoredVODFromSegments(t, store, threeSegs)
+	for tid, tr := range syncVodMeta.Tracks {
+		for i := range tr.Segments {
+			ws := syncStarts[i].UnixMilli()
+			tr.Segments[i].WallStartMs = &ws
+		}
+		syncVodMeta.Tracks[tid] = tr
+	}
+	syncMetaJSON, err := json.Marshal(syncVodMeta)
+	require.NoError(t, err)
+	smw, err := store.NewWriter(ctx, vod.BlobsPrefix+syncVodCID+".json", "application/json")
+	require.NoError(t, err)
+	_, err = smw.Write(syncMetaJSON)
+	require.NoError(t, err)
+	require.NoError(t, smw.Complete())
+
+	syncTrackURI := "at://" + streamerDID + "/place.stream.media.track/3lsynctr1"
+	syncVodURI := "at://" + streamerDID + "/place.stream.video/3lsyncvod1"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: syncVodCID, TrackId: "1", MediaType: "video"},
+		},
+	}, parse(syncTrackURI)))
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title:      "Synced Replay VOD",
+		DurationMs: totalMS,
+		CreatedAt:  tSync.Format(time.RFC3339),
+		Connections: []placestream.Video_Connections_Elem{
+			{Video_Connection: &placestream.Video_Connection{
+				LexiconTypeID: "place.stream.video#connection",
+				Ref:           &comatproto.RepoStrongRef{Uri: lsSyncURI, Cid: "bafyreils"},
+			}},
+		},
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				LexiconTypeID: "place.stream.media.defs#sourceTracks",
+				Tracks:        []comatproto.RepoStrongRef{{Uri: syncTrackURI, Cid: "bafysynctr1"}},
+			},
+		},
+	}, parse(syncVodURI)))
+
+	// 6a. Redacting GOP 0 via VOD videoUri also excises GOP 0 from live-rec/.
+	syncSeg0Start, syncSeg0End := int64(0), seg0MS-100
+	_, err = s.handlePlaceStreamModerationRedactMedia(authCtx(streamerSess), &placestream.ModerationRedactMedia_Input{
+		Streamer: streamerDID,
+		VideoUri: &syncVodURI,
+		StartMs:  &syncSeg0Start,
+		EndMs:    &syncSeg0End,
+		Mode:     constants.RedactModeBoth,
+	})
+	require.NoError(t, err)
+	_, err = vod.FindClip(ctx, state, store, mm, streamerDID, tSync, tSync.Add(1500*time.Millisecond), false)
+	require.ErrorIs(t, err, vod.ErrClipNotFound, "VOD redaction must propagate to connected live-rec/ segments")
+
+	// 6b. Redacting GOP 1 via live wall-clock [start, end] also excises GOP 1 from the finalized VOD.
+	syncLiveStart := tSync.Add(2100 * time.Millisecond).Format(time.RFC3339Nano)
+	syncLiveEnd := tSync.Add(3900 * time.Millisecond).Format(time.RFC3339Nano)
+	_, err = s.handlePlaceStreamModerationRedactMedia(authCtx(streamerSess), &placestream.ModerationRedactMedia_Input{
+		Streamer: streamerDID,
+		Start:    &syncLiveStart,
+		End:      &syncLiveEnd,
+		Mode:     constants.RedactModeBoth,
+	})
+	require.NoError(t, err)
+
+	reqSyncVod := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(syncVodURI)+"&track=1", nil)
+	recSyncVod := httptest.NewRecorder()
+	require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqSyncVod, recSyncVod)))
+	if recSyncVod.Code == http.StatusFound {
+		reqSyncVod = httptest.NewRequest(http.MethodGet, recSyncVod.Header().Get("Location"), nil)
+		recSyncVod = httptest.NewRecorder()
+		require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqSyncVod, recSyncVod)))
+	}
+	require.Equal(t, http.StatusOK, recSyncVod.Code)
+	require.Equal(t, 1, strings.Count(recSyncVod.Body.String(), "#EXTINF:"), "live wall-clock redaction must propagate to connected finalized VOD")
 }
 
 func clipModDIDSession(s *oatproxy.OAuthSession) *oatproxy.OAuthSession { return s }

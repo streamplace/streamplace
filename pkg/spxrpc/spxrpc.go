@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,11 +27,9 @@ import (
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/model"
-	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
-	"stream.place/streamplace/pkg/vod"
 )
 
 type Server struct {
@@ -73,7 +70,7 @@ type Server struct {
 	// nil when the node has no listener.
 	MoqURL        func() string
 	vodCache      vodPartsCache
-	liveClipCache sync.Map
+	liveClipCache liveClipMetaCache
 }
 
 // vodCDN returns the playlist-generation CDN settings.
@@ -125,20 +122,6 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		s.identityDirectory = atsync.IdentityDirectory
 	}
 	s.registerModelHooks()
-	if model != nil {
-		model.SetLiveClipHostChecker(func(checkCtx context.Context, src *placestream.MediaDefs_SourceLivestream) bool {
-			if src == nil || src.Streamer == "" {
-				return false
-			}
-			start, serr := time.Parse(time.RFC3339, src.Start)
-			end, eerr := time.Parse(time.RFC3339, src.End)
-			if serr != nil || eerr != nil || !end.After(start) {
-				return false
-			}
-			_, ferr := vod.FindClip(checkCtx, s.statefulDB, s.playbackStore, s.mm, src.Streamer, start, end, false)
-			return ferr == nil
-		})
-	}
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))

@@ -407,3 +407,53 @@ func TestVideoTracks(t *testing.T) {
 		t.Fatalf("unexpected tracks %+v", got)
 	}
 }
+
+func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
+	w := NewWriter(WithWindow(2))
+	w.SetDVR(true, 10*time.Minute)
+
+	if err := w.Observe(initEvent()); err != nil {
+		t.Fatal(err)
+	}
+	renInit := &muxl.MuxlEvent{
+		Type:       "init",
+		TrackInits: map[string][]byte{"100": []byte("RINIT")},
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"r": {Codec: "avc1.64001e", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 100}, CodedWidth: 640, CodedHeight: 360},
+				},
+			},
+		},
+	}
+	if err := w.ObserveUnarchived(renInit); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		if err := w.ObserveAt(segEvent([]byte{1}, []byte{2}), time.UnixMilli(int64(1000+i*1000))); err != nil {
+			t.Fatal(err)
+		}
+		renSeg := &muxl.MuxlEvent{
+			Type:         "segment",
+			Tracks:       map[string][]byte{"100": {3}},
+			Durations:    map[string]uint64{"100": 90000},
+			SampleCounts: map[string]uint32{"100": 30},
+		}
+		if err := w.ObserveUnarchived(renSeg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	master := w.MasterPlaylist(func(trackID string) string { return "/track/" + trackID })
+	if !strings.Contains(master, "/track/1") {
+		t.Fatalf("expected archived source video track in DVR master playlist:\n%s", master)
+	}
+	if strings.Contains(master, "/track/100") {
+		t.Fatalf("expected unarchived transcoded rendition to be omitted from DVR master playlist:\n%s", master)
+	}
+	w.SetDVR(false, 0)
+	liveMaster := w.MasterPlaylist(func(trackID string) string { return "/track/" + trackID })
+	if !strings.Contains(liveMaster, "/track/100") {
+		t.Fatalf("expected transcoded rendition to remain in non-DVR live master playlist:\n%s", liveMaster)
+	}
+}

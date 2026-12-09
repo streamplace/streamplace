@@ -118,4 +118,26 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 
 	_, err = store.Open(ctx, compactedObj.Key)
 	require.ErrorIs(t, err, blob.ErrNotFound)
+
+	// DVR-only recordings (livestreamRecording=false, dvrEnabled=true) are excluded from VOD finalization queries.
+	lsURI := "at://" + streamerDID + "/place.stream.livestream/3ldvromode"
+	recDVR := dvrModeRecorder{state: state, dvrOnly: func() bool { return true }}
+	recVOD := dvrModeRecorder{state: state, dvrOnly: func() bool { return false }}
+	dvrID, err := recDVR.RecordStart(ctx, streamerDID, "local", "live-rec/"+streamerDID+"/dvr-only.m4s", lsURI, t0.Add(100*time.Second))
+	require.NoError(t, err)
+	require.NoError(t, recDVR.RecordComplete(ctx, dvrID, 1, 10, []s3.RecordedSegment{{StartMs: t0.Add(100 * time.Second).UnixMilli(), Size: 10}}))
+
+	vodSegs, err := state.ListS3SegmentsForLivestreams(ctx, []string{lsURI})
+	require.NoError(t, err)
+	require.Empty(t, vodSegs, "DVR-only objects must not be published into a permanent VOD")
+	allSegs, err := state.ListAllS3SegmentsForLivestreams(ctx, []string{lsURI})
+	require.NoError(t, err)
+	require.Len(t, allSegs, 1)
+
+	vodID, err := recVOD.RecordStart(ctx, streamerDID, "local", "live-rec/"+streamerDID+"/vod-on.m4s", lsURI, t0.Add(110*time.Second))
+	require.NoError(t, err)
+	require.NoError(t, recVOD.RecordComplete(ctx, vodID, 1, 10, []s3.RecordedSegment{{StartMs: t0.Add(110 * time.Second).UnixMilli(), Size: 10}}))
+	vodSegs, err = state.ListS3SegmentsForLivestreams(ctx, []string{lsURI})
+	require.NoError(t, err)
+	require.Len(t, vodSegs, 1)
 }

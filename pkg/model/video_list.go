@@ -60,7 +60,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 		// keep the number of round trips down. Unfiltered, limit+1 reproduces
 		// the original single-query behavior exactly.
 		batchSize := limit + 1
-		if hostedByServerDID != "" || checkerPtr != nil || m.liveClipHostChecker != nil {
+		if hostedByServerDID != "" || checkerPtr != nil {
 			batchSize = 100
 		}
 
@@ -116,13 +116,6 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 				rec, rerr := row.ToRecord()
 				if rerr != nil || !(*checkerPtr)(ctx, row.URI, &rec) {
 					continue
-				}
-			}
-			if hostedByServerDID == "" && m.liveClipHostChecker != nil {
-				if rec, rerr := row.ToRecord(); rerr == nil && rec.Source.MediaDefs_SourceLivestream != nil {
-					if !m.liveClipHostChecker(ctx, rec.Source.MediaDefs_SourceLivestream) {
-						continue
-					}
 				}
 			}
 
@@ -211,7 +204,7 @@ func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID 
 			return nil, fmt.Errorf("decode video record for %s: %w", row.URI, err)
 		}
 		if rec.Source.MediaDefs_SourceLivestream != nil {
-			if m.liveClipHostChecker != nil && m.liveClipHostChecker(ctx, rec.Source.MediaDefs_SourceLivestream) {
+			if checkerPtr != nil && (*checkerPtr)(ctx, row.URI, &rec) {
 				out[row.URI] = true
 			}
 			continue

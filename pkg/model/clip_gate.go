@@ -54,6 +54,23 @@ func (m *DBModel) GetUserClipGates(ctx context.Context, userDID string) ([]*Clip
 	return gates, nil
 }
 
+// HasClipGateForURI reports whether any place.stream.clip.gate record targets clipURI.
+func (m *DBModel) HasClipGateForURI(ctx context.Context, clipURI string) (bool, error) {
+	if clipURI == "" {
+		return false, nil
+	}
+	var count int64
+	err := m.DB.WithContext(ctx).
+		Model(&ClipGate{}).
+		Where("hidden_clip = ?", clipURI).
+		Limit(1).
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 // IsClipGated reports whether sourceStreamerDID has gated clipURI in their repository.
 func (m *DBModel) IsClipGated(ctx context.Context, clipURI, sourceStreamerDID string) (bool, error) {
 	if clipURI == "" || sourceStreamerDID == "" {

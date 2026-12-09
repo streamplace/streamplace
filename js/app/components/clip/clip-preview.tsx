@@ -27,6 +27,7 @@ export function ClipPreview({
 
     let hls: Hls | null = null;
     let disposed = false;
+    let mediaErrorRecoveries = 0;
 
     const handleLoaded = () => {
       if (disposed) return;
@@ -77,7 +78,7 @@ export function ClipPreview({
     };
 
     const handleError = () => {
-      if (!disposed) {
+      if (!disposed && !hls) {
         onError("Unable to load clip preview");
       }
     };
@@ -100,12 +101,26 @@ export function ClipPreview({
           if (HlsClass.isSupported()) {
             hls = new HlsClass({
               enableWorker: true,
+              maxAudioFramesDrift: 20,
               startPosition: Math.max(0, boundsRef.current.inTime),
             });
+            hls.on(HlsClass.Events.FRAG_BUFFERED, () => {
+              mediaErrorRecoveries = 0;
+            });
             hls.on(HlsClass.Events.ERROR, (_ev, data) => {
-              if (!disposed && data.fatal) {
-                onError("Failed to load video stream for preview");
+              if (disposed || !data.fatal || !hls) return;
+              if (
+                data.type === HlsClass.ErrorTypes.MEDIA_ERROR &&
+                mediaErrorRecoveries < 2
+              ) {
+                mediaErrorRecoveries += 1;
+                if (mediaErrorRecoveries === 2) {
+                  hls.swapAudioCodec();
+                }
+                hls.recoverMediaError();
+                return;
               }
+              onError("Failed to load video stream for preview");
             });
             hls.loadSource(source.uri);
             hls.attachMedia(el);
@@ -174,7 +189,9 @@ export function ClipPreview({
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !seekTrigger) return;
-    el.currentTime = seekTrigger.time;
+    if (el.readyState >= 1) {
+      el.currentTime = seekTrigger.time;
+    }
     onTimeUpdate(seekTrigger.time);
   }, [seekTrigger?.seq]);
 

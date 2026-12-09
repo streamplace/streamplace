@@ -28,6 +28,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, err)
 	s := &Server{e: echo.New(), model: m, playbackStore: store, cli: &config.CLI{ServerHost: "node.test"}}
 	s.e.IPExtractor = echo.ExtractIPDirect()
+	s.registerModelHooks()
 	key := []byte("01234567890123456789012345678901")
 	s.sessionKeyCache.Store(&key)
 
@@ -362,10 +363,12 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(tReq2, tRec2))).Code)
 
 	// 8. A clip author editing connections (and even forging media.track signingKey) to point at a decoy streamer
-	// cannot bypass the original streamer's deletion in listings or playback.
+	// cannot bypass the original streamer's deletion in listings or playback, nor truncate pagination ahead of older videos.
 	const (
 		spoofClipperDID = "did:plc:spoofclipper"
 		decoyDID        = "did:plc:decoystreamer"
+		olderTrackURI   = "at://" + spoofClipperDID + "/place.stream.media.track/oldertr1"
+		olderVisibleURI = "at://" + spoofClipperDID + "/place.stream.video/oldervod1"
 		spoofTrackURI   = "at://" + spoofClipperDID + "/place.stream.media.track/spooftr1"
 		spoofClipURI    = "at://" + spoofClipperDID + "/place.stream.video/spoofclip1"
 		decoyLSURI      = "at://" + decoyDID + "/place.stream.livestream/3ldecoy1"
@@ -374,7 +377,30 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, m.UpdateRepo(&model.Repo{DID: decoyDID, Handle: "decoy.test"}))
 	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
 		Track: placestream.MediaTrack_Track{
-			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafytransferredclip", TrackId: "1", MediaType: "video", SigningKey: &sk},
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyblob", TrackId: "1", MediaType: "video"},
+		},
+	}, parse(olderTrackURI)))
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title: "Older Visible Video",
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: olderTrackURI, Cid: "bafyoldertr"}},
+			},
+		},
+	}, parse(olderVisibleURI)))
+	require.NoError(t, m.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), "bafyblob", 16, "video/mp4"))
+	time.Sleep(2 * time.Millisecond)
+
+	decoySK := "did:key:zDecoyKey1"
+	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
+		URI:       "at://" + decoyDID + "/place.stream.key/3lkdecoy",
+		DID:       decoySK,
+		RepoDID:   decoyDID,
+		CreatedAt: time.Now().UTC(),
+	}))
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafytransferredclip", TrackId: "1", MediaType: "video", SigningKey: &decoySK},
 		},
 	}, parse(spoofTrackURI)))
 	decoyConn := []placestream.Video_Connections_Elem{{
@@ -393,9 +419,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 			},
 		},
 	}, parse(spoofClipURI)))
-	spoofRow, err := m.GetVideoRowByURI(ctx, spoofClipURI)
-	require.NoError(t, err)
-	require.Equal(t, streamerDID, spoofRow.SourceStreamerDID, "track signingKey attribution must beat forged connections")
+	require.NoError(t, m.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), "bafytransferredclip", 22, "video/mp4"))
 	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
 		URI:        "at://" + streamerDID + "/place.stream.clip.gate/3lgatespoof",
 		RKey:       "3lgatespoof",
@@ -404,27 +428,92 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 		HiddenClip: spoofClipURI,
 		CreatedAt:  time.Now().UTC(),
 	}))
-	spoofListed, err := m.GetLatestVideosForRepo(ctx, spoofClipperDID, 25)
+
+	spoofListed, err := m.GetLatestVideosForRepo(ctx, spoofClipperDID, 1)
 	require.NoError(t, err)
-	require.Empty(t, spoofListed)
-	// Even if the clipper also forges signingKey on their track record, verified C2PA SourceSigningKey blocks playback and getVideoList.
-	decoySK := "did:key:zDecoyKey1"
+	require.Len(t, spoofListed, 1)
+	require.Equal(t, olderVisibleURI, spoofListed[0].URI)
+
+	spoofPlayReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(spoofClipURI), nil)
+	spoofPlayRec := httptest.NewRecorder()
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoPlaylist(s.e.NewContext(spoofPlayReq, spoofPlayRec))).Code)
+
+	// limit=1 skips the newer gated forged-track clip while filling page 1 and returns olderVisibleURI directly.
+	spoofListOut, err := s.handlePlaceStreamMediaGetVideoList(ctx, "", 1, spoofClipperDID)
+	require.NoError(t, err)
+	require.Len(t, spoofListOut.Videos, 1)
+	require.Equal(t, olderVisibleURI, spoofListOut.Videos[0].Uri)
+	require.Nil(t, spoofListOut.Cursor)
+
+	// 9. An unrelated account claiming an uploaded VOD's ephemeral track signing key cannot become SourceStreamerDID
+	// or hide the victim's VOD with a clip gate.
+	const (
+		victimDID          = "did:plc:uploadvictim"
+		attackerDID        = "did:plc:keyclaimant"
+		ephemeralUploadKey = "did:key:zEphemeralUploadKey1"
+		victimBlobCID      = "bafyvictimupload"
+		victimTrackURI     = "at://" + victimDID + "/place.stream.media.track/victimtr1"
+		victimVodURI       = "at://" + victimDID + "/place.stream.video/victimvod1"
+	)
+	require.NoError(t, m.UpdateRepo(&model.Repo{DID: victimDID, Handle: "victim.test"}))
+	require.NoError(t, m.UpdateRepo(&model.Repo{DID: attackerDID, Handle: "attacker.test"}))
+	ephemSK := ephemeralUploadKey
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: victimBlobCID, TrackId: "1", MediaType: "video", SigningKey: &ephemSK},
+		},
+	}, parse(victimTrackURI)))
+	victimVodRec := placestream.Video{
+		Title: "Victim Uploaded VOD",
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				Tracks: []comatproto.RepoStrongRef{{Uri: victimTrackURI, Cid: "bafyvictimtr"}},
+			},
+		},
+	}
+	require.NoError(t, m.UpsertVideo(ctx, victimVodRec, parse(victimVodURI)))
+	victimMeta := fixtureMetafile()
+	victimMeta.BlobCID = victimBlobCID
+	victimMeta.SourceDID = victimDID
+	victimMeta.SourceSigningKey = ephemeralUploadKey
+	victimMeta.IsClip = false
+	victimMetaBytes, err := json.Marshal(victimMeta)
+	require.NoError(t, err)
+	put(vod.BlobsPrefix+victimBlobCID+".json", victimMetaBytes)
+	put(vod.BlobsPrefix+victimBlobCID+".mp4", []byte("victim-upload-bytes"))
+	require.NoError(t, m.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), victimBlobCID, 19, "video/mp4"))
+
+	// Attacker claims the ephemeral public signing key in their own repo, reindexes happen, and attacker gates victimVodURI.
 	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{
-		URI:       "at://" + decoyDID + "/place.stream.key/3lkdecoy",
-		DID:       decoySK,
-		RepoDID:   decoyDID,
+		URI:       "at://" + attackerDID + "/place.stream.key/3lcopiedephem",
+		DID:       ephemeralUploadKey,
+		RepoDID:   attackerDID,
 		CreatedAt: time.Now().UTC(),
 	}))
 	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
 		Track: placestream.MediaTrack_Track{
-			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafytransferredclip", TrackId: "1", MediaType: "video", SigningKey: &decoySK},
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: victimBlobCID, TrackId: "1", MediaType: "video", SigningKey: &ephemSK},
 		},
-	}, parse(spoofTrackURI)))
-	require.NoError(t, m.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), "bafytransferredclip", 22, "video/mp4"))
-	spoofPlayReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(spoofClipURI), nil)
-	spoofPlayRec := httptest.NewRecorder()
-	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoPlaylist(s.e.NewContext(spoofPlayReq, spoofPlayRec))).Code)
-	spoofListOut, err := s.handlePlaceStreamMediaGetVideoList(ctx, "", 25, spoofClipperDID)
+	}, parse(victimTrackURI)))
+	require.NoError(t, m.UpsertVideo(ctx, victimVodRec, parse(victimVodURI)))
+	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
+		URI:        "at://" + attackerDID + "/place.stream.clip.gate/3lhijackgate",
+		RKey:       "3lhijackgate",
+		CID:        "bafyhijackgate",
+		RepoDID:    attackerDID,
+		HiddenClip: victimVodURI,
+		CreatedAt:  time.Now().UTC(),
+	}))
+
+	victimRow, err := m.GetVideoRowByURI(ctx, victimVodURI)
 	require.NoError(t, err)
-	require.Empty(t, spoofListOut.Videos)
+	require.Empty(t, victimRow.SourceStreamerDID)
+	victimListOut, err := s.handlePlaceStreamMediaGetVideoList(ctx, "", 25, victimDID)
+	require.NoError(t, err)
+	require.Len(t, victimListOut.Videos, 1)
+	require.Equal(t, victimVodURI, victimListOut.Videos[0].Uri)
+	victimPlayReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(victimVodURI), nil)
+	victimPlayRec := httptest.NewRecorder()
+	require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(victimPlayReq, victimPlayRec)))
+	require.Equal(t, http.StatusOK, victimPlayRec.Code)
 }

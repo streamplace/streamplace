@@ -120,6 +120,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	if atsync != nil {
 		s.identityDirectory = atsync.IdentityDirectory
 	}
+	s.registerModelHooks()
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))

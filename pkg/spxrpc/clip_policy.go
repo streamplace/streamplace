@@ -87,8 +87,40 @@ func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string,
 	return "", true, nil
 }
 
+func (s *Server) registerModelHooks() {
+	if s.model != nil {
+		s.model.SetClipPlayableChecker(s.isClipPlayable)
+	}
+}
+
+func (s *Server) isClipPlayable(ctx context.Context, uri string, rec *placestream.Video) bool {
+	if err := s.gateClip(ctx, uri); err != nil {
+		return false
+	}
+	if rec != nil && rec.Source.MediaDefs_SourceClip != nil && rec.Source.MediaDefs_SourceClip.Video != "" {
+		parentURI := rec.Source.MediaDefs_SourceClip.Video
+		if pURI, err := s.normalizeURI(ctx, parentURI); err == nil {
+			parentURI = pURI.String()
+		}
+		if err := s.gateClip(ctx, parentURI); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // gateClip rejects playback or re-clipping when a clip has been gated by its source streamer.
 func (s *Server) gateClip(ctx context.Context, uri string) error {
+	if s.model == nil {
+		return nil
+	}
+	hasGate, err := s.model.HasClipGateForURI(ctx, uri)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if !hasGate {
+		return nil
+	}
 	sourceDID, indexed, err := s.resolveClipSourceStreamer(ctx, uri)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -261,10 +293,8 @@ func (s *Server) populateVideoClippingView(ctx context.Context, view *placestrea
 			meta, _ = s.cachedMetafile(ctx, resolved.blobCID)
 		}
 	}
-	if view.SourceStreamerDid == nil {
-		if srcDID, _, serr := s.resolveClipSourceStreamer(ctx, view.Uri); serr == nil && srcDID != "" {
-			view.SourceStreamerDid = &srcDID
-		}
+	if srcDID, _, serr := s.resolveClipSourceStreamer(ctx, view.Uri); serr == nil && srcDID != "" {
+		view.SourceStreamerDid = &srcDID
 	}
 	_, policy := s.effectiveVideoClippingPolicy(ctx, view.Author.Did, videoRec, meta)
 	view.ClippingPolicy = &policy

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -18,8 +19,19 @@ import (
 	"stream.place/streamplace/pkg/placestream"
 )
 
+type ClipPlayableFunc func(ctx context.Context, uri string, rec *placestream.Video) bool
+
 type DBModel struct {
-	DB *gorm.DB
+	DB                  *gorm.DB
+	clipPlayableChecker atomic.Pointer[ClipPlayableFunc]
+}
+
+func (m *DBModel) SetClipPlayableChecker(fn ClipPlayableFunc) {
+	if fn == nil {
+		m.clipPlayableChecker.Store(nil)
+		return
+	}
+	m.clipPlayableChecker.Store(&fn)
 }
 
 type Model interface {
@@ -161,6 +173,7 @@ type Model interface {
 	GetVideoRowByURI(ctx context.Context, uri string) (*Video, error)
 	GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error)
 	GetLatestVideosForRepo(ctx context.Context, repoDID string, limit int) ([]*Video, error)
+	SetClipPlayableChecker(fn ClipPlayableFunc)
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error
@@ -208,6 +221,7 @@ type Model interface {
 	DeleteClipGate(ctx context.Context, uri string) error
 	GetClipGate(ctx context.Context, uri string) (*ClipGate, error)
 	GetUserClipGates(ctx context.Context, userDID string) ([]*ClipGate, error)
+	HasClipGateForURI(ctx context.Context, clipURI string) (bool, error)
 	IsClipGated(ctx context.Context, clipURI, sourceStreamerDID string) (bool, error)
 }
 

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell, Tray } from "electron";
 import { parseArgs } from "node:util";
 import "source-map-support/register";
 import { generatePrivateKey } from "viem/accounts";
@@ -11,9 +11,20 @@ import {
 import getEnv from "./env";
 import makeNode, { getHTTPAddr, getInternalAddr, getLogDir } from "./node";
 import { configureStream, installPlugin, status as obsStatus } from "./obs";
+import {
+  getStartOnBoot,
+  initStartOnBoot,
+  setStartOnBoot,
+  writeDesktopLaunchConfig,
+} from "./startup";
 import runTests, { allTestNames } from "./tests/test-runner";
+import { createTray, showWindow } from "./tray";
 import initUpdater from "./updater";
-import { makeWindow } from "./window";
+import {
+  applyTitleBarOverlay,
+  makeWindow,
+  type TitleBarOverlayConfig,
+} from "./window";
 
 const openLogFolder = async (): Promise<void> => {
   const error = await shell.openPath(getLogDir());
@@ -34,6 +45,10 @@ if (require("electron-squirrel-startup")) {
         type: "string",
         default: "/desktop",
       },
+      hidden: {
+        type: "boolean",
+        default: false,
+      },
       "self-test": {
         type: "boolean",
       },
@@ -48,11 +63,13 @@ if (require("electron-squirrel-startup")) {
     },
   });
   const path = args.path;
+  const hidden = args.hidden;
   const testsToRun = args["tests-to-run"];
   const testDuration = args["self-test-duration"];
   const selfTest = args["self-test"];
   if (
     typeof path !== "string" ||
+    typeof hidden !== "boolean" ||
     typeof testsToRun !== "string" ||
     typeof testDuration !== "string" ||
     (selfTest !== undefined && typeof selfTest !== "boolean")
@@ -65,62 +82,96 @@ if (require("electron-squirrel-startup")) {
     JSON.stringify({ args, positionals, env }, null, 2),
   );
 
-  app.on("ready", async () => {
-    if (selfTest) {
-      // The self-tests stream with a key of their own.
-      const privateKey = (process.env.AQD_ADMIN_ACCOUNT_KEY ??
-        generatePrivateKey()) as `0x${string}`;
-      app.on("window-all-closed", () => {
-        // need to override this to prevent the app from quitting
-      });
-      const success = await runTests(
-        testsToRun.split(","),
-        testDuration,
-        privateKey,
-      );
-      console.log("tests finished");
-      if (!success) {
-        app.exit(1);
-      } else {
-        app.exit(0);
-      }
-    } else {
-      try {
-        await start({});
-      } catch (e) {
-        console.error(e);
-        const dialogOpts: Electron.MessageBoxOptions = {
-          type: "info",
-          buttons: ["Open log folder", "Quit Streamplace"],
-          cancelId: 1,
-          title: "Error on Bootup",
-          message:
-            "Please report to the Streamplace developers at git.stream.place!",
-          detail: e instanceof Error ? `${e.message}\n${e.stack}` : String(e),
-        };
+  let mainWindow: BrowserWindow | undefined;
+  let tray: Tray | undefined;
+  let isQuitting = false;
+  let pendingShow = false;
+  const prepareQuit = () => {
+    isQuitting = true;
+    if (tray && !tray.isDestroyed()) {
+      tray.destroy();
+    }
+  };
 
+  const gotLock = selfTest ? true : app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on("second-instance", (_event, argv) => {
+      if (argv.includes("--hidden")) return;
+      if (mainWindow) {
+        showWindow(mainWindow);
+      } else {
+        pendingShow = true;
+      }
+    });
+
+    app.on("before-quit", prepareQuit);
+
+    app.on("ready", async () => {
+      if (selfTest) {
+        // The self-tests stream with a key of their own.
+        const privateKey = (process.env.AQD_ADMIN_ACCOUNT_KEY ??
+          generatePrivateKey()) as `0x${string}`;
+        app.on("window-all-closed", () => {
+          // need to override this to prevent the app from quitting
+        });
+        const success = await runTests(
+          testsToRun.split(","),
+          testDuration,
+          privateKey,
+        );
+        console.log("tests finished");
+        if (!success) {
+          app.exit(1);
+        } else {
+          app.exit(0);
+        }
+      } else {
         try {
-          const { response } = await dialog.showMessageBox(dialogOpts);
-          if (response === 0) await openLogFolder();
-        } catch (error) {
-          console.error(error);
-        } finally {
-          app.quit();
+          await start({});
+        } catch (e) {
+          console.error(e);
+          const dialogOpts: Electron.MessageBoxOptions = {
+            type: "info",
+            buttons: ["Open log folder", "Quit Streamplace"],
+            cancelId: 1,
+            title: "Error on Bootup",
+            message:
+              "Please report to the Streamplace developers at git.stream.place!",
+            detail: e instanceof Error ? `${e.message}\n${e.stack}` : String(e),
+          };
+
+          try {
+            const { response } = await dialog.showMessageBox(dialogOpts);
+            if (response === 0) await openLogFolder();
+          } catch (error) {
+            console.error(error);
+          } finally {
+            app.quit();
+          }
         }
       }
-    }
-  });
+    });
+  }
 
   const start = async (env: { [k: string]: string }): Promise<void> => {
+    // Keep running in the system tray when the window is closed/hidden.
     app.on("window-all-closed", () => {
-      if (process.platform !== "darwin") {
+      if (isQuitting) {
         app.quit();
       }
     });
     const { skipNode, noUpdate } = getEnv();
     if (!noUpdate) {
-      initUpdater();
+      initUpdater(prepareQuit);
     }
+    initStartOnBoot().catch((e) =>
+      console.error("Failed to initialize start-on-boot", e),
+    );
+    writeDesktopLaunchConfig().catch((e) =>
+      console.error("Failed to write OBS Desktop launch config", e),
+    );
     let loadAddr: string;
     let obsServer = `http://${getInternalAddr(env)}`;
     // An external dev node (AQD_SKIP_NODE) is single-user only if told so.
@@ -134,7 +185,20 @@ if (require("electron-squirrel-startup")) {
       loadAddr = `http://${getHTTPAddr(env)}`;
     }
     initDiscordPresence(loadAddr);
-    const window = await makeWindow();
+    const startHidden =
+      !pendingShow &&
+      (hidden ||
+        (process.platform === "darwin" &&
+          app.getLoginItemSettings().wasOpenedAtLogin));
+    const window = await makeWindow({ show: !startHidden });
+    mainWindow = window;
+    window.on("close", (event) => {
+      if (!isQuitting) {
+        event.preventDefault();
+        window.hide();
+      }
+    });
+    tray = createTray(window, () => app.quit());
     // macOS keeps the app open with no window; don't leave a stale status.
     window.once("closed", shutdownDiscordPresence);
 
@@ -156,13 +220,24 @@ if (require("electron-squirrel-startup")) {
         return fn(...(args as A));
       });
     handleIPC("app:openLogFolder", openLogFolder);
-    handleIPC("app:focus", () => {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    });
+    handleIPC("app:focus", () => showWindow(window));
+    handleIPC("app:getStartOnBoot", () => getStartOnBoot());
+    handleIPC("app:setStartOnBoot", (enabled: boolean) =>
+      setStartOnBoot(Boolean(enabled)),
+    );
+    handleIPC("window:setTitleBarOverlay", (opts: TitleBarOverlayConfig) =>
+      applyTitleBarOverlay(window, opts),
+    );
     handleIPC("obs:status", () => obsStatus(obsServer));
-    handleIPC("obs:installPlugin", () => installPlugin());
+    handleIPC("obs:installPlugin", async () => {
+      const result = await installPlugin();
+      if (result.ok) {
+        writeDesktopLaunchConfig().catch((e) =>
+          console.error("Failed to write OBS Desktop launch config", e),
+        );
+      }
+      return result;
+    });
     handleIPC("obs:configureStream", async () =>
       singleUser
         ? configureStream(obsServer)
@@ -189,9 +264,16 @@ if (require("electron-squirrel-startup")) {
     console.log(`opening ${startPath}`);
     window.loadURL(startPath);
 
-    offerObsPlugin(window, obsServer).catch((e) =>
-      console.error("OBS plugin check failed", e),
-    );
+    const checkObsPlugin = () => {
+      offerObsPlugin(window, obsServer).catch((e) =>
+        console.error("OBS plugin check failed", e),
+      );
+    };
+    if (startHidden) {
+      window.once("show", checkObsPlugin);
+    } else {
+      checkObsPlugin();
+    }
   };
 
   // Offers to install or update the bundled OBS plugin when OBS could load it.
@@ -222,30 +304,23 @@ if (require("electron-squirrel-startup")) {
         message: "Couldn't install the OBS plugin",
         detail: error,
       });
-    } else if (restartObs) {
-      await dialog.showMessageBox(window, {
-        type: "info",
-        title: "Streamplace OBS plugin",
-        message: "Restart OBS to load the new plugin.",
-      });
+    } else {
+      writeDesktopLaunchConfig().catch((e) =>
+        console.error("Failed to write OBS Desktop launch config", e),
+      );
+      if (restartObs) {
+        await dialog.showMessageBox(window, {
+          type: "info",
+          title: "Streamplace OBS plugin",
+          message: "Restart OBS to load the new plugin.",
+        });
+      }
     }
   };
 
-  // This method will be called when Electron has finished
-  // initialization and is ready to create browser windows.
-  // Some APIs can only be used after this event occurs.
-
-  // Quit when all windows are closed, except on macOS. There, it's common
-  // for applications and their menu bar to stay active until the user quits
-  // explicitly with Cmd + Q.
-
   app.on("activate", () => {
-    // On OS X it's common to re-create a window in the app when the
-    // dock icon is clicked and there are no other windows open.
-    // if (BrowserWindow.getAllWindows().length === 0) {
-    // }
+    if (mainWindow) {
+      showWindow(mainWindow);
+    }
   });
-
-  // In this file you can include the rest of your app's specific main process
-  // code. You can also put them in separate files and import them here.
 }

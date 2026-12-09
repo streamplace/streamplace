@@ -111,7 +111,7 @@ static void set_nonblocking(socket_t s, bool nonblocking)
 #endif
 }
 
-static bool connect_with_timeout(socket_t s, const struct sockaddr *addr, socklen_t len)
+static bool connect_with_timeout_ms(socket_t s, const struct sockaddr *addr, socklen_t len, int timeout_ms)
 {
 	set_nonblocking(s, true);
 	if (connect(s, addr, len) != 0) {
@@ -124,7 +124,7 @@ static bool connect_with_timeout(socket_t s, const struct sockaddr *addr, sockle
 		FD_ZERO(&efds);
 		FD_SET(s, &wfds);
 		FD_SET(s, &efds);
-		struct timeval tv = {CONNECT_TIMEOUT_SEC, 0};
+		struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
 		if (select(0, NULL, &wfds, &efds, &tv) <= 0)
 			return false;
 #else
@@ -132,7 +132,7 @@ static bool connect_with_timeout(socket_t s, const struct sockaddr *addr, sockle
 			return false;
 		/* poll, not select: descriptors past FD_SETSIZE are common in OBS. */
 		struct pollfd pfd = {.fd = s, .events = POLLOUT};
-		if (poll(&pfd, 1, CONNECT_TIMEOUT_SEC * 1000) <= 0)
+		if (poll(&pfd, 1, timeout_ms) <= 0)
 			return false;
 #endif
 
@@ -162,7 +162,7 @@ static void configure_socket(socket_t s)
 #endif
 }
 
-static socket_t open_socket(const struct http_url *url, struct dstr *err)
+static socket_t open_socket_timeout(const struct http_url *url, int timeout_ms, struct dstr *err)
 {
 	struct addrinfo hints = {0};
 	hints.ai_family = AF_UNSPEC;
@@ -170,7 +170,8 @@ static socket_t open_socket(const struct http_url *url, struct dstr *err)
 
 	struct addrinfo *res = NULL;
 	if (getaddrinfo(url->host.array, url->port.array, &hints, &res) != 0) {
-		dstr_printf(err, "Could not resolve '%s'", url->host.array);
+		if (err)
+			dstr_printf(err, "Could not resolve '%s'", url->host.array);
 		return INVALID_SOCK;
 	}
 
@@ -179,18 +180,59 @@ static socket_t open_socket(const struct http_url *url, struct dstr *err)
 		s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
 		if (s == INVALID_SOCK)
 			continue;
-		if (connect_with_timeout(s, ai->ai_addr, (socklen_t)ai->ai_addrlen))
+		if (connect_with_timeout_ms(s, ai->ai_addr, (socklen_t)ai->ai_addrlen, timeout_ms))
 			break;
 		close_socket(s);
 		s = INVALID_SOCK;
 	}
 	freeaddrinfo(res);
 
-	if (s == INVALID_SOCK)
-		dstr_printf(err, "Could not connect to %s:%s", url->host.array, url->port.array);
-	else
+	if (s == INVALID_SOCK) {
+		if (err)
+			dstr_printf(err, "Could not connect to %s:%s", url->host.array, url->port.array);
+	} else {
 		configure_socket(s);
+	}
 	return s;
+}
+
+static socket_t open_socket(const struct http_url *url, struct dstr *err)
+{
+	return open_socket_timeout(url, CONNECT_TIMEOUT_SEC * 1000, err);
+}
+
+bool http_is_loopback_url(const char *url_str)
+{
+	if (!url_str || !*url_str)
+		return false;
+	struct http_url url;
+	struct dstr err = {0};
+	bool ok = http_parse_url(url_str, &url, &err);
+	dstr_free(&err);
+	if (!ok)
+		return false;
+	bool loopback = strcmp(url.host.array, "127.0.0.1") == 0 || strcmp(url.host.array, "::1") == 0 ||
+			astrcmpi(url.host.array, "localhost") == 0;
+	http_url_free(&url);
+	return loopback;
+}
+
+bool http_is_reachable(const char *url_str, int timeout_ms)
+{
+	if (!url_str || !*url_str)
+		return false;
+	struct http_url url;
+	struct dstr err = {0};
+	bool parsed = http_parse_url(url_str, &url, &err);
+	dstr_free(&err);
+	if (!parsed)
+		return false;
+	socket_t s = open_socket_timeout(&url, timeout_ms, NULL);
+	http_url_free(&url);
+	if (s == INVALID_SOCK)
+		return false;
+	close_socket(s);
+	return true;
 }
 
 static bool send_all(socket_t s, const void *data, size_t size)

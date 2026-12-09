@@ -4,7 +4,7 @@ import * as build from "./version";
 
 const supportedPlatforms = ["darwin", "win32"];
 
-export default function () {
+export default function (onBeforeQuit?: () => void) {
   // exit early on unsupported platforms, e.g. `linux`
   if (!supportedPlatforms.includes(process?.platform)) {
     log(
@@ -45,6 +45,10 @@ export default function () {
     serverType,
   });
 
+  autoUpdater.on("before-quit-for-update", () => {
+    onBeforeQuit?.();
+  });
+
   autoUpdater.on("error", (err) => {
     log("updater error");
     log(err);
@@ -83,7 +87,10 @@ export default function () {
       };
 
       dialog.showMessageBox(dialogOpts).then(({ response }) => {
-        if (response === 0) autoUpdater.quitAndInstall();
+        if (response === 0) {
+          onBeforeQuit?.();
+          autoUpdater.quitAndInstall();
+        }
       });
     },
   );

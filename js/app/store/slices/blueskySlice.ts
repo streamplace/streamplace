@@ -22,6 +22,43 @@ import { OAuthClient } from "../../features/bluesky/oauthClientImport";
 import { withoutBlueskyScopes } from "../../features/bluesky/scopes";
 import { DID_KEY, STORED_KEY_KEY, StreamKey } from "./baseSlice";
 
+// Transient network/timeout errors during boot shouldn't wipe a stored session.
+const isTerminalRestoreError = (err: unknown): boolean => {
+  if (!err || typeof err !== "object") return true;
+  const e = err as {
+    name?: string;
+    status?: number;
+    message?: string;
+    cause?: unknown;
+  };
+  if (
+    e.name === "TokenRefreshError" ||
+    e.name === "TokenRevokedError" ||
+    e.name === "TokenInvalidError" ||
+    e.name === "AuthMethodUnsatisfiableError"
+  ) {
+    return true;
+  }
+  if (typeof e.status === "number") {
+    return (
+      e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
+    );
+  }
+  if (
+    e.name === "AbortError" ||
+    e.name === "TimeoutError" ||
+    e.name === "FetchRequestError" ||
+    (err instanceof TypeError &&
+      /fetch|network|load failed/i.test(e.message ?? ""))
+  ) {
+    return false;
+  }
+  if (e.cause && !isTerminalRestoreError(e.cause)) {
+    return false;
+  }
+  return true;
+};
+
 type NewLivestream = {
   loading: boolean;
   error: string | null;
@@ -275,6 +312,10 @@ export const createBlueskySlice: StateCreator<
           session = await client.restore(did);
         } catch (e) {
           console.error("Error restoring session", e);
+          if (!isTerminalRestoreError(e)) {
+            // Keep DID_KEY intact on transient network/boot errors so retry succeeds.
+            throw e;
+          }
           // oh well, delete the session and start fresh
           await storage.removeItem(DID_KEY);
           await storage.removeItem("@@atproto/oauth-client-browser(sub)");

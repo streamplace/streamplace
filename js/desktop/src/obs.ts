@@ -36,7 +36,7 @@ const exists = (path: string) =>
   );
 
 // Where OBS keeps its settings and profiles.
-const obsConfigDir = () => {
+export const obsConfigDir = () => {
   const home = os.homedir();
   if (process.platform === "win32") {
     return join(
@@ -86,10 +86,16 @@ const bundledPlugin = () => {
   return resolve(process.resourcesPath, name);
 };
 
+type PluginManifest = {
+  version: string;
+  build_time: number;
+  source_hash?: string;
+};
+
 // Written by obs-plugin/package.sh.
 const readManifest = async (
   plugin: string,
-): Promise<{ version: string; build_time: number } | undefined> => {
+): Promise<PluginManifest | undefined> => {
   const file = plugin.endsWith(".plugin")
     ? join(plugin, "Contents", "Resources", "manifest.json")
     : join(plugin, "data", "manifest.json");
@@ -98,6 +104,18 @@ const readManifest = async (
   } catch {
     return undefined;
   }
+};
+
+const isPluginCurrent = (
+  have: PluginManifest | undefined,
+  want: PluginManifest,
+): boolean => {
+  if (!have) return false;
+  if (want.source_hash && have.source_hash) {
+    if (have.source_hash === want.source_hash) return true;
+    return have.build_time > want.build_time;
+  }
+  return have.build_time >= want.build_time;
 };
 
 // How the plugin installed under root compares to the bundled one. A copy
@@ -113,10 +131,9 @@ export const pluginState = async (bundled: string, root: string) => {
   }
   const have = await readManifest(installed);
   return {
-    plugin:
-      have && have.build_time >= want.build_time
-        ? ("current" as const)
-        : ("outdated" as const),
+    plugin: isPluginCurrent(have, want)
+      ? ("current" as const)
+      : ("outdated" as const),
     bundledVersion: want.version,
     installedVersion: have?.version,
   };

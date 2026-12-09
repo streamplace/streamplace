@@ -16,6 +16,11 @@ test("oauth-scopes: live dashboard recognizes alternative PDS scope syntaxes", a
   await loginThroughPds(page);
 
   const checkbox = page.getByTestId("live-create-bluesky-post");
+  const titleInput = page.getByPlaceholder("Enter your stream title...");
+  const endLivestreamButton = page.getByRole("button", {
+    name: "End Livestream",
+    exact: true,
+  });
 
   let overriddenScope: string | null = null;
   await page.route("**/oauth/introspect", async (route) => {
@@ -30,21 +35,28 @@ test("oauth-scopes: live dashboard recognizes alternative PDS scope syntaxes", a
     });
   });
 
-  const reloadWithScope = async (scope: string | null) => {
+  const loadLiveWithScope = async (
+    scope: string | null,
+    navigate: () => Promise<unknown>,
+  ) => {
     overriddenScope = scope;
-    const introspectDone = page.waitForResponse(
-      (res) =>
-        res.request().method() === "POST" &&
-        new URL(res.url()).pathname === "/oauth/introspect",
-    );
-    await page.reload();
-    await introspectDone;
+    const [introspectRes] = await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.request().method() === "POST" &&
+          new URL(res.url()).pathname === "/oauth/introspect" &&
+          new URL(res.request().frame().url()).pathname === "/live",
+      ),
+      navigate(),
+    ]);
+    await introspectRes.finished();
+    expect(introspectRes.ok()).toBe(true);
     await expect(checkbox).toBeVisible({ timeout: 30_000 });
-    // Wait for the active harness livestream to hydrate form state so its
-    // one-shot useEffect does not overwrite createPost mid-toggle.
-    await expect(page.getByText("End Livestream")).toBeVisible({
-      timeout: 30_000,
-    });
+    // Wait for the active harness livestream to hydrate form state (End
+    // Livestream button visible + title populated by the one-shot useEffect)
+    // so hydration cannot overwrite createPost mid-toggle.
+    await expect(endLivestreamButton).toBeVisible({ timeout: 30_000 });
+    await expect(titleInput).toHaveValue(/\S/, { timeout: 30_000 });
   };
 
   const expectUnlockedAndToggleable = async () => {
@@ -58,40 +70,36 @@ test("oauth-scopes: live dashboard recognizes alternative PDS scope syntaxes", a
   };
 
   // Default PDS login grants Bluesky post creation
-  const initialIntrospect = page.waitForResponse(
-    (res) =>
-      res.request().method() === "POST" &&
-      new URL(res.url()).pathname === "/oauth/introspect",
-  );
-  await page.goto(`${HTTPS_URL}/live`);
-  await initialIntrospect;
-  await expect(checkbox).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("End Livestream")).toBeVisible({
-    timeout: 30_000,
-  });
+  await loadLiveWithScope(null, () => page.goto(`${HTTPS_URL}/live`));
   await expectUnlockedAndToggleable();
 
   // Tranquil PDS positional single-collection syntax
-  await reloadWithScope(
+  await loadLiveWithScope(
     "atproto blob:*/* repo:app.bsky.feed.post?action=create repo:app.bsky.actor.status include:place.stream.authFull",
+    () => page.reload(),
   );
   await expectUnlockedAndToggleable();
 
   // Multi-collection scope with reordered query params
-  await reloadWithScope(
+  await loadLiveWithScope(
     "atproto blob:*/* repo?action=create&collection=app.bsky.actor.status&collection=app.bsky.feed.post",
+    () => page.reload(),
   );
   await expectUnlockedAndToggleable();
 
   // Wrong action (delete only) must disable and uncheck the control
-  await reloadWithScope(
+  await loadLiveWithScope(
     "atproto blob:*/* repo:app.bsky.feed.post?action=delete include:place.stream.authFull",
+    () => page.reload(),
   );
   await expect(checkbox).toHaveAttribute("aria-disabled", "true");
   await expect(checkbox).toHaveAttribute("aria-checked", "false");
 
   // Declined Bluesky scopes must disable and uncheck the control
-  await reloadWithScope("atproto blob:*/* include:place.stream.authFull");
+  await loadLiveWithScope(
+    "atproto blob:*/* include:place.stream.authFull",
+    () => page.reload(),
+  );
   await expect(checkbox).toHaveAttribute("aria-disabled", "true");
   await expect(checkbox).toHaveAttribute("aria-checked", "false");
 });

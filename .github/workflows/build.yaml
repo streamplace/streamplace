@@ -60,6 +60,29 @@ jobs:
       - name: Test CI planner
         run: node --test hack/ci-select.test.mjs
 
+  release-package:
+    name: release package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Validate release upload filenames
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+          make ci-check-release-atproto
+
   # Build the Linux node + OBS plugin first and upload them immediately so
   # e2e-web, e2e-desktop, android-e2e, and linux-amd64 (Go tests + lint) all
   # run in parallel instead of waiting for go test ./pkg/... to finish first.

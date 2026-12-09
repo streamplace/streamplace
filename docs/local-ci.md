@@ -196,10 +196,11 @@ before using the same publisher as the host command. Registry credentials are
 not forwarded across origin-changing redirects. Existing GitLab releases and
 other distribution jobs remain enabled.
 
-On branch and release-tag pipelines, `make ci-check-release-atproto` checks the
-uploaded package inventory for unknown or missing files without downloading
-artifacts or using PDS credentials. OBS plugin archives are used to build the
-desktop app, which already bundles the plugin; they are not published as
+GitHub's `release package` check runs `make ci-check-release-atproto` on pull
+requests and pushes to `next`. It checks filenames from the GitLab upload recipes
+for unknown or missing files without building or uploading artifacts. Tagged
+GitLab releases still check the actual registry contents before publishing.
+OBS plugin archives already ship inside the desktop app and are not published as
 separate ATProto downloads.
 
 The lower-level Node publisher can also run directly on a host with workspace

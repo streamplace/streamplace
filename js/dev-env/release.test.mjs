@@ -265,10 +265,10 @@ test(
       });
       t.after(() => new Promise((resolve) => server.close(resolve)));
 
-      const run = (mode, tag = "") =>
+      const run = (tag = "") =>
         exec(
           process.execPath,
-          [publisher, mode, "", version, commit, "latest", "", "1", ""],
+          [publisher, "ci", "", version, commit, "latest", "", "1", ""],
           {
             cwd: repo,
             env: {
@@ -285,7 +285,6 @@ test(
           },
         );
 
-      await run("check");
       for (const name of [
         `obs-streamplace-${version}-windows-arm64.zip`,
         `obs-streamplace-${version}-linux-amd64.tar.gz.bak`,
@@ -293,21 +292,16 @@ test(
         `streamplace-${version}-linux-amd64.txt`,
       ]) {
         metadata.push({ file_name: name });
-        await assert.rejects(run("check"), (error) =>
-          error.stderr.includes(name),
-        );
+        await assert.rejects(run(), (error) => error.stderr.includes(name));
         metadata.pop();
       }
       const missing = metadata.shift();
-      await assert.rejects(
-        run("check"),
-        /missing required release deliverables/,
-      );
+      await assert.rejects(run(), /missing required release deliverables/);
       metadata.unshift(missing);
 
       packageName = "latest";
       allowDownload = true;
-      const preview = await run("ci", version);
+      const preview = await run(version);
       assert.deepEqual(
         new Set(
           JSON.parse(preview.stdout).uploads.map((item) => item.fileName),
@@ -316,7 +310,7 @@ test(
       );
       files.set(missing.file_name, Buffer.alloc(missing.size));
       await assert.rejects(
-        run("ci", version),
+        run(version),
         /GitLab download does not match package metadata/,
       );
     });

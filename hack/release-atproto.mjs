@@ -2,7 +2,7 @@
 // Artifact staging belongs to the producer graph, not the standalone publisher.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, readFileSync } from "node:fs";
 import {
   copyFile,
   lstat,
@@ -124,6 +124,19 @@ async function list(url) {
   }
 }
 
+function isRegistryDeliverable(name) {
+  if (typeof name !== "string" || path.basename(name) !== name)
+    fail(`invalid GitLab package filename: ${JSON.stringify(name)}`);
+  if (registryHelpers.has(name) || isHelper(name)) return false;
+  if (!isMatching(name))
+    fail(
+      `unexpected file in exact-version GitLab package: ${JSON.stringify(name)}`,
+    );
+  if (!known.has(name) && !isNupkg(name))
+    fail(`unknown release deliverable: ${name}`);
+  return true;
+}
+
 async function packageInventory() {
   const api = new URL(process.env.CI_API_V4_URL);
   if (
@@ -154,15 +167,7 @@ async function packageInventory() {
       `${project}/packages/${pkg.id}/package_files`,
     )) {
       const name = file.file_name;
-      if (typeof name !== "string" || path.basename(name) !== name)
-        fail(`invalid GitLab package filename: ${JSON.stringify(name)}`);
-      if (registryHelpers.has(name) || isHelper(name)) continue;
-      if (!isMatching(name))
-        fail(
-          `unexpected file in exact-version GitLab package: ${JSON.stringify(name)}`,
-        );
-      if (!known.has(name) && !isNupkg(name))
-        fail(`unknown release deliverable: ${name}`);
+      if (!isRegistryDeliverable(name)) continue;
       if (
         !Number.isSafeInteger(file.size) ||
         file.size <= 0 ||
@@ -249,14 +254,14 @@ function validateDeliverables(names, requireIos = false) {
 
 let temporary;
 async function main() {
-  const registry =
-    mode === "ci" || mode === "check" ? await packageInventory() : undefined;
   if (mode === "check") {
-    console.log(
-      `GitLab package ${version}: ${registry.files.size} deliverables`,
-    );
+    const names = readFileSync(0, "utf8").replace(/\n$/, "").split("\n");
+    const files = new Set(names.filter(isRegistryDeliverable));
+    validateDeliverables(files);
+    console.log(`Release package: ${files.size} deliverables`);
     return;
   }
+  const registry = mode === "ci" ? await packageInventory() : undefined;
   temporary = await mkdtemp(path.join(tmpdir(), "streamplace-release-"));
   let source = path.resolve(directory);
   if (registry) {

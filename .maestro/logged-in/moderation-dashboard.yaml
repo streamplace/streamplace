@@ -50,13 +50,8 @@ appId: ${APP_ID}
 - tapOn:
     id: "moderation-action-note"
 - inputText: "Escalate phishing stream"
-# Avoid hideKeyboard on Android: when the emulator IME is closed it sends Back,
-# which pops ModerationAdmin off SettingsStack.
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - hideKeyboard
+- hideKeyboard
+- waitForAnimationToEnd
 - scrollUntilVisible:
     element:
       id: "moderation-action-submit"

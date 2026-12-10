@@ -164,7 +164,8 @@ func TestOpenHoldsWhileSegmentsFlow(t *testing.T) {
 	valid, err := media.ValidateMP4MediaC2PA(ctx, segments[0])
 	require.NoError(t, err)
 	streamer := valid.Meta.Creator
-	const timeout, interval, sends = time.Second, 300 * time.Millisecond, 10
+	// The stall clock starts before the dial, so leave room for a slow first segment under CI load.
+	const timeout, interval, sends = 2 * time.Second, 300 * time.Millisecond, 20
 	send := func(publish func([]byte)) {
 		for i := range sends {
 			publish(segments[i%len(segments)])

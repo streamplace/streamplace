@@ -108,10 +108,8 @@ var (
 	// A pull that lasted this long counts as having worked: the next failure
 	// starts the backoff over rather than continuing where it left off.
 	pullHealthyAfter = 30 * time.Second
-	// How often the shared broadcast_origins table is read, and how far
-	// back a row still counts as an origin worth pulling from.
+	// How often the shared broadcast_origins table is read.
 	originPollInterval = 10 * time.Second
-	originPollWindow   = 5 * time.Minute
 )
 
 func (r *WebsocketReplicator) rememberOrigin(view *placestream.BroadcastDefs_BroadcastOriginView, streamer string) {
@@ -187,7 +185,7 @@ func (r *WebsocketReplicator) pollOrigins(ctx context.Context) {
 	ticker := time.NewTicker(originPollInterval)
 	defer ticker.Stop()
 	for {
-		rows, err := r.state.ListBroadcastOriginsSince(time.Now().Add(-originPollWindow))
+		rows, err := r.state.ListBroadcastOriginsSince(time.Now().Add(-statedb.BroadcastOriginFreshness))
 		if err != nil {
 			log.Error(ctx, "could not list broadcast origins", "error", err)
 		}

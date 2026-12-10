@@ -35,7 +35,11 @@ import {
   VolumeX,
 } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, type PressableStateCallbackType } from "react-native";
+import {
+  Keyboard,
+  Pressable,
+  type PressableStateCallbackType,
+} from "react-native";
 
 import {
   ACTION_LABELS,
@@ -434,17 +438,19 @@ export function ModerationActionPanel({
           paddingTop: spacing[4],
         }}
       >
-        <Text
-          style={{
-            fontSize: typeScale.base.fontSize,
-            lineHeight: typeScale.base.lineHeight,
-            fontFamily: fontFamilies.semiBold,
-            fontWeight: fontWeights.semibold,
-            color: c.text1,
-          }}
-        >
-          Take moderation action
-        </Text>
+        <Pressable onPress={() => Keyboard.dismiss()}>
+          <Text
+            style={{
+              fontSize: typeScale.base.fontSize,
+              lineHeight: typeScale.base.lineHeight,
+              fontFamily: fontFamilies.semiBold,
+              fontWeight: fontWeights.semibold,
+              color: c.text1,
+            }}
+          >
+            Take moderation action
+          </Text>
+        </Pressable>
 
         <View
           style={{

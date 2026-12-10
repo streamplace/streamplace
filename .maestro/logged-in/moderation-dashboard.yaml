@@ -50,7 +50,8 @@ appId: ${APP_ID}
 - tapOn:
     id: "moderation-action-note"
 - inputText: "Escalate phishing stream"
-- hideKeyboard
+- tapOn:
+    text: "Take moderation action"
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element:

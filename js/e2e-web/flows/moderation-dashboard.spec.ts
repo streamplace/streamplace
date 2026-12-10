@@ -2,8 +2,8 @@ import { expect, request, test, type Page } from "@playwright/test";
 import { loginThroughPds } from "./login";
 
 // The harness account is the node's admin (SP_ADMIN_DIDS in pkg/cmd/e2e.go).
-// Native counterparts: .maestro/logged-out/moderation-dashboard.yaml and
-// .maestro/logged-in/moderation-dashboard.yaml.
+// Native counterparts: .maestro/logged-out/moderation-dashboard-logged-out.yaml
+// and .maestro/logged-in/moderation-dashboard.yaml.
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;
 const PDS_URL = process.env.PDS_HTTPS_URL;
 const PASSWORD = process.env.ACCOUNT_PASSWORD!;

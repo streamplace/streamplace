@@ -529,6 +529,7 @@ export function ModerationDashboard() {
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
       style={{ flex: 1, backgroundColor: c.surface0 }}
     >
       <View

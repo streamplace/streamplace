@@ -70,6 +70,30 @@ async function expectFitsRows(page: Page, actors: Actor[]) {
   return box.height;
 }
 
+// The field has as much room above it as below it, down to the hairline that
+// closes the header bar behind it, in whole pixels so 1x screens show it too.
+async function expectCenteredInHeader(page: Page, path: string) {
+  await expect(async () => {
+    const gaps = await input(page).evaluate((el) => {
+      const field = el.getBoundingClientRect();
+      const bar = document
+        .elementsFromPoint(field.left + field.width / 2, field.top / 2)
+        .find((e) => parseFloat(getComputedStyle(e).borderBottomWidth) > 0);
+      if (!bar) return null;
+      const hairline = parseFloat(getComputedStyle(bar).borderBottomWidth);
+      const box = bar.getBoundingClientRect();
+      return {
+        above: field.top - box.top,
+        below: box.bottom - hairline - field.bottom,
+      };
+    });
+    expect(gaps, `${path}: header bar behind the search field`).not.toBeNull();
+    expect(gaps!.above, path).toBeGreaterThan(0);
+    expect(gaps!.above % 1, `${path}: whole pixels`).toBe(0);
+    expect(gaps!.above, path).toBe(gaps!.below);
+  }).toPass({ timeout: 5000 });
+}
+
 // Which result is highlighted, as a screen reader would find out.
 async function expectActive(
   page: Page,
@@ -293,7 +317,7 @@ test("header-user-search: shows on wide windows only, following resizes", async 
   await expect(page.getByTestId(`search-result-${DID}`)).toBeVisible();
 });
 
-test("header-user-search: present on home, stream and video pages", async ({
+test("header-user-search: present and centered in the header on home, stream and video pages", async ({
   page,
 }) => {
   const video = VIDEO_URI?.match(
@@ -306,6 +330,7 @@ test("header-user-search: present on home, stream and video pages", async ({
   for (const path of ["/", `/${HANDLE}`, `/${video![1]}/video/${video![2]}`]) {
     await page.goto(path);
     await expect(input(page), path).toBeVisible();
+    await expectCenteredInHeader(page, path);
   }
 });
 

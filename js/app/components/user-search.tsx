@@ -330,7 +330,8 @@ function DropdownSearch({
         returnKeyType="search"
         autoCapitalize="none"
         autoCorrect={false}
-        containerStyle={{ minHeight: touchTargets.minimum }}
+        // An odd height centers on whole pixels in the header's 55px content area.
+        containerStyle={{ minHeight: touchTargets.minimum + 1 }}
       />
       {open && state.status !== "idle" && (
         <View

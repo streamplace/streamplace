@@ -36,13 +36,18 @@ export default function HeaderSearch() {
       )}
       <View
         pointerEvents="box-none"
-        style={{
-          position: "absolute",
-          top: (Platform.OS !== "web" ? insets.top : 0) + spacing[1],
-          left: DRAWER_WIDTH + spacing[4],
-          right: DRAWER_WIDTH,
-          alignItems: "center",
-        }}
+        style={[
+          {
+            position: "absolute",
+            left: DRAWER_WIDTH + spacing[4],
+            right: DRAWER_WIDTH,
+            alignItems: "center",
+          },
+          Platform.OS === "web"
+            ? // Centered in the 56px header, above its 1px bottom hairline.
+              { top: 0, height: 55, justifyContent: "center" }
+            : { top: insets.top + spacing[1] },
+        ]}
       >
         <View style={{ width: "100%", maxWidth: breakpoints.sm }}>
           <UserSearch variant="dropdown" open={open} onOpenChange={setOpen} />

@@ -1,0 +1,252 @@
+export const HIGH_QUALITY_STORAGE_KEY = "player-allow-high-quality";
+export const DEFAULT_ABR_MAX_EDGE = 1080;
+export const DEFAULT_ABR_MAX_FPS = 60.5;
+
+export type AbrTrackInfo = {
+  width?: number;
+  height?: number;
+  frameRate?: number;
+  framerate?: { num?: number; den?: number };
+};
+
+export type SegmentVideoInfo = {
+  codec?: string;
+  width?: number;
+  height?: number;
+  framerate?: { num: number; den: number };
+};
+
+export type WebRTCRenditionPlan = {
+  rendition: string;
+  allowAV1: boolean;
+};
+
+export function readAllowHighQualitySync(): boolean {
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(HIGH_QUALITY_STORAGE_KEY) === "true";
+    }
+  } catch {
+    // localStorage unavailable (private browsing, SSR, native)
+  }
+  return false;
+}
+
+export function shortEdge(width?: number, height?: number): number {
+  const w = width && width > 0 ? width : 0;
+  const h = height && height > 0 ? height : 0;
+  if (w > 0 && h > 0) return Math.min(w, h);
+  return h || w;
+}
+
+export function trackFrameRate(info: AbrTrackInfo): number {
+  if (
+    typeof info.frameRate === "number" &&
+    Number.isFinite(info.frameRate) &&
+    info.frameRate > 0
+  ) {
+    return info.frameRate;
+  }
+  const num = info.framerate?.num ?? 0;
+  const den = info.framerate?.den ?? 0;
+  if (num > 0 && den > 0) {
+    return num / den;
+  }
+  return 0;
+}
+
+export function renditionHeight(name: string): number | null {
+  const m = /^(\d+)p$/i.exec(name.trim());
+  return m ? Number(m[1]) : null;
+}
+
+export function levelDisplayName(level: {
+  width?: number;
+  height?: number;
+  bitrate?: number;
+  bandwidth?: number;
+}): string {
+  const edge = shortEdge(level.width, level.height);
+  if (edge > 0) return `${edge}p`;
+  const bps = level.bitrate ?? level.bandwidth ?? 0;
+  return `${Math.round(bps / 1000)}k`;
+}
+
+export function exceedsDefaultAbrCap(info: AbrTrackInfo): boolean {
+  const edge = shortEdge(info.width, info.height);
+  if (edge > DEFAULT_ABR_MAX_EDGE) return true;
+  const fps = trackFrameRate(info);
+  if (fps > DEFAULT_ABR_MAX_FPS) return true;
+  return false;
+}
+
+/**
+ * Returns the hls.js `autoLevelCapping` index for the default 1080p60-ish cap,
+ * or -1 when no level exceeds the cap (or levels are empty). Falls back to 0
+ * when every level exceeds the cap so playback still works on the lowest rung.
+ */
+export function cappedHlsLevelIndex(levels: AbrTrackInfo[]): number {
+  if (levels.length === 0) return -1;
+  let maxWithinCap = -1;
+  let anyAboveCap = false;
+  for (let i = 0; i < levels.length; i++) {
+    if (exceedsDefaultAbrCap(levels[i])) {
+      anyAboveCap = true;
+    } else {
+      maxWithinCap = i;
+    }
+  }
+  if (!anyAboveCap) return -1;
+  return maxWithinCap >= 0 ? maxWithinCap : 0;
+}
+
+function normalizedCodecName(codec?: string): string | null {
+  if (!codec) return null;
+  const lower = codec.toLowerCase();
+  if (lower === "av1" || lower.startsWith("av01")) return "av1";
+  if (lower === "h264" || lower.startsWith("avc1") || lower.startsWith("avc3"))
+    return "h264";
+  return lower;
+}
+
+/**
+ * Resolves an HLS level's framerate, falling back to matching the latest live
+ * segment's video tracks when live HLS omits FRAME-RATE from EXT-X-STREAM-INF.
+ */
+export function hlsLevelFrameRate(
+  level: {
+    width?: number;
+    height?: number;
+    frameRate?: number;
+    videoCodec?: string;
+    codecSet?: string;
+  },
+  segmentVideos?: SegmentVideoInfo[] | null,
+): number {
+  if (
+    typeof level.frameRate === "number" &&
+    Number.isFinite(level.frameRate) &&
+    level.frameRate > 0
+  ) {
+    return level.frameRate;
+  }
+  if (!segmentVideos?.length) return 0;
+  const levelCodec = normalizedCodecName(level.videoCodec ?? level.codecSet);
+  const match = segmentVideos.find(
+    (v) =>
+      v.width === level.width &&
+      v.height === level.height &&
+      (!levelCodec || normalizedCodecName(v.codec) === levelCodec),
+  );
+  return match ? trackFrameRate(match) : 0;
+}
+
+export function bestCappedLiveRendition(
+  liveRenditions: { name: string }[] | null | undefined,
+): string | null {
+  if (!liveRenditions?.length) return null;
+  let bestName: string | null = null;
+  let bestHeight = 0;
+  for (const r of liveRenditions) {
+    const h = renditionHeight(r.name);
+    if (h !== null && h <= DEFAULT_ABR_MAX_EDGE && h > bestHeight) {
+      bestHeight = h;
+      bestName = r.name;
+    }
+  }
+  return bestName;
+}
+
+/**
+ * Resolves the WebRTC rendition name and whether AV1 should be offered.
+ * In "auto" mode without `allowHighQuality`, sources above 1080p60-ish fall
+ * back to a capped H.264 fallback on source (omitting AV1) or the highest
+ * <=1080p live rendition, while never blocking playback if only a higher
+ * rendition exists.
+ */
+export function resolveWebRTCRendition(params: {
+  selectedRendition: string;
+  allowHighQuality: boolean;
+  smoothAV1: boolean;
+  videos?: SegmentVideoInfo[] | null;
+  liveRenditions?: { name: string }[] | null;
+}): WebRTCRenditionPlan {
+  const {
+    selectedRendition,
+    allowHighQuality,
+    smoothAV1,
+    videos,
+    liveRenditions,
+  } = params;
+  if (selectedRendition === "audio") {
+    return { rendition: "audio", allowAV1: false };
+  }
+  if (selectedRendition === "source") {
+    return { rendition: "source", allowAV1: smoothAV1 };
+  }
+  if (selectedRendition && selectedRendition !== "auto") {
+    return { rendition: selectedRendition, allowAV1: smoothAV1 };
+  }
+
+  // "auto" (or empty)
+  const source = videos?.[0];
+  if (allowHighQuality || !source || !exceedsDefaultAbrCap(source)) {
+    return { rendition: "source", allowAV1: smoothAV1 };
+  }
+
+  const hasCappedH264Fallback =
+    normalizedCodecName(source.codec) === "av1" &&
+    !!videos
+      ?.slice(1)
+      .some(
+        (v) =>
+          normalizedCodecName(v.codec) === "h264" && !exceedsDefaultAbrCap(v),
+      );
+  if (hasCappedH264Fallback) {
+    return { rendition: "source", allowAV1: false };
+  }
+
+  const capped = bestCappedLiveRendition(liveRenditions);
+  if (capped) {
+    return { rendition: capped, allowAV1: false };
+  }
+
+  return { rendition: "source", allowAV1: smoothAV1 };
+}
+/**
+ * Computes expo-video's `maxResolution` cap for native iOS/Android HLS playback.
+ */
+export function nativeMaxResolution(
+  selectedRendition: string,
+  allowHighQuality: boolean,
+  sourceVideo?: { width?: number; height?: number } | null,
+): { width: number; height: number } | null {
+  if (selectedRendition === "audio" || selectedRendition === "source") {
+    return null;
+  }
+
+  let capEdge: number | null = null;
+  if (!selectedRendition || selectedRendition === "auto") {
+    if (allowHighQuality) return null;
+    capEdge = DEFAULT_ABR_MAX_EDGE;
+  } else {
+    const h = renditionHeight(selectedRendition);
+    if (h === null || h > DEFAULT_ABR_MAX_EDGE) {
+      return null;
+    }
+    capEdge = h;
+  }
+
+  const w = sourceVideo?.width ?? 0;
+  const h = sourceVideo?.height ?? 0;
+  if (w > 0 && h > 0) {
+    const longEdge = Math.ceil((capEdge * Math.max(w, h)) / Math.min(w, h));
+    return h > w
+      ? { width: capEdge, height: longEdge }
+      : { width: longEdge, height: capEdge };
+  }
+  const longEdge = Math.round((capEdge * 16) / 9);
+  // When orientation isn't known yet (e.g. VOD before metadata), allow both
+  // landscape and portrait up to capEdge while excluding higher rungs.
+  return { width: longEdge, height: longEdge };
+}

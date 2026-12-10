@@ -33,6 +33,13 @@ import {
   p,
 } from "../../lib/theme/atoms";
 import { statusColors } from "../../lib/theme/tokens";
+import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import {
+  exceedsDefaultAbrCap,
+  levelDisplayName,
+  nativeMaxResolution,
+} from "../../player-store/abr";
+import type { VodLevel } from "../../player-store/player-state";
 import { srcToUrl } from "./shared";
 import useWebRTC, { useWebRTCIngest } from "./use-webrtc";
 import { mediaDevices, WebRTCMediaStream } from "./webrtc-primitives.native";
@@ -76,6 +83,22 @@ export function NativeVideo(props?: {
   const mode = usePlayerStore((x) => x.mode);
 
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const sourceVideo = useLivestreamStoreOptional((x) => x.segment?.video?.[0]);
+  const maxResolution = nativeMaxResolution(
+    selectedRendition,
+    allowHighQuality,
+    sourceVideo,
+  );
+  const maxResWidth = maxResolution?.width ?? null;
+  const maxResHeight = maxResolution?.height ?? null;
+  const setVodLevels = usePlayerStore((x) => x.setVodLevels);
+  const setPlayingVODRendition = usePlayerStore(
+    (x) => x.setPlayingVODRendition,
+  );
+  const setHasHighQualityVariant = usePlayerStore(
+    (x) => x.setHasHighQualityVariant,
+  );
   const src = usePlayerStore((x) => x.src);
   const { url } = srcToUrl({ src: src, selectedRendition }, protocol);
   const setStatus = usePlayerStore((x) => x.setStatus);
@@ -126,8 +149,16 @@ export function NativeVideo(props?: {
   const player = useVideoPlayer({ uri: url, contentType: "hls" }, (player) => {
     player.loop = mode !== "vod";
     player.muted = muted;
+    player.maxResolution = maxResolution;
     player.play();
   });
+
+  useEffect(() => {
+    player.maxResolution =
+      maxResWidth !== null && maxResHeight !== null
+        ? { width: maxResWidth, height: maxResHeight }
+        : null;
+  }, [player, maxResWidth, maxResHeight]);
 
   useEffect(() => {
     player.muted = muted;
@@ -294,6 +325,45 @@ export function NativeVideo(props?: {
       player.addListener("statusChange", ({ status }) => {
         if (status === "error") setStatus(PlayerStatus.ERROR);
       }),
+      player.addListener("sourceLoad", ({ availableVideoTracks }) => {
+        if (!Array.isArray(availableVideoTracks)) return;
+        setHasHighQualityVariant(
+          availableVideoTracks.some((track) =>
+            exceedsDefaultAbrCap({
+              width: track.size?.width,
+              height: track.size?.height,
+              frameRate: track.frameRate ?? undefined,
+            }),
+          ),
+        );
+        if (mode !== "vod") return;
+        const seen = new Set<string>();
+        const levels: VodLevel[] = [];
+        for (const track of availableVideoTracks) {
+          const name = levelDisplayName({
+            width: track.size?.width,
+            height: track.size?.height,
+            bitrate: track.peakBitrate ?? track.bitrate ?? undefined,
+          });
+          if (seen.has(name)) continue;
+          seen.add(name);
+          levels.push({
+            name,
+            frameRate: track.frameRate ?? undefined,
+          });
+        }
+        setVodLevels(levels);
+      }),
+      player.addListener("videoTrackChange", ({ videoTrack }) => {
+        if (!videoTrack) return;
+        setPlayingVODRendition(
+          levelDisplayName({
+            width: videoTrack.size?.width,
+            height: videoTrack.size?.height,
+            bitrate: videoTrack.peakBitrate ?? videoTrack.bitrate ?? undefined,
+          }),
+        );
+      }),
     );
 
     return () => {
@@ -301,7 +371,18 @@ export function NativeVideo(props?: {
         sub.remove();
       }
     };
-  }, [player, playerEvent, setStatus, spurl, mode, setPlayTime, setDuration]);
+  }, [
+    player,
+    playerEvent,
+    setStatus,
+    spurl,
+    mode,
+    setPlayTime,
+    setDuration,
+    setVodLevels,
+    setPlayingVODRendition,
+    setHasHighQualityVariant,
+  ]);
 
   return (
     <>

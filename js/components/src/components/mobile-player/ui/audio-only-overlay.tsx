@@ -13,13 +13,13 @@ export function AudioOnlyOverlay() {
     return null;
   }
 
-  // The whole overlay is the way back: tapping it returns to the source
-  // rendition (the quality menu still works too).
+  // The whole overlay is the way back: tapping it returns to auto video
+  // (the quality menu still works too).
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel="Switch back to video"
-      onPress={() => setSelectedRendition("source")}
+      onPress={() => setSelectedRendition("auto")}
       style={[
         zero.layout.position.absolute,
         zero.position.top[0],

@@ -49,6 +49,13 @@ export interface PlayerState {
   setBufferedEnd: (bufferedEnd: number) => void;
   selectedRendition: string;
   setSelectedRendition: (rendition: string) => void;
+  /** Whether ABR may automatically pick renditions above 1080p60-ish.
+   *  Defaults to false; persisted locally when the viewer picks a higher rendition. */
+  allowHighQuality: boolean;
+  setAllowHighQuality: (allow: boolean) => void;
+  /** True when the active HLS/VOD manifest carries a variant above 1080p60-ish. */
+  hasHighQualityVariant: boolean;
+  setHasHighQualityVariant: (has: boolean) => void;
 
   /** Quality levels parsed from HLS manifest (VOD only) */
   vodLevels: VodLevel[];

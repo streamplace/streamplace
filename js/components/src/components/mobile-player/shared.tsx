@@ -66,7 +66,11 @@ export function srcToUrl(
     } else if (protocol === PlayerProtocol.PROGRESSIVE_WEBM) {
       outUrl = `${url}/api/playback/${props.src}/stream.webm`;
     } else if (protocol === PlayerProtocol.WEBRTC) {
-      outUrl = `${url}/api/playback/${props.src}/webrtc?rendition=${props.selectedRendition || "source"}`;
+      const webrtcRendition =
+        !props.selectedRendition || props.selectedRendition === "auto"
+          ? "source"
+          : props.selectedRendition;
+      outUrl = `${url}/api/playback/${props.src}/webrtc?rendition=${webrtcRendition}`;
     } else {
       throw new Error(`unknown playback protocol: ${protocol}`);
     }

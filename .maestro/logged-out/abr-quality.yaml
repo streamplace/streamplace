@@ -1,0 +1,57 @@
+appId: ${APP_ID}
+---
+# Verifies the Quality menu defaults to Auto and allows switching to Source and
+# back to Auto without interrupting playback. Web counterpart (which also
+# verifies the 1080p60 ABR cap and local persistence across reloads):
+# js/e2e-web/flows/abr-default-cap.spec.ts.
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 30000
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test stream.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
+    timeout: 30000
+- waitForAnimationToEnd:
+    timeout: ${E2E_ANIMATION_WAIT_MS}
+- runFlow:
+    file: ../setup/open-player-menu.yaml
+    env:
+      MENU_ITEM: "Quality.*"
+- assertVisible:
+    text: "Auto.*"
+- tapOn:
+    text: "Quality.*"
+- assertVisible:
+    text: "Auto"
+- assertVisible:
+    text: "Source.*"
+- tapOn:
+    text: "Source.*"
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
+    timeout: 30000
+- takeScreenshot: abr-source-selected
+- runFlow:
+    file: ../setup/open-player-menu.yaml
+    env:
+      MENU_ITEM: "Quality.*"
+- assertVisible:
+    text: "Source.*"
+- tapOn:
+    text: "Quality.*"
+- tapOn:
+    text: "Auto"
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
+    timeout: 30000
+- takeScreenshot: abr-auto-restored

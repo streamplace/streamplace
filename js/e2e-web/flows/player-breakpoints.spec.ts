@@ -59,7 +59,7 @@ for (const orientation of ["portrait", "landscape"] as const) {
       });
       await expect(unmute).toBeInViewport({ ratio: 1 });
       await unmute.hover();
-      const slider = page.getByRole("slider");
+      const slider = page.getByRole("slider", { name: "Volume" });
       await expect(slider).toBeInViewport({ ratio: 1 });
       await expect(page.getByTestId("player-volume-track")).toBeInViewport({
         ratio: 1,

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	indigoatproto "github.com/bluesky-social/indigo/api/atproto"
@@ -40,13 +41,30 @@ func (atsync *ATProtoSynchronizer) connectRelayMoq(ctx context.Context, relay, t
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var state tls.ConnectionState
 	sess, err := atmoq.Dial(streamCtx, relay, &atmoq.Options{
-		TLSConfig: sptls.ClientConfig(&tls.Config{MinVersion: tls.VersionTLS13}),
+		TLSConfig: sptls.ClientConfig(&tls.Config{
+			MinVersion: tls.VersionTLS13,
+			VerifyConnection: func(negotiated tls.ConnectionState) error {
+				state = negotiated
+				return nil
+			},
+		}),
 	})
 	if err != nil {
 		return fmt.Errorf("dialing moq relay: %w", err)
 	}
 	defer sess.Close()
+	// atmoq does not expose TLS state after dialing, and IP literals omit SNI.
+	host := state.ServerName
+	if host == "" {
+		u, err := url.Parse(relay)
+		if err != nil || u.Host == "" {
+			u, _ = url.Parse("moqt://" + relay) // Already accepted by atmoq.Dial.
+		}
+		host = u.Hostname()
+	}
+	sptls.LogKeyExchange(ctx, host, state)
 
 	// Resume from the last group seen on a reconnect; tail the live edge on the
 	// first connect. If that group has aged out of the relay's replay window the

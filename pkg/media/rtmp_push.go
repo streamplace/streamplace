@@ -293,9 +293,14 @@ func (mm *MediaManager) RunTLSFForwarder(ctx context.Context, dest string) (stri
 		return "", fmt.Errorf("failed to parse destination URL: %w", err)
 	}
 	return mm.runForwarder(ctx, dest, func(destHost string) (net.Conn, error) {
-		return tls.Dial("tcp", destHost, sptls.ClientConfig(&tls.Config{
+		conn, err := tls.Dial("tcp", destHost, sptls.ClientConfig(&tls.Config{
 			ServerName: destURL.Hostname(),
 		}))
+		if err != nil {
+			return nil, err
+		}
+		sptls.LogKeyExchange(ctx, destURL.Hostname(), conn.ConnectionState())
+		return conn, nil
 	})
 }
 

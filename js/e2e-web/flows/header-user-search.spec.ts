@@ -309,6 +309,51 @@ test("header-user-search: present on home, stream and video pages", async ({
   }
 });
 
+test("header-user-search: vertically centered in the header", async ({
+  page,
+}) => {
+  const video = VIDEO_URI?.match(
+    /^at:\/\/([^/]+)\/place\.stream\.video\/([^/]+)$/,
+  );
+  expect(
+    video,
+    `VIDEO_URI is not a place.stream.video URI: ${VIDEO_URI}`,
+  ).toBeTruthy();
+  for (const path of [
+    "/",
+    "/settings",
+    `/${HANDLE}`,
+    `/${video![1]}/video/${video![2]}`,
+  ]) {
+    await page.goto(path);
+    await expect(input(page), path).toBeVisible();
+    const header = await page.evaluate(() => {
+      for (const el of document.querySelectorAll("div")) {
+        const r = el.getBoundingClientRect();
+        if (
+          r.top === 0 &&
+          r.height >= 50 &&
+          r.height <= 60 &&
+          r.width > 500 &&
+          getComputedStyle(el).borderBottomWidth === "1px"
+        ) {
+          return { top: r.top, interiorHeight: el.clientHeight };
+        }
+      }
+      return null;
+    });
+    expect(header, `header bar on ${path}`).not.toBeNull();
+    const box = (await input(page).boundingBox())!;
+    const topGap = box.y - header!.top;
+    const bottomGap =
+      header!.top + header!.interiorHeight - (box.y + box.height);
+    expect(
+      Math.abs(topGap - bottomGap),
+      `${path}: topGap=${topGap}, bottomGap=${bottomGap}`,
+    ).toBeLessThanOrEqual(0.5);
+  }
+});
+
 // Three accounts are enough that "one row" and "maximum height" are both
 // visibly wrong.
 test("header-user-search: a short list fits its rows on first response and on reopening", async ({

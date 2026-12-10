@@ -9,6 +9,10 @@ import { Keyboard, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import UserSearch from "./user-search";
 
+// Matches the 56px shell header minus its 1px bottom hairline so the search
+// field sits centered above the divider.
+const HEADER_INTERIOR_HEIGHT = 55;
+
 // A shell-level layer avoids navigator clipping and stays available while a
 // screen chunk loads. Keep clear of the logo/navigation and account controls.
 export default function HeaderSearch() {
@@ -38,9 +42,11 @@ export default function HeaderSearch() {
         pointerEvents="box-none"
         style={{
           position: "absolute",
-          top: (Platform.OS !== "web" ? insets.top : 0) + spacing[1],
+          top: Platform.OS !== "web" ? insets.top : 0,
           left: DRAWER_WIDTH + spacing[4],
           right: DRAWER_WIDTH,
+          height: HEADER_INTERIOR_HEIGHT,
+          justifyContent: "center",
           alignItems: "center",
         }}
       >

@@ -85,5 +85,9 @@ appId: ${APP_ID}
     visible:
       id: "moderation-policy-view"
     timeout: 15000
-- assertVisible: "Node administrators"
+- scrollUntilVisible:
+    element:
+      text: "Node administrators"
+    direction: DOWN
+    timeout: 30000
 - takeScreenshot: moderation-dashboard-policy

@@ -1,6 +1,6 @@
 // Package sptls defines Streamplace's shared TLS configuration policy:
 // post-quantum key exchanges first, P-384/P-521 as the classical fallback,
-// and no bare 256-bit elliptic curves (X25519 or P-256).
+// and no bare 256-bit elliptic curves (X25519 or P-256) on our servers.
 package sptls
 
 import "crypto/tls"
@@ -18,19 +18,23 @@ var CurvePreferences = []tls.CurveID{
 	tls.CurveP521,
 }
 
+// clientCurvePreferences adds X25519 and P-256 for outbound connections:
+// Go still prefers the PQ groups, but many servers (bsky's PDSes) offer nothing else.
+var clientCurvePreferences = append(append([]tls.CurveID(nil), CurvePreferences...), tls.X25519, tls.CurveP256)
+
 // ServerConfig clones base (or creates a new tls.Config) with Streamplace's
 // server TLS defaults applied.
 func ServerConfig(base *tls.Config) *tls.Config {
-	return applyDefaults(base)
+	return applyDefaults(base, CurvePreferences)
 }
 
 // ClientConfig clones base (or creates a new tls.Config) with Streamplace's
 // client TLS defaults applied.
 func ClientConfig(base *tls.Config) *tls.Config {
-	return applyDefaults(base)
+	return applyDefaults(base, clientCurvePreferences)
 }
 
-func applyDefaults(base *tls.Config) *tls.Config {
+func applyDefaults(base *tls.Config, curves []tls.CurveID) *tls.Config {
 	var cfg *tls.Config
 	if base != nil {
 		cfg = base.Clone()
@@ -41,7 +45,7 @@ func applyDefaults(base *tls.Config) *tls.Config {
 		cfg.MinVersion = tls.VersionTLS12
 	}
 	if len(cfg.CurvePreferences) == 0 {
-		cfg.CurvePreferences = append([]tls.CurveID(nil), CurvePreferences...)
+		cfg.CurvePreferences = append([]tls.CurveID(nil), curves...)
 	}
 	return cfg
 }

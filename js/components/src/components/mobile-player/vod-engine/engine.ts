@@ -47,7 +47,7 @@ type Lane = {
 export class VodEngine extends EventTarget {
   readonly video: HTMLVideoElement;
   readonly manifest: Manifest;
-  readonly levels: { name: string }[];
+  readonly levels: { name: string; frameRate?: number }[];
   level = 0;
   error: Error | null = null;
   transport: "http" | "moq" = "http";
@@ -115,7 +115,10 @@ export class VodEngine extends EventTarget {
     this.ms = s.mediaSource;
     this.manifest = s.manifest;
     const { video, audio } = playable(s.manifest);
-    this.levels = video.map((t) => ({ name: levelDisplayName(t) }));
+    this.levels = video.map((t) => ({
+      name: levelDisplayName(t),
+      frameRate: t.frameRate,
+    }));
     for (const t of s.manifest.tracks) {
       let ticks = 0;
       const ends = t.durations.map((d) => (ticks += d) / t.timescale);

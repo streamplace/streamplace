@@ -314,6 +314,69 @@ it("still plays a 4K-only VOD when auto-cap is enabled", async () => {
   expect(sb.video.appends[0].label).toBe("v2160:1");
 });
 
+it("caps automatic ABR upgrades below a 1080p120 track until auto-cap is lifted", async () => {
+  const manifest: Manifest = {
+    uri: "at://did:plc:a/place.stream.video/r",
+    sid: "s",
+    durationMs: 80_000,
+    tracks: [
+      {
+        ...track("v720", "video", 720),
+        width: 1280,
+        frameRate: 60,
+        bandwidth: 100,
+      },
+      {
+        ...track("v1080_120", "video", 1080),
+        width: 1920,
+        frameRate: 120,
+        bandwidth: 200,
+      },
+      track("a", "audio"),
+    ],
+    sources: [{ type: "http" }],
+  };
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const range = (init.headers as Record<string, string>).Range;
+    const i = Number(range.match(/bytes=(\d+)-/)![1]) / 100;
+    return new Response(fragment(`${url}:${i}`, ticks(i)), { status: 206 });
+  });
+  const video = Object.assign(new EventTarget(), {
+    currentTime: 0,
+    removeAttribute() {},
+    load() {},
+  });
+  const sb = { video: new FakeSourceBuffer(), audio: new FakeSourceBuffer() };
+  const ms = { readyState: "open", endOfStream() {} };
+  engine = new VodEngine({
+    video: video as unknown as HTMLVideoElement,
+    mediaSource: ms as unknown as MediaSource,
+    sourceBuffers: sb as unknown as {
+      video: SourceBuffer;
+      audio: SourceBuffer;
+    },
+    manifest,
+    appended: { v720: 1 },
+  });
+
+  await until(() => sb.video.appends.length >= 15);
+  expect(sb.video.appends.some((a) => a.label.startsWith("v1080_120:"))).toBe(
+    false,
+  );
+  expect(engine.levels).toEqual([
+    { name: "720p", frameRate: 60 },
+    { name: "1080p", frameRate: 120 },
+  ]);
+
+  engine.setAutoCap(false);
+  video.currentTime = 20;
+  video.dispatchEvent(new Event("timeupdate"));
+  await until(() =>
+    sb.video.appends.some((a) => a.label.startsWith("v1080_120:")),
+  );
+  expect(engine.level).toBe(1);
+});
+
 it.each([
   undefined,
   { track: "a", data: null },

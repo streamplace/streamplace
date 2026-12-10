@@ -38,6 +38,7 @@ import {
   exceedsDefaultAbrCap,
   levelDisplayName,
   nativeMaxResolution,
+  type NativeVideoTrackInfo,
 } from "../../player-store/abr";
 import type { VodLevel } from "../../player-store/player-state";
 import { srcToUrl } from "./shared";
@@ -85,10 +86,14 @@ export function NativeVideo(props?: {
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
   const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
   const sourceVideo = useLivestreamStoreOptional((x) => x.segment?.video?.[0]);
+  const [availableVideoTracks, setAvailableVideoTracks] = useState<
+    NativeVideoTrackInfo[]
+  >([]);
   const maxResolution = nativeMaxResolution(
     selectedRendition,
     allowHighQuality,
     sourceVideo,
+    availableVideoTracks,
   );
   const maxResWidth = maxResolution?.width ?? null;
   const maxResHeight = maxResolution?.height ?? null;
@@ -282,7 +287,10 @@ export function NativeVideo(props?: {
       return player.addListener(evType, (...args) => {
         const now = new Date();
         console.log("video native event", evType);
-        if (evType === "sourceChange") endedRef.current = false;
+        if (evType === "sourceChange") {
+          endedRef.current = false;
+          setAvailableVideoTracks([]);
+        }
         if (
           evType === "playToEnd" &&
           mode === "vod" &&
@@ -325,10 +333,11 @@ export function NativeVideo(props?: {
       player.addListener("statusChange", ({ status }) => {
         if (status === "error") setStatus(PlayerStatus.ERROR);
       }),
-      player.addListener("sourceLoad", ({ availableVideoTracks }) => {
-        if (!Array.isArray(availableVideoTracks)) return;
+      player.addListener("sourceLoad", ({ availableVideoTracks: tracks }) => {
+        if (!Array.isArray(tracks)) return;
+        setAvailableVideoTracks(tracks);
         setHasHighQualityVariant(
-          availableVideoTracks.some((track) =>
+          tracks.some((track) =>
             exceedsDefaultAbrCap({
               width: track.size?.width,
               height: track.size?.height,
@@ -339,7 +348,7 @@ export function NativeVideo(props?: {
         if (mode !== "vod") return;
         const seen = new Set<string>();
         const levels: VodLevel[] = [];
-        for (const track of availableVideoTracks) {
+        for (const track of tracks) {
           const name = levelDisplayName({
             width: track.size?.width,
             height: track.size?.height,

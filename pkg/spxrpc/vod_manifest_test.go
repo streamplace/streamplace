@@ -38,6 +38,8 @@ func TestVideoManifest(t *testing.T) {
 	require.Equal(t, []int64{223, 2223}, manifest.Tracks[0].Offsets)
 	require.Equal(t, []int64{1000, 900}, manifest.Tracks[0].Sizes)
 	require.Equal(t, []int64{6000, 6000}, manifest.Tracks[0].Durations)
+	require.NotNil(t, manifest.Tracks[0].FrameRate)
+	require.Equal(t, int64(60), *manifest.Tracks[0].FrameRate)
 	require.Contains(t, manifest.Tracks[0].Url, "sid="+fixtureSID)
 	require.Equal(t, "moq", manifest.Sources[0].Type)
 	require.Equal(t, "https://example.com:443", *manifest.Sources[0].Url)

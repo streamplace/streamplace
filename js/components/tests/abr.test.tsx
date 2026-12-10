@@ -313,8 +313,42 @@ describe("native expo-video maxResolution", () => {
       nativeMaxResolution("720p", false, { width: 3840, height: 2160 }),
     ).toEqual({ width: 1280, height: 720 });
     expect(
-      nativeMaxResolution("2160p", false, { width: 3840, height: 2160 }),
-    ).toBeNull();
+      nativeMaxResolution("1440p", true, { width: 3840, height: 2160 }),
+    ).toEqual({ width: 2560, height: 1440 });
+    expect(
+      nativeMaxResolution("2160p", true, { width: 3840, height: 2160 }),
+    ).toEqual({ width: 3840, height: 2160 });
     expect(nativeMaxResolution("audio", false)).toBeNull();
+  });
+
+  it("avoids >60fps tracks in auto mode and caps named >1080p tracks to their exact dimensions", () => {
+    const ladderWith1080p120 = [
+      { size: { width: 1280, height: 720 }, frameRate: 60 },
+      { size: { width: 1920, height: 1080 }, frameRate: 120 },
+    ];
+    expect(
+      nativeMaxResolution("auto", false, null, ladderWith1080p120),
+    ).toEqual({ width: 1280, height: 720 });
+    expect(
+      nativeMaxResolution("auto", true, null, ladderWith1080p120),
+    ).toBeNull();
+
+    const ladderWith4k = [
+      { size: { width: 1920, height: 1080 }, frameRate: 60 },
+      { size: { width: 2560, height: 1440 }, frameRate: 60 },
+      { size: { width: 3840, height: 2160 }, frameRate: 120 },
+    ];
+    expect(nativeMaxResolution("auto", false, null, ladderWith4k)).toEqual({
+      width: 1920,
+      height: 1080,
+    });
+    expect(nativeMaxResolution("1440p", true, null, ladderWith4k)).toEqual({
+      width: 2560,
+      height: 1440,
+    });
+    expect(nativeMaxResolution("2160p", true, null, ladderWith4k)).toEqual({
+      width: 3840,
+      height: 2160,
+    });
   });
 });

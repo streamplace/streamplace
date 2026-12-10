@@ -213,30 +213,114 @@ export function resolveWebRTCRendition(params: {
 
   return { rendition: "source", allowAV1: smoothAV1 };
 }
+export type NativeVideoTrackInfo = {
+  size?: { width?: number; height?: number } | null;
+  frameRate?: number | null;
+  bitrate?: number | null;
+  peakBitrate?: number | null;
+};
+
+function trackDimensions(
+  track: NativeVideoTrackInfo,
+): { width: number; height: number } | null {
+  const width = track.size?.width ?? 0;
+  const height = track.size?.height ?? 0;
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
 /**
  * Computes expo-video's `maxResolution` cap for native iOS/Android HLS playback.
+ * When `availableTracks` are known (after `sourceLoad`), frame rates are also
+ * respected so Auto does not select a >60fps track (e.g. 1080p120) when a
+ * capped fallback exists, and named picks (e.g. "1440p") cap to that rung's
+ * dimensions instead of uncapping all the way to 4K.
  */
 export function nativeMaxResolution(
   selectedRendition: string,
   allowHighQuality: boolean,
   sourceVideo?: { width?: number; height?: number } | null,
+  availableTracks?: NativeVideoTrackInfo[] | null,
 ): { width: number; height: number } | null {
   if (selectedRendition === "audio" || selectedRendition === "source") {
     return null;
   }
 
-  let capEdge: number | null = null;
+  const tracksWithSize = (availableTracks ?? [])
+    .map((track) => ({ track, dims: trackDimensions(track) }))
+    .filter(
+      (
+        entry,
+      ): entry is {
+        track: NativeVideoTrackInfo;
+        dims: { width: number; height: number };
+      } => entry.dims !== null,
+    );
+
   if (!selectedRendition || selectedRendition === "auto") {
     if (allowHighQuality) return null;
-    capEdge = DEFAULT_ABR_MAX_EDGE;
-  } else {
-    const h = renditionHeight(selectedRendition);
-    if (h === null || h > DEFAULT_ABR_MAX_EDGE) {
-      return null;
+    if (tracksWithSize.length > 0) {
+      const unsafe = tracksWithSize.filter(({ track, dims }) =>
+        exceedsDefaultAbrCap({
+          width: dims.width,
+          height: dims.height,
+          frameRate: track.frameRate ?? undefined,
+        }),
+      );
+      if (unsafe.length === 0) return null;
+      // Avoid a dimension box that would also match a >60fps track (e.g. 1080p120)
+      // when a strictly smaller safe track (e.g. 720p60) exists.
+      const unsafeKeys = new Set(
+        unsafe.map(({ dims }) => `${dims.width}x${dims.height}`),
+      );
+      const strictlySafe = tracksWithSize.filter(
+        ({ track, dims }) =>
+          !exceedsDefaultAbrCap({
+            width: dims.width,
+            height: dims.height,
+            frameRate: track.frameRate ?? undefined,
+          }) && !unsafeKeys.has(`${dims.width}x${dims.height}`),
+      );
+      if (strictlySafe.length > 0) {
+        const best = strictlySafe.reduce((a, b) =>
+          b.dims.width * b.dims.height > a.dims.width * a.dims.height ? b : a,
+        );
+        return best.dims;
+      }
+      const lowest = tracksWithSize.reduce((a, b) =>
+        b.dims.width * b.dims.height < a.dims.width * a.dims.height ? b : a,
+      );
+      return lowest.dims;
     }
-    capEdge = h;
+    return resolutionBoxForEdge(DEFAULT_ABR_MAX_EDGE, sourceVideo);
   }
 
+  // Named rendition (e.g. "720p", "1080p", "1440p", "2160p").
+  const matching = tracksWithSize.filter(
+    ({ track, dims }) =>
+      levelDisplayName({
+        width: dims.width,
+        height: dims.height,
+        bitrate: track.peakBitrate ?? track.bitrate ?? undefined,
+      }) === selectedRendition,
+  );
+  if (matching.length > 0) {
+    const best = matching.reduce((a, b) =>
+      b.dims.width * b.dims.height > a.dims.width * a.dims.height ? b : a,
+    );
+    return best.dims;
+  }
+
+  const h = renditionHeight(selectedRendition);
+  if (h === null) {
+    return null;
+  }
+  return resolutionBoxForEdge(h, sourceVideo);
+}
+
+function resolutionBoxForEdge(
+  capEdge: number,
+  sourceVideo?: { width?: number; height?: number } | null,
+): { width: number; height: number } {
   const w = sourceVideo?.width ?? 0;
   const h = sourceVideo?.height ?? 0;
   if (w > 0 && h > 0) {

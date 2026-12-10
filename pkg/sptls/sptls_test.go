@@ -169,8 +169,22 @@ func TestServerNegotiatesPostQuantumAndRejectsBare256BitECC(t *testing.T) {
 	})
 }
 
+// Outbound connections must still reach servers that offer only classical 256-bit groups.
+func TestClientReachesClassicalOnlyServer(t *testing.T) {
+	cert := selfSignedP384Cert(t)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Leaf)
+	for _, curve := range []tls.CurveID{tls.X25519, tls.CurveP256} {
+		state, err := handshake(t,
+			&tls.Config{Certificates: []tls.Certificate{cert}, CurvePreferences: []tls.CurveID{curve}},
+			ClientConfig(&tls.Config{ServerName: "localhost", RootCAs: roots}),
+		)
+		require.NoError(t, err)
+		require.Equal(t, curve, state.CurveID)
+	}
+}
+
 func TestConfigPreservesHigherMinVersion(t *testing.T) {
 	cfg := ClientConfig(&tls.Config{MinVersion: tls.VersionTLS13})
 	require.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
-	require.Equal(t, CurvePreferences, cfg.CurvePreferences)
 }

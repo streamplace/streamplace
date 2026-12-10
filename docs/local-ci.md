@@ -196,6 +196,13 @@ before using the same publisher as the host command. Registry credentials are
 not forwarded across origin-changing redirects. Existing GitLab releases and
 other distribution jobs remain enabled.
 
+GitHub's `release package` check runs `make ci-check-release-atproto` on pull
+requests and pushes to `next`. It checks filenames from the GitLab upload recipes
+for unknown or missing files without building or uploading artifacts. Tagged
+GitLab releases still check the actual registry contents before publishing.
+OBS plugin archives already ship inside the desktop app and are not published as
+separate ATProto downloads.
+
 The lower-level Node publisher can also run directly on a host with workspace
 dependencies installed; `node js/streamplace/scripts/release.mjs` prints its
 required flags. Unlike the Make wrappers, it publishes the supplied subset of

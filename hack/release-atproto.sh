@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build + publish, publish an existing artifact directory, or collect the exact
-# GitLab package version + publish. See the release-atproto Make targets.
+# Build/publish artifacts or collect and publish the exact GitLab package version.
+# See the release-atproto Make targets.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
@@ -89,7 +89,10 @@ export STREAMPLACE_VERSION_OVERRIDE="$VERSION"
 # A Make VERSION= override must also reach Go/Expo/Forge and recursive makes.
 export VERSION
 
-ARTIFACTS="$(realpath "${RELEASE_ARTIFACTS:-bin}")"
+ARTIFACTS=""
+if [ "$MODE" != ci ]; then
+  ARTIFACTS="$(realpath "${RELEASE_ARTIFACTS:-bin}")"
+fi
 if [ "$MODE" = build ] && [ "$ARTIFACTS" != "$REPO/bin" ]; then
   echo "release-atproto builds into bin; use publish-atproto for an existing artifact directory" >&2
   exit 1

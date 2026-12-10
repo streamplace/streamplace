@@ -633,7 +633,7 @@ all:
 # ATProto publishing is separate from `release` (the lerna version-cut target).
 # VERSION= (or RELEASE_VERSION=) overrides the version across every producer.
 # RELEASE_ARTIFACTS defaults to bin; RELEASE_DRY_RUN=1 previews without PDS auth.
-.PHONY: release-atproto publish-atproto ci-release-atproto
+.PHONY: release-atproto publish-atproto ci-release-atproto ci-check-release-atproto
 release-atproto:
 	bash hack/release-atproto.sh build
 
@@ -642,6 +642,10 @@ publish-atproto:
 
 ci-release-atproto:
 	bash hack/release-atproto.sh ci
+
+ci-check-release-atproto:
+	@files="$$($(MAKE) --silent --no-print-directory ci-upload-release-package LIST_PACKAGE_FILES=1 VERSION=v0.0.0)" \
+	&& printf '%s\n' "$$files" | node hack/release-atproto.mjs check "" v0.0.0
 
 # Split build/sign workflow: build the macOS inputs here, sign them wherever
 # the Developer ID certificate lives, then publish from bin/.
@@ -676,8 +680,12 @@ ci-desktop-darwin: version install
 		&& mv ./streamplace ./build-darwin-$$arch/streamplace \
 		&& $(MAKE) ci-download-file download_file=obs-streamplace-$(VERSION)-darwin-$$arch.tar.gz; \
 	done \
-	&& $(MAKE) desktop-darwin \
-	&& for arch in amd64 arm64; do \
+	&& $(MAKE) desktop-darwin
+	$(MAKE) ci-upload-desktop-darwin
+
+.PHONY: ci-upload-desktop-darwin
+ci-upload-desktop-darwin:
+	for arch in amd64 arm64; do \
 		export file=streamplace-desktop-$(VERSION)-darwin-$$arch.zip \
 		&& $(MAKE) ci-upload-file upload_file=$$file \
 		&& export file=streamplace-desktop-$(VERSION)-darwin-$$arch.dmg \
@@ -1120,6 +1128,13 @@ ci-deb-release:
 .PHONY: ci-upload
 ci-upload: ci-upload-node ci-upload-android
 
+.PHONY: ci-upload-release-package
+ci-upload-release-package: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)) \
+	ci-upload-android-debug ci-upload-android-release ci-upload-desktop-darwin
+
+.PHONY: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS))
+$(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)): ci-upload-release-node-%: ci-upload-node-% ci-upload-obs-plugin-%
+
 .PHONY: ci-upload-node-linux-amd64
 ci-upload-node-linux-amd64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.tar.gz \
@@ -1144,13 +1159,10 @@ ci-upload-node-darwin-amd64:
 
 .PHONY: ci-upload-node-windows-amd64
 ci-upload-node-windows-amd64:
-	export file=streamplace-$(VERSION)-windows-amd64.zip \
-	&& $(MAKE) ci-upload-file upload_file=$$file; \
-	export file=streamplace-desktop-$(VERSION)-windows-amd64.exe \
-	&& $(MAKE) ci-upload-file upload_file=$$file; \
-	export SUM=$$(cat bin/streamplace-desktop-$(VERSION)-windows-amd64.nupkg.sha1) \
-	&& export file=streamplace-desktop-$(VERSION)-windows-amd64.$$SUM.nupkg \
-	&& $(MAKE) ci-upload-file upload_file=$$file;
+	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-windows-amd64.zip \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.exe \
+	&& sum=$(if $(filter 1,$(LIST_PACKAGE_FILES)),0000000000000000000000000000000000000000,$$(cat bin/streamplace-desktop-$(VERSION)-windows-amd64.nupkg.sha1)) \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.$$sum.nupkg
 
 .PHONY: ci-upload-node-macos
 ci-upload-node-macos: node-all-platforms-macos
@@ -1191,11 +1203,15 @@ $(addprefix ci-upload-obs-plugin-,$(OBS_PLUGIN_TARGETS)): ci-upload-obs-plugin-%
 upload_file?=""
 .PHONY: ci-upload-file
 ci-upload-file:
+ifeq ($(LIST_PACKAGE_FILES),1)
+	@printf '%s\n' "$(upload_file)"
+else
 	curl \
 		--fail-with-body \
 		--header "JOB-TOKEN: $$CI_JOB_TOKEN" \
 		--upload-file bin/$(upload_file) \
 		"$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/$(upload_file)";
+endif
 
 download_file?=""
 .PHONY: ci-download-file

@@ -9,6 +9,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -209,6 +210,110 @@ test(
 
     const version = `v0.0.0-release-${randomUUID()}`;
     const first = await fixture(version);
+    await t.test("GitLab package inventory gates publication", async () => {
+      const files = new Map(first.files);
+      files.delete(`streamplace-${version}-ios-release.xcarchive.tar.gz`);
+      const metadata = Array.from(files, ([name, bytes]) => ({
+        file_name: name,
+        size: bytes.length,
+        file_sha256: createHash("sha256").update(bytes).digest("hex"),
+      }));
+      metadata.push(
+        ...[
+          "linux-amd64.tar.gz",
+          "linux-arm64.tar.gz",
+          "darwin-amd64.tar.gz",
+          "darwin-arm64.tar.gz",
+          "windows-amd64.zip",
+        ].map((target) => ({
+          file_name: `obs-streamplace-${version}-${target}`,
+        })),
+      );
+      let packageName = "feature-release";
+      let allowDownload = false;
+      const project = "/api/v4/projects/1";
+      const server = createServer((req, res) => {
+        const { pathname, searchParams } = new URL(req.url, "http://localhost");
+        const download = `${project}/packages/generic/${packageName}/${version}/`;
+        if (req.headers["job-token"] !== "release-test") {
+          res.writeHead(401).end();
+        } else if (
+          pathname === `${project}/packages` &&
+          searchParams.get("package_name") === packageName &&
+          searchParams.get("package_version") === version
+        ) {
+          res.end(
+            JSON.stringify([
+              { name: packageName, version, package_type: "generic", id: 1 },
+            ]),
+          );
+        } else if (pathname === `${project}/packages/1/package_files`) {
+          res.end(JSON.stringify(metadata));
+        } else if (allowDownload && pathname.startsWith(download)) {
+          const bytes = files.get(
+            decodeURIComponent(pathname.slice(download.length)),
+          );
+          if (bytes) res.end(bytes);
+          else res.writeHead(404).end();
+        } else {
+          res.writeHead(404).end();
+        }
+      });
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      t.after(() => new Promise((resolve) => server.close(resolve)));
+
+      const run = (tag = "") =>
+        exec(
+          process.execPath,
+          [publisher, "ci", "", version, commit, "latest", "", "1", ""],
+          {
+            cwd: repo,
+            env: {
+              ...process.env,
+              CI_API_V4_URL: `http://127.0.0.1:${server.address().port}/api/v4`,
+              CI_PROJECT_ID: "1",
+              CI_JOB_TOKEN: "release-test",
+              CI_COMMIT_BRANCH: "feature/release",
+              CI_COMMIT_TAG: tag,
+              SP_RELEASE_PDS: "",
+              SP_RELEASE_PASSWORD: "",
+            },
+            maxBuffer: 64 * 1024 * 1024,
+          },
+        );
+
+      for (const name of [
+        `obs-streamplace-${version}-windows-arm64.zip`,
+        `obs-streamplace-${version}-linux-amd64.tar.gz.bak`,
+        `obs-streamplace-${version}-other-linux-amd64.tar.gz`,
+        `streamplace-${version}-linux-amd64.txt`,
+      ]) {
+        metadata.push({ file_name: name });
+        await assert.rejects(run(), (error) => error.stderr.includes(name));
+        metadata.pop();
+      }
+      const missing = metadata.shift();
+      await assert.rejects(run(), /missing required release deliverables/);
+      metadata.unshift(missing);
+
+      packageName = "latest";
+      allowDownload = true;
+      const preview = await run(version);
+      assert.deepEqual(
+        new Set(
+          JSON.parse(preview.stdout).uploads.map((item) => item.fileName),
+        ),
+        new Set(files.keys()),
+      );
+      files.set(missing.file_name, Buffer.alloc(missing.size));
+      await assert.rejects(
+        run(version),
+        /GitLab download does not match package metadata/,
+      );
+    });
     const concurrent = await Promise.allSettled([
       publish(version, first.path),
       publish(version, first.path),

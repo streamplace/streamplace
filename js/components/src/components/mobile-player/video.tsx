@@ -25,10 +25,10 @@ import { borderRadius, mt } from "../../lib/theme/atoms";
 import { statusColors, surfaces } from "../../lib/theme/tokens";
 import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
 import {
-  cappedHlsLevelIndex,
   exceedsDefaultAbrCap,
   hlsLevelFrameRate,
   levelDisplayName,
+  planHlsAutoCap,
 } from "../../player-store/abr";
 import { Text, View } from "../ui/index";
 import { Loader } from "../ui/loader";
@@ -520,9 +520,22 @@ export function HLSPlayer(props: VideoProps) {
       }));
       setHasHighQualityVariant(levelInfos.some(exceedsDefaultAbrCap));
       if (pinned === -1) {
-        const cap = highQuality ? -1 : cappedHlsLevelIndex(levelInfos);
-        hls.autoLevelCapping = cap;
-        hls.currentLevel = -1;
+        if (highQuality) {
+          hls.autoLevelCapping = -1;
+          hls.currentLevel = -1;
+        } else {
+          const plan = planHlsAutoCap(levelInfos);
+          if (plan.mode === "pin") {
+            hls.autoLevelCapping = -1;
+            if (isInitial) {
+              hls.startLevel = plan.level;
+            }
+            hls.currentLevel = plan.level;
+          } else {
+            hls.autoLevelCapping = plan.autoLevelCapping;
+            hls.currentLevel = -1;
+          }
+        }
       } else {
         hls.autoLevelCapping = -1;
         if (isInitial) {

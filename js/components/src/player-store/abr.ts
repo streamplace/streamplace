@@ -80,24 +80,31 @@ export function exceedsDefaultAbrCap(info: AbrTrackInfo): boolean {
   return false;
 }
 
+export type HlsAutoCapPlan =
+  { mode: "auto"; autoLevelCapping: number } | { mode: "pin"; level: number };
+
 /**
- * Returns the hls.js `autoLevelCapping` index for the default 1080p60-ish cap,
- * or -1 when no level exceeds the cap (or levels are empty). Falls back to 0
- * when every level exceeds the cap so playback still works on the lowest rung.
+ * Plans hls.js level capping for the default 1080p60-ish cap without ever
+ * exposing an interleaved above-cap level (e.g. 720p120 between 360p30 and
+ * 1080p30). Because `autoLevelCapping` permits the entire prefix `0..cap`,
+ * auto mode caps before the first exceeding level; if index 0 itself exceeds
+ * the cap while a later level is safe, it pins the highest safe level.
  */
-export function cappedHlsLevelIndex(levels: AbrTrackInfo[]): number {
-  if (levels.length === 0) return -1;
-  let maxWithinCap = -1;
-  let anyAboveCap = false;
-  for (let i = 0; i < levels.length; i++) {
-    if (exceedsDefaultAbrCap(levels[i])) {
-      anyAboveCap = true;
-    } else {
-      maxWithinCap = i;
-    }
+export function planHlsAutoCap(levels: AbrTrackInfo[]): HlsAutoCapPlan {
+  if (levels.length === 0) return { mode: "auto", autoLevelCapping: -1 };
+  const firstExceeding = levels.findIndex(exceedsDefaultAbrCap);
+  if (firstExceeding === -1) return { mode: "auto", autoLevelCapping: -1 };
+  if (firstExceeding > 0) {
+    return { mode: "auto", autoLevelCapping: firstExceeding - 1 };
   }
-  if (!anyAboveCap) return -1;
-  return maxWithinCap >= 0 ? maxWithinCap : 0;
+  let bestSafe = -1;
+  for (let i = 1; i < levels.length; i++) {
+    if (!exceedsDefaultAbrCap(levels[i])) bestSafe = i;
+  }
+  if (bestSafe >= 0) {
+    return { mode: "pin", level: bestSafe };
+  }
+  return { mode: "auto", autoLevelCapping: 0 };
 }
 
 function normalizedCodecName(codec?: string): string | null {
@@ -267,18 +274,18 @@ export function nativeMaxResolution(
         }),
       );
       if (unsafe.length === 0) return null;
-      // Avoid a dimension box that would also match a >60fps track (e.g. 1080p120)
-      // when a strictly smaller safe track (e.g. 720p60) exists.
-      const unsafeKeys = new Set(
-        unsafe.map(({ dims }) => `${dims.width}x${dims.height}`),
-      );
+      // Exclude any safe dimension box that an above-cap track (e.g. 720p120
+      // or 1080p120) would also fit inside, so Auto cannot select it.
       const strictlySafe = tracksWithSize.filter(
         ({ track, dims }) =>
           !exceedsDefaultAbrCap({
             width: dims.width,
             height: dims.height,
             frameRate: track.frameRate ?? undefined,
-          }) && !unsafeKeys.has(`${dims.width}x${dims.height}`),
+          }) &&
+          !unsafe.some(
+            (u) => u.dims.width <= dims.width && u.dims.height <= dims.height,
+          ),
       );
       if (strictlySafe.length > 0) {
         const best = strictlySafe.reduce((a, b) =>

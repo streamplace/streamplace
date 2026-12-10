@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  cappedHlsLevelIndex,
   exceedsDefaultAbrCap,
   hlsLevelFrameRate,
   levelDisplayName,
   nativeMaxResolution,
+  planHlsAutoCap,
   resolveWebRTCRendition,
 } from "../src/player-store/abr";
 
@@ -53,50 +53,67 @@ describe("ABR default 1080p60-ish cap", () => {
     );
   });
 
-  it("picks the highest HLS level within 1080p60 or falls back to lowest when all exceed cap", () => {
+  it("caps HLS auto levels without admitting interleaved >60fps rungs", () => {
     expect(
-      cappedHlsLevelIndex([
+      planHlsAutoCap([
         { width: 640, height: 360, frameRate: 30 },
         { width: 1280, height: 720, frameRate: 60 },
         { width: 1920, height: 1080, frameRate: 60 },
         { width: 3840, height: 2160, frameRate: 120 },
       ]),
-    ).toBe(2);
+    ).toEqual({ mode: "auto", autoLevelCapping: 2 });
 
     expect(
-      cappedHlsLevelIndex([
+      planHlsAutoCap([
         { width: 1920, height: 1080, frameRate: 60 },
         { width: 1920, height: 1080, frameRate: 120 },
       ]),
-    ).toBe(0);
+    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
+
+    // Interleaved high-fps rung: cap before 720p120 so Auto cannot pick it.
+    expect(
+      planHlsAutoCap([
+        { width: 640, height: 360, frameRate: 30 },
+        { width: 1280, height: 720, frameRate: 120 },
+        { width: 1920, height: 1080, frameRate: 30 },
+      ]),
+    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
+
+    // Above-cap rung at index 0 with a later safe rung: pin the safe rung.
+    expect(
+      planHlsAutoCap([
+        { width: 1280, height: 720, frameRate: 120 },
+        { width: 1920, height: 1080, frameRate: 30 },
+      ]),
+    ).toEqual({ mode: "pin", level: 1 });
 
     // Portrait ladder
     expect(
-      cappedHlsLevelIndex([
+      planHlsAutoCap([
         { width: 720, height: 1280, frameRate: 60 },
         { width: 1080, height: 1920, frameRate: 60 },
         { width: 2160, height: 3840, frameRate: 120 },
       ]),
-    ).toBe(1);
+    ).toEqual({ mode: "auto", autoLevelCapping: 1 });
 
-    // Nothing exceeds cap -> -1 (uncapped)
+    // Nothing exceeds cap -> uncapped
     expect(
-      cappedHlsLevelIndex([
+      planHlsAutoCap([
         { width: 426, height: 240, frameRate: 30 },
         { width: 640, height: 360, frameRate: 30 },
       ]),
-    ).toBe(-1);
+    ).toEqual({ mode: "auto", autoLevelCapping: -1 });
 
     // Every rung exceeds cap -> stay on lowest rung rather than failing
     expect(
-      cappedHlsLevelIndex([
+      planHlsAutoCap([
         { width: 2560, height: 1440, frameRate: 60 },
         { width: 3840, height: 2160, frameRate: 120 },
       ]),
-    ).toBe(0);
+    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
     expect(
-      cappedHlsLevelIndex([{ width: 3840, height: 2160, frameRate: 120 }]),
-    ).toBe(0);
+      planHlsAutoCap([{ width: 3840, height: 2160, frameRate: 120 }]),
+    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
   });
 
   it("resolves missing live HLS level framerates from segment video metadata", () => {
@@ -350,5 +367,13 @@ describe("native expo-video maxResolution", () => {
       width: 3840,
       height: 2160,
     });
+    // Interleaved high-fps rung: 720p120 fits inside 1920x1080, so cap to 360p30.
+    expect(
+      nativeMaxResolution("auto", false, null, [
+        { size: { width: 640, height: 360 }, frameRate: 30 },
+        { size: { width: 1280, height: 720 }, frameRate: 120 },
+        { size: { width: 1920, height: 1080 }, frameRate: 30 },
+      ]),
+    ).toEqual({ width: 640, height: 360 });
   });
 });

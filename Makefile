@@ -73,6 +73,7 @@ install:
 
 .PHONY: app
 app: install
+	$(MAKE) js-lexicons
 	pnpm run build
 
 .PHONY: app-cached
@@ -432,7 +433,7 @@ dev-setup:
 	$(MAKE) -j16 app-cached dev-setup-meson
 
 .PHONY: dev
-dev: app-cached $(LEXICON_STAMP)
+dev: $(LEXICON_STAMP) app-cached
 	if [ ! -d $(BUILDDIR) ]; then $(MAKE) dev-setup; fi
 	cp ./util/streamplace-dev.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust
@@ -441,7 +442,7 @@ dev: app-cached $(LEXICON_STAMP)
 	LD_LIBRARY_PATH=$(BUILDDIR)/lib $(NATIVE_ENV) go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
 
 .PHONY: dev-web
-dev-web: app-cached $(LEXICON_STAMP)
+dev-web: $(LEXICON_STAMP) app-cached
 	if [ ! -d $(BUILDDIR) ]; then $(MAKE) dev-setup; fi
 	cp ./util/streamplace-dev-web.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust

@@ -171,14 +171,15 @@ function FixedChatPanel() {
         ]}
       >
         <ChatPanel />
+        {/* box-none as a prop: react-native-web drops it from inline styles. */}
         <View
+          pointerEvents="box-none"
           style={{
             position: "absolute",
             top: 0,
             left: 0,
             right: 0,
             bottom: 0,
-            pointerEvents: "box-none",
             zIndex: 2,
           }}
         >

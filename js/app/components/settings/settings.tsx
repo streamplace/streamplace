@@ -26,6 +26,7 @@ import {
   Lock,
   LogIn,
   Shield,
+  ShieldAlert,
   User2,
   Video,
 } from "lucide-react-native";
@@ -169,6 +170,13 @@ export function Settings() {
                   title={t("branding")}
                   screen="BrandingAdmin"
                   icon={Brush}
+                />
+                <MenuSeparator />
+                <SettingsNavigationItem
+                  title={t("moderation")}
+                  screen="ModerationAdmin"
+                  icon={ShieldAlert}
+                  testID="settings-moderation"
                 />
               </MenuGroup>
             )}

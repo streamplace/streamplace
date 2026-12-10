@@ -1,0 +1,22 @@
+appId: ${APP_ID}
+---
+# Logged-out users do not see the admin Moderation entry in Settings and are
+# gated when deep-linking directly to settings/moderation.
+# Web counterpart: js/e2e-web/flows/moderation-dashboard.spec.ts.
+- launchApp
+- tapOn:
+    text: "Settings"
+- extendedWaitUntil:
+    visible: "Settings"
+    timeout: 30000
+- assertNotVisible:
+    id: "settings-moderation"
+- openLink: "${APP_ID}://settings/moderation"
+- extendedWaitUntil:
+    visible:
+      id: "moderation-access-denied"
+    timeout: 30000
+- assertVisible: "Admin access required"
+- assertNotVisible:
+    id: "moderation-dashboard"
+- takeScreenshot: moderation-dashboard-logged-out

@@ -209,6 +209,62 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.False(t, published, "an addendum with no timestamp cannot make a preview public")
 }
 
+func TestRedactLiveWindowBlocksLateQueuedFeeds(t *testing.T) {
+	ctx := context.Background()
+	ms := newBareSegmentSigner(t)
+	frag, err := os.ReadFile(getFixture("h264-opus-frag.mp4"))
+	require.NoError(t, err)
+
+	eventCh := make(chan *muxl.MuxlEvent, 16)
+	errCh := make(chan error, 1)
+	go func() {
+		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh, false)
+		close(eventCh)
+		errCh <- err
+	}()
+	var m4s []byte
+	for ev := range eventCh {
+		if ev.Type != "signed-segment" {
+			continue
+		}
+		tids := make([]string, 0, len(ev.Tracks))
+		for tid := range ev.Tracks {
+			tids = append(tids, tid)
+		}
+		sort.Strings(tids)
+		for _, tid := range tids {
+			m4s = append(m4s, ev.Tracks[tid]...)
+		}
+	}
+	require.NoError(t, <-errCh)
+	require.NotEmpty(t, m4s)
+
+	mm := &MediaManager{liveWindows: map[string]*livehls.Writer{}}
+	did := "did:test:late-redact"
+	t0 := time.Now().Truncate(time.Millisecond)
+	t1 := t0.Add(2 * time.Second)
+
+	// Redact t0 BEFORE the live window is even created (queued feed still in flight).
+	mm.RedactLiveWindow(did, t0.UnixMilli(), t0.UnixMilli(), true)
+
+	// Queued canonical feed and rendition feed for t0 arrive after redaction; both must be rejected.
+	mm.feedLiveWindow(ctx, did, m4s, t0, true)
+	mm.FeedLiveRenditions(ctx, did, m4s, t0, true)
+	require.Nil(t, mm.GetLiveWindow(did), "late feeds for pre-redacted range must not populate live window")
+
+	// Unredacted t1 populates the window normally.
+	mm.feedLiveWindow(ctx, did, m4s, t1, true)
+	w := mm.GetLiveWindow(did)
+	require.NotNil(t, w)
+	for _, tid := range w.TrackIDs() {
+		segs := w.Track(tid).Segments
+		require.NotEmpty(t, segs)
+		for _, s := range segs {
+			require.NotContains(t, s.SourceStarts, t0.UnixMilli())
+		}
+	}
+}
+
 // seedBanLabel writes an active ban label for did into the model.
 func seedBanLabel(t *testing.T, mod model.Model, did string) {
 	t.Helper()

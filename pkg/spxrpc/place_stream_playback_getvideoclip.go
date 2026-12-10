@@ -38,10 +38,14 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 	if err := s.checkClipAllowed(ctx, caller.DID, streamerDID, policy); err != nil {
 		return err
 	}
-	if playback.start != nil && *playback.start < 0 {
+	if (playback.queryStart != nil && *playback.queryStart < 0) || (playback.start != nil && *playback.start < 0) {
 		return echo.NewHTTPError(http.StatusBadRequest, "start must be non-negative")
 	}
-	if playback.start != nil && playback.end != nil && *playback.end-*playback.start > vod.MaxClipDuration.Milliseconds() {
+	if playback.queryStart != nil && playback.queryEnd != nil {
+		if *playback.queryEnd-*playback.queryStart > vod.MaxClipDuration.Milliseconds() {
+			return echo.NewHTTPError(http.StatusBadRequest, "clip duration must be at most "+vod.MaxClipDuration.String())
+		}
+	} else if playback.start != nil && playback.end != nil && *playback.end-*playback.start > vod.MaxClipDuration.Milliseconds() {
 		return echo.NewHTTPError(http.StatusBadRequest, "clip duration must be at most "+vod.MaxClipDuration.String())
 	}
 
@@ -50,7 +54,12 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
 	}
 
-	clip, err := vod.NewVODClip(ctx, s.playbackStore, playback.resolved.blobCID, playback.meta, firstIdx, count)
+	var clip *vod.Clip
+	if playback.resolved.liveClip != nil {
+		clip, err = playback.resolved.liveClip.SliceParts(firstIdx, count)
+	} else {
+		clip, err = vod.NewVODClip(ctx, s.playbackStore, playback.resolved.blobCID, playback.meta, firstIdx, count)
+	}
 	switch {
 	case errors.Is(err, vod.ErrClipNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")

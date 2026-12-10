@@ -33,6 +33,19 @@ type vodPartsCache struct {
 	lru     list.List
 }
 
+func (s *Server) evictVideoParts(cid string) {
+	cache := &s.vodCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.entries == nil {
+		return
+	}
+	if el := cache.entries[cid]; el != nil {
+		cache.lru.Remove(el)
+		delete(cache.entries, cid)
+	}
+}
+
 func (s *Server) videoParts(ctx context.Context, cid string) (*vodParts, error) {
 	cache := &s.vodCache
 	cache.mu.Lock()
@@ -80,16 +93,6 @@ func (s *Server) discardVideoParts(parts *vodParts) {
 	if el := cache.entries[parts.cid]; el != nil && el.Value == parts {
 		delete(cache.entries, parts.cid)
 		cache.lru.Remove(el)
-	}
-}
-
-func (s *Server) evictVideoParts(cid string) {
-	cache := &s.vodCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if el := cache.entries[cid]; el != nil {
-		cache.lru.Remove(el)
-		delete(cache.entries, cid)
 	}
 }
 

@@ -11,6 +11,7 @@ export type PlayerProps = {
   setFullscreen: (isFullscreen: boolean) => void;
   ingest?: boolean;
   embedded?: boolean;
+  disableDvr?: boolean;
   reportingURL?: string;
   objectFit?: "contain" | "cover";
   pictureInPictureEnabled?: boolean;

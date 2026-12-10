@@ -29,6 +29,7 @@ export function Player(
 
   const setReportingURL = usePlayerStore((x) => x.setReportingURL);
   const setEmbedded = usePlayerStore((x) => x.setEmbedded);
+  const setDvrDisabled = usePlayerStore((x) => x.setDvrDisabled);
   const setMode = usePlayerStore((x) => x.setMode);
   const setStartTime = usePlayerStore((x) => x.setStartTime);
 
@@ -78,6 +79,10 @@ export function Player(
   useEffect(() => {
     setEmbedded(props.embedded ?? false);
   }, [props.embedded]);
+
+  useEffect(() => {
+    setDvrDisabled(props.disableDvr ?? false);
+  }, [props.disableDvr, setDvrDisabled]);
 
   useEffect(() => {
     setMode(props.mode ?? "live");

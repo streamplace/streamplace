@@ -197,10 +197,17 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string, checkerPtr *ClipPlayableFunc) (map[string]bool, error) {
 	uriToBlob := make(map[string]string, len(rows))
 	blobSet := make(map[string]struct{}, len(rows))
+	out := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		rec, err := row.ToRecord()
 		if err != nil {
 			return nil, fmt.Errorf("decode video record for %s: %w", row.URI, err)
+		}
+		if rec.Source.MediaDefs_SourceLivestream != nil {
+			if checkerPtr != nil && (*checkerPtr)(ctx, row.URI, &rec) {
+				out[row.URI] = true
+			}
+			continue
 		}
 		if checkerPtr != nil && !(*checkerPtr)(ctx, row.URI, &rec) {
 			continue
@@ -225,7 +232,6 @@ func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID 
 		return nil, err
 	}
 
-	out := make(map[string]bool, len(uriToBlob))
 	for uri, blob := range uriToBlob {
 		if hostedBlobs[blob] {
 			out[uri] = true

@@ -197,6 +197,7 @@ vi.mock(
 vi.mock("../../app/components/mobile/desktop-ui/mu", () => ({ Mu: View }));
 vi.mock("../../app/components/mobile/live-stats", () => ({
   LiveStats: () => <span>Live viewers</span>,
+  LiveDvrControls: () => null,
 }));
 vi.mock("@zoontek/react-native-navigation-bar", () => ({
   NavigationBar: {

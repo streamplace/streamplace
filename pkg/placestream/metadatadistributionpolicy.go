@@ -27,6 +27,10 @@ type MetadataDistributionPolicy struct {
 	ClippingPolicy *string `json:"clippingPolicy,omitempty"`
 	// deleteAfter: Duration in seconds after which segments should be deleted. Each segment will expire N seconds after its creation time. -1 to allow indefinite archival.
 	DeleteAfter *int64 `json:"deleteAfter,omitempty"`
+	// dvrEnabled: Whether viewers may rewind this livestream (DVR) and create livestream clips. Absent means undeclared; Streamplace treats undeclared as true and stamps an explicit value into every minted segment. Disabling DVR also disables livestream clipping.
+	DvrEnabled *bool `json:"dvrEnabled,omitempty"`
+	// dvrWindowSeconds: Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 allows rewinding across the entire active stream.
+	DvrWindowSeconds *int64 `json:"dvrWindowSeconds,omitempty"`
 }
 
 // RecordTypeID implements glex.Record.

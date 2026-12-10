@@ -99,6 +99,8 @@ type DistributionPolicy struct {
 	DeleteAfterSeconds *int64  `json:"deleteAfterSeconds,omitempty"`
 	AllowGenAiTraining *bool   `json:"allowGenAiTraining,omitempty"`
 	ClippingPolicy     *string `json:"clippingPolicy,omitempty"`
+	DVREnabled         *bool   `json:"dvrEnabled,omitempty"`
+	DVRWindowSeconds   *int64  `json:"dvrWindowSeconds,omitempty"`
 }
 
 // Scan scan value into DistributionPolicy, implements sql.Scanner interface
@@ -197,11 +199,13 @@ func (s *Segment) ToStreamplaceSegment() (*placestream.Segment, error) {
 	}
 
 	var distributionPolicy *placestream.MetadataDistributionPolicy
-	if s.DistributionPolicy != nil && (s.DistributionPolicy.DeleteAfterSeconds != nil || s.DistributionPolicy.AllowGenAiTraining != nil || s.DistributionPolicy.ClippingPolicy != nil) {
+	if s.DistributionPolicy != nil && (s.DistributionPolicy.DeleteAfterSeconds != nil || s.DistributionPolicy.AllowGenAiTraining != nil || s.DistributionPolicy.ClippingPolicy != nil || s.DistributionPolicy.DVREnabled != nil || s.DistributionPolicy.DVRWindowSeconds != nil) {
 		distributionPolicy = &placestream.MetadataDistributionPolicy{
 			DeleteAfter:        s.DistributionPolicy.DeleteAfterSeconds,
 			AllowGenAiTraining: s.DistributionPolicy.AllowGenAiTraining,
 			ClippingPolicy:     s.DistributionPolicy.ClippingPolicy,
+			DvrEnabled:         s.DistributionPolicy.DVREnabled,
+			DvrWindowSeconds:   s.DistributionPolicy.DVRWindowSeconds,
 		}
 	}
 

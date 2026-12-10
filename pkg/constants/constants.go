@@ -11,6 +11,11 @@ const (
 	ClippingPolicyEveryone           = "everyone"
 	ClippingPolicyMods               = "mods"
 	ClippingPolicyOff                = "off"
+	DefaultDVREnabled                = true
+	DefaultDVRWindowSeconds          = -1
+	RedactModeBoth                   = "both"
+	RedactModeAudio                  = "audio"
+	RedactModeVideo                  = "video"
 	AllBroadcasters                  = "*"
 	IndefiniteArchival               = -1
 )

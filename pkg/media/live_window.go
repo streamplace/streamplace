@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"stream.place/streamplace/pkg/livehls"
@@ -137,12 +138,75 @@ func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
 // visibility for life: the stream going public, or back to preview, starts
 // a new one, so a request still holding the old writer never reads bytes of
 // the other visibility appended after it was authorized.
+type liveWindowFeedQueue struct {
+	mu      sync.Mutex
+	pending []func()
+	running bool
+}
+
+type liveWindowRedaction struct {
+	fromMs int64
+	toMs   int64
+	excise bool
+}
+
+// enqueueLiveWindowFeed serializes live-HLS window feeds per streamer off the
+// critical path so segments always enter livehls.Writer in distributeSegment order.
+func (mm *MediaManager) enqueueLiveWindowFeed(did string, fn func()) {
+	mm.liveWindowsMut.Lock()
+	if mm.liveWindowQueues == nil {
+		mm.liveWindowQueues = map[string]*liveWindowFeedQueue{}
+	}
+	q := mm.liveWindowQueues[did]
+	if q == nil {
+		q = &liveWindowFeedQueue{}
+		mm.liveWindowQueues[did] = q
+	}
+	mm.liveWindowsMut.Unlock()
+
+	q.mu.Lock()
+	q.pending = append(q.pending, fn)
+	if q.running {
+		q.mu.Unlock()
+		return
+	}
+	q.running = true
+	q.mu.Unlock()
+
+	go func() {
+		for {
+			q.mu.Lock()
+			if len(q.pending) == 0 {
+				q.running = false
+				q.mu.Unlock()
+				return
+			}
+			next := q.pending[0]
+			q.pending[0] = nil
+			q.pending = q.pending[1:]
+			q.mu.Unlock()
+			next()
+		}
+	}()
+}
+
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
+	mm.feedLiveWindowInternal(ctx, did, segment, start, published, nil, 0, true)
+}
+
+func (mm *MediaManager) feedLiveWindowWithDVR(ctx context.Context, did string, segment []byte, start time.Time, published bool, dvrEnabled *bool, dvrWindowSeconds int64) {
+	mm.feedLiveWindowInternal(ctx, did, segment, start, published, dvrEnabled, dvrWindowSeconds, true)
+}
+
+func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, segment []byte, start time.Time, published bool, dvrEnabled *bool, dvrWindowSeconds int64, archived bool) {
 	// Segments are fed from concurrent goroutines, so the window's state
 	// change and the choice of writer happen under one lock. Nor is arrival
 	// order segment order: ignore older segments of the other visibility.
 	// An addendum without a timestamp cannot switch an existing window.
 	mm.liveWindowsMut.Lock()
+	if mm.liveWindows == nil {
+		mm.liveWindows = map[string]*livehls.Writer{}
+	}
 	if mm.liveWindowPublished == nil {
 		mm.liveWindowPublished = map[string]bool{}
 	}
@@ -162,6 +226,9 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 		} else {
 			w = w.Cutover()
 		}
+		for _, r := range mm.liveWindowRedactions[did] {
+			w.RedactRange(r.fromMs, r.toMs, r.excise)
+		}
 		mm.liveWindows[did] = w
 	}
 	mm.liveWindowPublished[did] = published
@@ -169,6 +236,13 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 		mm.liveWindowLatest[did] = start
 	}
 	mm.liveWindowsMut.Unlock()
+	if dvrEnabled != nil && published {
+		var win time.Duration
+		if dvrWindowSeconds > 0 {
+			win = time.Duration(dvrWindowSeconds) * time.Second
+		}
+		w.SetDVR(*dvrEnabled, win)
+	}
 	eventCh := make(chan *muxl.MuxlEvent, 8)
 	errCh := make(chan error, 1)
 	go func() {
@@ -177,13 +251,46 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 		errCh <- err
 	}()
 	for ev := range eventCh {
-		if err := w.Observe(ev); err != nil {
-			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", err)
+		var obsErr error
+		if archived {
+			obsErr = w.ObserveAt(ev, start)
+		} else {
+			obsErr = w.ObserveUnarchivedAt(ev, start)
+		}
+		if obsErr != nil {
+			log.Error(ctx, "live-hls: window observe failed", "streamer", did, "error", obsErr)
 		}
 	}
 	if err := <-errCh; err != nil {
 		log.Error(ctx, "live-hls: window feed failed", "streamer", did, "error", err)
 	}
+}
+
+// RedactLiveWindow excises or cache-busts segments in streamer's active live-HLS window
+// and remembers the range so queued or transcoded feeds cannot re-insert redacted media.
+func (mm *MediaManager) RedactLiveWindow(did string, fromMs, toMs int64, excise bool) int {
+	mm.liveWindowsMut.Lock()
+	if mm.liveWindowRedactions == nil {
+		mm.liveWindowRedactions = map[string][]liveWindowRedaction{}
+	}
+	cutoffMs := time.Now().Add(-24 * time.Hour).UnixMilli()
+	kept := mm.liveWindowRedactions[did][:0]
+	for _, r := range mm.liveWindowRedactions[did] {
+		if r.toMs >= cutoffMs {
+			kept = append(kept, r)
+		}
+	}
+	mm.liveWindowRedactions[did] = append(kept, liveWindowRedaction{
+		fromMs: fromMs,
+		toMs:   toMs,
+		excise: excise,
+	})
+	w := mm.liveWindows[did]
+	mm.liveWindowsMut.Unlock()
+	if w == nil {
+		return 0
+	}
+	return w.RedactRange(fromMs, toMs, excise)
 }
 
 // FeedLiveRenditions folds an addendum of signed rendition tracks (see
@@ -197,7 +304,7 @@ func (mm *MediaManager) FeedLiveRenditions(ctx context.Context, did string, adde
 	if len(addendum) == 0 {
 		return
 	}
-	mm.feedLiveWindow(ctx, did, addendum, start, published)
+	mm.feedLiveWindowInternal(ctx, did, addendum, start, published, nil, 0, false)
 }
 
 // LiveRenditionNames lists the renditions the streamer's live window

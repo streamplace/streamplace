@@ -407,3 +407,210 @@ func TestVideoTracks(t *testing.T) {
 		t.Fatalf("unexpected tracks %+v", got)
 	}
 }
+
+func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
+	w := NewWriter(WithWindow(2))
+	w.SetDVR(true, 10*time.Minute)
+
+	if err := w.Observe(initEvent()); err != nil {
+		t.Fatal(err)
+	}
+	renInit := &muxl.MuxlEvent{
+		Type:       "init",
+		TrackInits: map[string][]byte{"100": []byte("RINIT")},
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"r": {Codec: "avc1.64001e", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 100}, CodedWidth: 640, CodedHeight: 360},
+				},
+			},
+		},
+	}
+	if err := w.ObserveUnarchived(renInit); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 6; i++ {
+		segTime := time.UnixMilli(int64(1000 + i*1000))
+		if err := w.ObserveAt(segEvent([]byte{1}, []byte{2}), segTime); err != nil {
+			t.Fatal(err)
+		}
+		renSeg := &muxl.MuxlEvent{
+			Type:         "segment",
+			Tracks:       map[string][]byte{"100": {byte(10 + i)}},
+			Durations:    map[string]uint64{"100": 90000},
+			SampleCounts: map[string]uint32{"100": 30},
+		}
+		if err := w.ObserveUnarchivedAt(renSeg, segTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	master := w.MasterPlaylist(func(trackID string) string { return "/track/" + trackID })
+	if !strings.Contains(master, "/track/1") {
+		t.Fatalf("expected archived source video track in DVR master playlist:\n%s", master)
+	}
+	if strings.Contains(master, "/track/100") {
+		t.Fatalf("expected unarchived transcoded rendition to be omitted from DVR master playlist:\n%s", master)
+	}
+
+	// Redacting [5000, 5000] (seq 4) purges the cached unarchived rendition fragment even on track-only redaction (excise=false).
+	if w.SegmentData("100", 4) == nil {
+		t.Fatal("expected unarchived rendition seq 4 in RAM before redaction")
+	}
+	w.RedactRange(5000, 5000, false)
+	if got := w.SegmentData("100", 4); got != nil {
+		t.Fatalf("expected unarchived rendition seq 4 to be purged on redaction, got %v", got)
+	}
+	tr100 := w.Track("100")
+	if tr100 == nil || len(tr100.Segments) != 2 {
+		t.Fatalf("expected 2 advertised unarchived rendition segments, got %+v", tr100)
+	}
+	if tr100.Segments[1].Seq != tr100.Segments[0].Seq+1 || !tr100.Segments[1].Discontinuity {
+		t.Fatalf("expected consecutive advertised seqs across cut with discontinuity, got %+v", tr100.Segments)
+	}
+	lastSeq := tr100.Segments[len(tr100.Segments)-1].Seq
+	if srcs := w.SegmentSources("100", lastSeq); srcs != nil {
+		t.Fatalf("expected unarchived rendition SegmentSources to be nil, got %v", srcs)
+	}
+	if w.SegmentData("100", lastSeq) == nil {
+		t.Fatalf("expected unredacted unarchived rendition seq %d to remain playable", lastSeq)
+	}
+
+	w.SetDVR(false, 0)
+	liveMaster := w.MasterPlaylist(func(trackID string) string { return "/track/" + trackID })
+	if !strings.Contains(liveMaster, "/track/100") {
+		t.Fatalf("expected transcoded rendition to remain in non-DVR live master playlist:\n%s", liveMaster)
+	}
+}
+
+func makeTFDTChunk(tfdt uint64, payload byte) []byte {
+	// Minimal moof(traf(tfdt v1)) + mdat box so firstTFDT parses baseMediaDecodeTime.
+	tfdtBox := []byte{
+		0, 0, 0, 20, 't', 'f', 'd', 't',
+		1, 0, 0, 0,
+		byte(tfdt >> 56), byte(tfdt >> 48), byte(tfdt >> 40), byte(tfdt >> 32),
+		byte(tfdt >> 24), byte(tfdt >> 16), byte(tfdt >> 8), byte(tfdt),
+	}
+	trafBox := append([]byte{0, 0, 0, 28, 't', 'r', 'a', 'f'}, tfdtBox...)
+	moofBox := append([]byte{0, 0, 0, 36, 'm', 'o', 'o', 'f'}, trafBox...)
+	mdatBox := []byte{0, 0, 0, 9, 'm', 'd', 'a', 't', payload}
+	return append(moofBox, mdatBox...)
+}
+
+func TestLiveDVRInitRevisionsTFDTDiscontinuityAndConsecutiveCutSeqs(t *testing.T) {
+	w := NewWriter(WithWindow(6))
+	w.SetDVR(true, 0)
+	require.NoError(t, w.Observe(initEvent()))
+
+	for i := 0; i < 3; i++ {
+		ev := segEvent(makeTFDTChunk(uint64(i)*90000, byte(i+1)), []byte{byte(i + 1)})
+		require.NoError(t, w.ObserveAt(ev, time.UnixMilli(int64(1000+i*1000))))
+	}
+
+	// Mid-stream SPS/PPS init update + backward tfdt reset on segment 3.
+	init2 := initEvent()
+	init2.TrackInits["1"] = []byte("VINIT_V2")
+	require.NoError(t, w.Observe(init2))
+	for i := 0; i < 2; i++ {
+		ev := segEvent(makeTFDTChunk(uint64(i)*90000, byte(10+i)), []byte{byte(10 + i)})
+		require.NoError(t, w.ObserveAt(ev, time.UnixMilli(int64(4000+i*1000))))
+	}
+
+	require.Equal(t, []byte("VINIT"), w.InitSegmentRev("1", 0))
+	require.Equal(t, []byte("VINIT_V2"), w.InitSegmentRev("1", 1))
+
+	plBefore := w.MediaPlaylist("1", "/live?seg=init&track=1", segURI)
+	require.Contains(t, plBefore, `#EXT-X-MAP:URI="/live?seg=init-0&track=1"`)
+	require.Contains(t, plBefore, "#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"/live?seg=init-1&track=1\"")
+
+	// Excising middle segment (t=2000ms) renumbers surviving segments consecutively with no sequence gap.
+	touched := w.RedactRange(2000, 2000, true)
+	require.Greater(t, touched, 0)
+
+	tr := w.Track("1")
+	require.Len(t, tr.Segments, 4)
+	for i := 1; i < len(tr.Segments); i++ {
+		require.Equal(t, tr.Segments[i-1].Seq+1, tr.Segments[i].Seq, "surviving sequence numbers must stay consecutive")
+	}
+	require.GreaterOrEqual(t, tr.Segments[0].Seq, uint64(5), "media sequence must advance monotonically on middle cut")
+	plAfter := w.MediaPlaylist("1", "/live?seg=init&track=1", segURI)
+	require.Contains(t, plAfter, fmt.Sprintf("#EXT-X-MEDIA-SEQUENCE:%d", tr.Segments[0].Seq))
+	require.NotNil(t, w.SegmentData("1", tr.Segments[1].Seq))
+}
+
+func TestRedactRangeRejectsLateCanonicalAndRenditionFeeds(t *testing.T) {
+	w := NewWriter(WithWindow(6), WithMinFragment(500*time.Millisecond))
+	w.SetDVR(true, 0)
+	require.NoError(t, w.Observe(initEvent()))
+	renInit := &muxl.MuxlEvent{
+		Type:       "init",
+		TrackInits: map[string][]byte{"100": []byte("RINIT")},
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"r": {Codec: "avc1.64001e", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 100}, CodedWidth: 640, CodedHeight: 360},
+				},
+			},
+		},
+	}
+	require.NoError(t, w.ObserveUnarchived(renInit))
+
+	t0 := time.UnixMilli(10000)
+	t1 := time.UnixMilli(12000)
+	t2 := time.UnixMilli(14000)
+	t3 := time.UnixMilli(16000)
+
+	require.NoError(t, w.ObserveAt(segEvent([]byte{1}, []byte{2}), t0))
+	// Excising [12000, 12000] before queued canonical/rendition feeds arrive blocks both.
+	w.RedactRange(12000, 12000, true)
+	// Non-excise redaction on [14000, 14000] blocks unarchived rendition and keeps canonical RAM data nil.
+	w.RedactRange(14000, 14000, false)
+
+	// Late canonical + rendition feeds arrive for excised t1.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{9, 9}, []byte{8, 8}), t1))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {99}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t1))
+
+	// Late canonical + rendition feeds arrive for audio/video-redacted t2.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{7, 7}, []byte{6, 6}), t2))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {77}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t2))
+
+	// Unredacted t3 arrives normally.
+	require.NoError(t, w.ObserveAt(segEvent([]byte{3}, []byte{4}), t3))
+	require.NoError(t, w.ObserveUnarchivedAt(&muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"100": {33}},
+		Durations:    map[string]uint64{"100": 90000},
+		SampleCounts: map[string]uint32{"100": 30},
+	}, t3))
+
+	tr1 := w.Track("1")
+	require.Len(t, tr1.Segments, 3, "excised t1 must not enter track 1")
+	require.Equal(t, []int64{10000}, tr1.Segments[0].SourceStarts)
+	require.Equal(t, []int64{14000}, tr1.Segments[1].SourceStarts)
+	require.True(t, tr1.Segments[1].Discontinuity, "segment after dropped excised feed must carry discontinuity")
+	require.Nil(t, w.SegmentData("1", tr1.Segments[1].Seq), "late canonical feed for non-excise redacted range must not cache unredacted bytes")
+	require.Equal(t, uint32(1), tr1.Segments[1].Rev)
+	require.Equal(t, []int64{14000}, w.SegmentSources("1", tr1.Segments[1].Seq))
+	require.Equal(t, []byte{3}, w.SegmentData("1", tr1.Segments[2].Seq))
+
+	tr100 := w.Track("100")
+	require.Len(t, tr100.Segments, 1, "unarchived rendition must drop both excised t1 and track-redacted t2")
+	require.Equal(t, []int64{16000}, tr100.Segments[0].SourceStarts)
+	require.Equal(t, []byte{33}, w.SegmentData("100", tr100.Segments[0].Seq))
+
+	// Cutover preserves recorded redactions so late feeds cannot reappear on a cutover window either.
+	next := w.Cutover()
+	require.NoError(t, next.Observe(initEvent()))
+	require.NoError(t, next.ObserveAt(segEvent([]byte{9}, []byte{8}), t1))
+	require.Empty(t, next.Track("1").Segments)
+}

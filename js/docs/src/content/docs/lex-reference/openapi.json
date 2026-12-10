@@ -5260,6 +5260,117 @@
         }
       }
     },
+    "/xrpc/place.stream.moderation.redactMedia": {
+      "post": {
+        "summary": "Permanently redact video, audio, or both across a time range of a livestream recording or VOD. Requires 'clip' permission. Redactions ripple out to all timestamp-referenced livestream clips and VOD clips.",
+        "operationId": "place.stream.moderation.redactMedia",
+        "tags": ["place.stream.moderation"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redactedSegments": {
+                      "type": "integer",
+                      "description": "Number of segments redacted."
+                    },
+                    "videoUri": {
+                      "type": "string",
+                      "description": "Updated VOD AT-URI when a VOD record was rewritten.",
+                      "format": "uri"
+                    },
+                    "blobCid": {
+                      "type": "string",
+                      "description": "New content blob CID when a VOD blob was rewritten."
+                    }
+                  },
+                  "required": ["redactedSegments"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "Unauthorized"
+                        },
+                        {
+                          "const": "Forbidden"
+                        },
+                        {
+                          "const": "NotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "streamer": {
+                    "type": "string",
+                    "description": "The DID of the source streamer.",
+                    "format": "did"
+                  },
+                  "videoUri": {
+                    "type": "string",
+                    "description": "AT-URI of the root place.stream.video VOD to redact. Omit when redacting a livestream/DVR range by wall-clock timestamps.",
+                    "format": "uri"
+                  },
+                  "start": {
+                    "type": "string",
+                    "description": "Wall-clock start time (RFC3339) when redacting a livestream/DVR range.",
+                    "format": "date-time"
+                  },
+                  "end": {
+                    "type": "string",
+                    "description": "Wall-clock end time (RFC3339) when redacting a livestream/DVR range.",
+                    "format": "date-time"
+                  },
+                  "startMs": {
+                    "type": "integer",
+                    "description": "Start offset in milliseconds when redacting a VOD."
+                  },
+                  "endMs": {
+                    "type": "integer",
+                    "description": "End offset in milliseconds when redacting a VOD."
+                  },
+                  "mode": {
+                    "type": "string",
+                    "description": "Which media tracks to redact: 'both' excises the segments while preserving downstream timestamps, 'audio' replaces audio tracks with silence, and 'video' replaces video tracks with black frames.",
+                    "enum": ["both", "audio", "video"]
+                  }
+                },
+                "required": ["streamer", "mode"]
+              }
+            }
+          }
+        }
+      }
+    },
     "/xrpc/place.stream.moderation.updateLivestream": {
       "post": {
         "summary": "Update livestream metadata on behalf of a streamer. Requires 'livestream.manage' permission. Updates a place.stream.livestream record in the streamer's repository.",

@@ -73,6 +73,7 @@ install:
 
 .PHONY: app
 app: install
+	$(MAKE) js-lexicons
 	pnpm run build
 
 .PHONY: app-cached

@@ -27,6 +27,7 @@ import {
 import type { ReactNode } from "react";
 import { Platform } from "react-native";
 import { useIsSidebarCollapsed } from "store/hooks";
+import { LiveDvrControls } from "../live-stats";
 import { Mu } from "./mu";
 import { VolumeSlider } from "./volume-slider";
 
@@ -98,10 +99,13 @@ function DanmuButton() {
 function ClipButton() {
   const mode = usePlayerStore((x) => x.mode);
   const embedded = usePlayerStore((x) => x.embedded);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled);
   const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
-  const isLive = useLiveStatus();
+  const { isLive } = useLiveStatus();
   const canClip = useCanClip();
-  if (embedded || !canClip || (mode !== "vod" && !isLive)) return null;
+  if (embedded || !canClip || (mode !== "vod" && (!isLive || dvrDisabled))) {
+    return null;
+  }
   return (
     <IconButton
       testID="player-clip-button"
@@ -210,11 +214,16 @@ export function BottomControlBar({
           px[2],
         ]}
       >
-        <View style={[layout.flex.row, layout.flex.alignCenter]}>
+        <View style={[layout.flex.row, layout.flex.alignCenter, gap.all[2]]}>
           {playbackMode === "vod" ? (
             <PlayerUI.VodControls>{volume}</PlayerUI.VodControls>
+          ) : liveStats ? (
+            liveStats
           ) : (
-            (liveStats ?? volume)
+            <>
+              <LiveDvrControls />
+              {volume}
+            </>
           )}
         </View>
 

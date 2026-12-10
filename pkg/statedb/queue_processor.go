@@ -355,6 +355,13 @@ func (state *StatefulDB) processFinalizeLivestreamVODTask(ctx context.Context, t
 			"uploadId", t.UploadID, "did", t.RepoDID)
 		return state.CompleteTask(ctx, task.ID)
 	}
+	if t.RepoDID != "" {
+		unlock, lerr := state.GetNamedLock("media-redact:" + t.RepoDID)
+		if lerr != nil {
+			return fmt.Errorf("acquire redaction lock for %s: %w", t.RepoDID, lerr)
+		}
+		defer unlock()
+	}
 	if err := state.SetUploadProcessing(ctx, t.UploadID); err != nil {
 		log.Warn(ctx, "failed to mark upload as processing", "uploadId", t.UploadID, "error", err)
 	}

@@ -1,5 +1,6 @@
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import {
+  Eraser,
   Scissors,
   Share2,
   SlidersHorizontal,
@@ -81,9 +82,17 @@ export function VodMobileMetadata() {
     record.source.$type === "place.stream.media.defs#sourceClip"
       ? (record.source as { video: string })
       : null;
+  const sourceLivestream =
+    record?.source &&
+    "$type" in record.source &&
+    record.source.$type === "place.stream.media.defs#sourceLivestream"
+      ? (record.source as { streamer: string })
+      : null;
   const sourceStreamerDid =
-    video?.sourceStreamerDid ?? authorityFromAturi(sourceClip?.video);
-  const isClip = Boolean(sourceStreamerDid || sourceClip);
+    video?.sourceStreamerDid ??
+    sourceLivestream?.streamer ??
+    authorityFromAturi(sourceClip?.video);
+  const isClip = Boolean(sourceStreamerDid || sourceClip || sourceLivestream);
 
   const modTargetDid = isClip ? sourceStreamerDid : video?.author.did;
   const modPerms = useCanModerate(modTargetDid);
@@ -95,6 +104,9 @@ export function VodMobileMetadata() {
   );
   const canDeleteClip = canGateClip || isClipAuthor;
   const canManageVodPolicy = Boolean(!isClip && modPerms.canManageLivestream);
+  const canRedactVod = Boolean(
+    !isClip && (modPerms.isOwner || modPerms.canClip),
+  );
 
   const currentPolicy =
     (video?.clippingPolicy as "everyone" | "mods" | "off" | undefined) ??
@@ -305,6 +317,19 @@ export function VodMobileMetadata() {
             color={theme.colors.foreground}
           />
           <Text size="sm">Clip settings</Text>
+        </Button>
+      )}
+      {!embedded && canRedactVod && (
+        <Button
+          testID="vod-redact-button"
+          accessibilityLabel="Redact video"
+          variant="secondary"
+          size="sm"
+          width="min"
+          onPress={() => playerStore?.getState().setRedactModalOpen?.(true)}
+        >
+          <Eraser size={spacing[4]} color={theme.colors.foreground} />
+          <Text size="sm">Redact</Text>
         </Button>
       )}
       {!embedded && canDeleteClip && (

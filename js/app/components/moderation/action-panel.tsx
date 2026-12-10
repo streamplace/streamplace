@@ -104,14 +104,15 @@ export function reviewStateBadge(subject: ModerationSubject): {
   label: string;
   variant: "neutral" | "accent" | "success" | "warning" | "danger";
 } {
+  if (subject.reviewState === "escalated") {
+    return { label: "Escalated", variant: "danger" };
+  }
   if (subject.appealed) return { label: "Appealed", variant: "accent" };
   if (subject.takendown) return { label: "Taken down", variant: "danger" };
   if (subject.muted) return { label: "Muted", variant: "neutral" };
   switch (subject.reviewState) {
     case "open":
       return { label: "Unreviewed", variant: "warning" };
-    case "escalated":
-      return { label: "Escalated", variant: "danger" };
     case "appealed":
       return { label: "Appealed", variant: "accent" };
     case "closed":

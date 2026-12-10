@@ -131,6 +131,7 @@ export function ModerationDashboard() {
   const [takedownsOnly, setTakedownsOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>(INITIAL_SUBJECTS[0].id);
+  const [pinnedSubjectId, setPinnedSubjectId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
@@ -179,10 +180,12 @@ export function ModerationDashboard() {
 
   const activeSubject = useMemo(
     () =>
-      subjects.find((s) => s.id === selectedId) ??
-      filteredSubjects[0] ??
-      subjects[0],
-    [subjects, selectedId, filteredSubjects],
+      filteredSubjects.find((s) => s.id === selectedId) ??
+      (pinnedSubjectId
+        ? subjects.find((s) => s.id === pinnedSubjectId)
+        : undefined) ??
+      filteredSubjects[0],
+    [subjects, selectedId, pinnedSubjectId, filteredSubjects],
   );
 
   const activeSubjectEvents = useMemo(
@@ -316,7 +319,10 @@ export function ModerationDashboard() {
     );
 
     if (advanceNext && nextCandidate && nextCandidate.id !== activeSubject.id) {
+      setPinnedSubjectId(null);
       setSelectedId(nextCandidate.id);
+    } else {
+      setPinnedSubjectId(activeSubject.id);
     }
   };
 
@@ -324,6 +330,7 @@ export function ModerationDashboard() {
     setSubjects(INITIAL_SUBJECTS);
     setEvents(INITIAL_EVENTS);
     setSelectedId(INITIAL_SUBJECTS[0].id);
+    setPinnedSubjectId(null);
     setQueueTab("open");
     setKindFilter("all");
     setTakedownsOnly(false);
@@ -333,7 +340,11 @@ export function ModerationDashboard() {
 
   const inspectSubject = (subjectId: string) => {
     setSelectedId(subjectId);
+    setPinnedSubjectId(null);
     setQueueTab("all");
+    setKindFilter("all");
+    setTakedownsOnly(false);
+    setSearchQuery("");
     setSection("queue");
     if (!isWide) setMobileDetailOpen(true);
   };
@@ -393,6 +404,7 @@ export function ModerationDashboard() {
         testID={`moderation-queue-item-${item.id}`}
         onPress={() => {
           setSelectedId(item.id);
+          setPinnedSubjectId(null);
           if (!isWide) setMobileDetailOpen(true);
         }}
         style={({ pressed, hovered }: WebPressableState) => ({
@@ -675,6 +687,7 @@ export function ModerationDashboard() {
                         testID={`moderation-queue-tab-${tab.key}`}
                         onPress={() => {
                           setQueueTab(tab.key);
+                          setPinnedSubjectId(null);
                           setMobileDetailOpen(false);
                         }}
                         style={({ pressed, hovered }: WebPressableState) => ({
@@ -726,7 +739,10 @@ export function ModerationDashboard() {
                     <Input
                       testID="moderation-search"
                       value={searchQuery}
-                      onChangeText={setSearchQuery}
+                      onChangeText={(value) => {
+                        setSearchQuery(value);
+                        setPinnedSubjectId(null);
+                      }}
                       placeholder="Filter by @handle, DID, stream title, or tag…"
                       leftAddon={
                         <Icon icon={Search} size={16} color={c.text3} />
@@ -754,7 +770,10 @@ export function ModerationDashboard() {
                         <Pressable
                           key={f.key}
                           testID={`moderation-kind-filter-${f.key}`}
-                          onPress={() => setKindFilter(f.key)}
+                          onPress={() => {
+                            setKindFilter(f.key);
+                            setPinnedSubjectId(null);
+                          }}
                           style={({ pressed, hovered }: WebPressableState) => ({
                             paddingHorizontal: spacing[3],
                             paddingVertical: spacing[2],
@@ -783,7 +802,10 @@ export function ModerationDashboard() {
 
                     <Pressable
                       testID="moderation-filter-takedowns"
-                      onPress={() => setTakedownsOnly((v) => !v)}
+                      onPress={() => {
+                        setTakedownsOnly((v) => !v);
+                        setPinnedSubjectId(null);
+                      }}
                       style={({ pressed, hovered }: WebPressableState) => ({
                         paddingHorizontal: spacing[3],
                         paddingVertical: spacing[2],
@@ -855,7 +877,28 @@ export function ModerationDashboard() {
                       hasNext={filteredSubjects.length > 1}
                       onSubmitAction={handleSubmitAction}
                     />
-                  ) : null}
+                  ) : (
+                    <View
+                      testID="moderation-empty-panel"
+                      style={{
+                        backgroundColor: c.surface1,
+                        borderWidth: 1,
+                        borderColor: c.borderSubtle,
+                        borderRadius: borderRadius.lg,
+                        padding: spacing[8],
+                        alignItems: "center",
+                        gap: spacing[2],
+                      }}
+                    >
+                      <Icon icon={CheckCircle2} size={28} color={c.text3} />
+                      <Text size="base" weight="medium">
+                        No subject selected
+                      </Text>
+                      <Text size="xs" color="muted">
+                        Adjust your filters or choose a subject from the queue.
+                      </Text>
+                    </View>
+                  )}
                 </View>
               </View>
             ) : mobileDetailOpen && activeSubject ? (

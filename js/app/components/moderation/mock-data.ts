@@ -465,6 +465,7 @@ export function applyMockModerationAction(
         break;
       case "label":
         updated.reviewState = "closed";
+        updated.appealed = false;
         break;
       case "escalate":
         updated.reviewState = "escalated";
@@ -472,11 +473,13 @@ export function applyMockModerationAction(
       case "mute":
         updated.muted = true;
         updated.reviewState = "closed";
+        updated.appealed = false;
         break;
       case "takedown":
         updated.takendown = true;
         updated.isLive = false;
         updated.reviewState = "closed";
+        updated.appealed = false;
         updated.strikeCount = s.strikeCount + 1;
         break;
       case "reverseTakedown":

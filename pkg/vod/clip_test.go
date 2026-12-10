@@ -259,3 +259,62 @@ func TestRedactLiveSegmentsExclusiveEndKeepsBoundarySegment(t *testing.T) {
 		require.Equal(t, []int64{t2.UnixMilli()}, tr.Segments[0].SourceStarts)
 	}
 }
+
+func TestMetafileBuilderMidStreamInitPreservesOffsetsAndTracks(t *testing.T) {
+	ctx := context.Background()
+	mb := newFragmentMetafileBuilder(ctx, nil)
+
+	initBoth := &muxl.MuxlEvent{
+		Type: "init",
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"v": {Codec: "avc1.64001f", CodedWidth: 1280, CodedHeight: 720, Container: muxl.MuxlContainer{Timescale: 90000, TrackID: 1}},
+				},
+			},
+			Audio: &muxl.MuxlCatalogAudio{
+				Renditions: map[string]muxl.MuxlAudioConfig{
+					"a": {Codec: "mp4a.40.2", NumberOfChannels: 2, SampleRate: 48000, Container: muxl.MuxlContainer{Timescale: 48000, TrackID: 2}},
+				},
+			},
+		},
+	}
+	require.NoError(t, mb.Observe(initBoth, nil))
+
+	seg0 := &muxl.MuxlEvent{
+		Type:         "signed-segment",
+		Tracks:       map[string][]byte{"1": make([]byte, 500), "2": make([]byte, 200)},
+		Durations:    map[string]uint64{"1": 90000, "2": 48000},
+		SampleCounts: map[string]uint32{"1": 30, "2": 47},
+	}
+	require.NoError(t, mb.Observe(seg0, []string{"1", "2"}))
+
+	// Mid-stream audio-only init swap (e.g. audio-redacted segment carrying only audio in its catalog).
+	initAudioOnly := &muxl.MuxlEvent{
+		Type: "init",
+		Catalog: &muxl.MuxlCatalog{
+			Audio: &muxl.MuxlCatalogAudio{
+				Renditions: map[string]muxl.MuxlAudioConfig{
+					"a_redacted": {Codec: "mp4a.40.2", NumberOfChannels: 2, SampleRate: 48000, Container: muxl.MuxlContainer{Timescale: 48000, TrackID: 2}},
+				},
+			},
+		},
+	}
+	require.NoError(t, mb.Observe(initAudioOnly, nil))
+
+	seg1 := &muxl.MuxlEvent{
+		Type:         "signed-segment",
+		Tracks:       map[string][]byte{"1": make([]byte, 600), "2": make([]byte, 150)},
+		Durations:    map[string]uint64{"1": 90000, "2": 48000},
+		SampleCounts: map[string]uint32{"1": 30, "2": 47},
+	}
+	require.NoError(t, mb.Observe(seg1, []string{"1", "2"}))
+
+	meta := mb.Finalize("cid-test", 1450)
+	require.Equal(t, "video", meta.Tracks["1"].Type)
+	require.Equal(t, "audio", meta.Tracks["2"].Type)
+	require.Equal(t, int64(0), meta.Tracks["1"].Segments[0].Offset)
+	require.Equal(t, int64(500), meta.Tracks["2"].Segments[0].Offset)
+	require.Equal(t, int64(700), meta.Tracks["1"].Segments[1].Offset, "mid-stream init must not reset runningOffset")
+	require.Equal(t, int64(1300), meta.Tracks["2"].Segments[1].Offset)
+}

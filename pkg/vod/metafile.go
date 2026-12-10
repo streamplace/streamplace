@@ -153,7 +153,8 @@ type metafileBuilder struct {
 	ctx   context.Context
 	store blob.Store
 
-	catalog       *muxl.MuxlCatalog
+	videoMeta     map[uint32]muxl.MuxlVideoConfig
+	audioMeta     map[uint32]muxl.MuxlAudioConfig
 	trackInitCIDs map[string]string // trackID -> initCID
 	trackSegments map[string][]MetafileSegment
 
@@ -179,6 +180,8 @@ func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder 
 	return &metafileBuilder{
 		ctx:               ctx,
 		store:             store,
+		videoMeta:         map[uint32]muxl.MuxlVideoConfig{},
+		audioMeta:         map[uint32]muxl.MuxlAudioConfig{},
 		trackInitCIDs:     map[string]string{},
 		trackSegments:     map[string][]MetafileSegment{},
 		leadingInitInBlob: true,
@@ -218,19 +221,18 @@ func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
 func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 	switch ev.Type {
 	case "init":
-		if b.seenInit {
-			// Mid-stream init swap (catalog change). Doesn't happen in
-			// today's single-input VOD pipeline; if it ever does we'd
-			// need a richer schema (sub-archives per init). Warn loudly
-			// rather than silently produce a wrong metafile.
-			log.Warn(b.ctx, "metafile: mid-stream init swap; offsets after this point may be wrong")
+		if ev.Catalog != nil {
+			if ev.Catalog.Video != nil {
+				for _, c := range ev.Catalog.Video.Renditions {
+					b.videoMeta[c.TrackID()] = c
+				}
+			}
+			if ev.Catalog.Audio != nil {
+				for _, c := range ev.Catalog.Audio.Renditions {
+					b.audioMeta[c.TrackID()] = c
+				}
+			}
 		}
-		b.seenInit = true
-		b.catalog = ev.Catalog
-		// Write per-track init bytes to the blob.Store keyed by their
-		// own BDASL CID. The primary blob's init occupies bytes
-		// [0, len(ev.Data)) in the output; advance runningOffset by
-		// that amount so the first segment's offset is correct.
 		for tid, initBytes := range ev.TrackInits {
 			if b.store == nil {
 				continue
@@ -241,13 +243,16 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			}
 			b.trackInitCIDs[tid] = cid
 		}
-		// Advance past the leading init only when it physically prefixes the
-		// blob. For the flat-MP4 shape the fragments start at 0 (the flat-header
-		// is added at serve/store time, not measured here).
-		if b.leadingInitInBlob {
-			b.runningOffset = int64(len(ev.Data))
-		} else {
-			b.runningOffset = 0
+		// Advance past the leading init only on the initial event; mid-stream init
+		// events (e.g. after audio/video track redaction) carry zero physical bytes
+		// in bare fragment streams and must never rewind runningOffset.
+		if !b.seenInit {
+			if b.leadingInitInBlob {
+				b.runningOffset = int64(len(ev.Data))
+			} else {
+				b.runningOffset = 0
+			}
+			b.seenInit = true
 		}
 	case "segment", "signed-segment":
 		segPolicy := ""
@@ -316,35 +321,21 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		// Look up the per-track config in the catalog. Track keys are
 		// stringified u32; the catalog stores them in CMAF Container
 		// metadata.
-		if b.catalog != nil {
-			tidUint, err := strconv.ParseUint(tid, 10, 32)
-			if err == nil {
-				targetTID := uint32(tidUint)
-				if b.catalog.Video != nil {
-					for _, c := range b.catalog.Video.Renditions {
-						if c.TrackID() == targetTID {
-							track.Type = "video"
-							track.Codec = c.Codec
-							track.Timescale = c.Timescale()
-							track.Width = c.CodedWidth
-							track.Height = c.CodedHeight
-							break
-						}
-					}
-				}
-				if track.Type == "unknown" && b.catalog.Audio != nil {
-					for _, c := range b.catalog.Audio.Renditions {
-						if c.TrackID() == targetTID {
-							track.Type = "audio"
-							track.Codec = c.Codec
-							track.Timescale = c.Timescale()
-							track.Channels = c.NumberOfChannels
-							track.SampleRate = c.SampleRate
-							track.Group = c.AlternateGroup
-							break
-						}
-					}
-				}
+		if tidUint, err := strconv.ParseUint(tid, 10, 32); err == nil {
+			targetTID := uint32(tidUint)
+			if c, ok := b.videoMeta[targetTID]; ok {
+				track.Type = "video"
+				track.Codec = c.Codec
+				track.Timescale = c.Timescale()
+				track.Width = c.CodedWidth
+				track.Height = c.CodedHeight
+			} else if c, ok := b.audioMeta[targetTID]; ok {
+				track.Type = "audio"
+				track.Codec = c.Codec
+				track.Timescale = c.Timescale()
+				track.Channels = c.NumberOfChannels
+				track.SampleRate = c.SampleRate
+				track.Group = c.AlternateGroup
 			}
 		}
 		tracks[tid] = track

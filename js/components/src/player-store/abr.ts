@@ -80,31 +80,38 @@ export function exceedsDefaultAbrCap(info: AbrTrackInfo): boolean {
   return false;
 }
 
-export type HlsAutoCapPlan =
-  { mode: "auto"; autoLevelCapping: number } | { mode: "pin"; level: number };
+/**
+ * Returns the sorted indices of levels allowed under the default 1080p60-ish
+ * cap, or `null` when no level exceeds the cap (uncapped). When every level
+ * exceeds the cap, returns `[0]` so playback still works on the lowest rung.
+ */
+export function allowedHlsAutoLevels(levels: AbrTrackInfo[]): number[] | null {
+  if (levels.length === 0) return null;
+  const safe: number[] = [];
+  for (let i = 0; i < levels.length; i++) {
+    if (!exceedsDefaultAbrCap(levels[i])) safe.push(i);
+  }
+  if (safe.length === levels.length) return null;
+  return safe.length > 0 ? safe : [0];
+}
 
 /**
- * Plans hls.js level capping for the default 1080p60-ish cap without ever
- * exposing an interleaved above-cap level (e.g. 720p120 between 360p30 and
- * 1080p30). Because `autoLevelCapping` permits the entire prefix `0..cap`,
- * auto mode caps before the first exceeding level; if index 0 itself exceeds
- * the cap while a later level is safe, it pins the highest safe level.
+ * Maps an hls.js ABR level pick onto the allowed safe levels: keeps `level`
+ * when allowed, else picks the highest allowed level below it, or the lowest
+ * allowed level if every level below it exceeds the cap.
  */
-export function planHlsAutoCap(levels: AbrTrackInfo[]): HlsAutoCapPlan {
-  if (levels.length === 0) return { mode: "auto", autoLevelCapping: -1 };
-  const firstExceeding = levels.findIndex(exceedsDefaultAbrCap);
-  if (firstExceeding === -1) return { mode: "auto", autoLevelCapping: -1 };
-  if (firstExceeding > 0) {
-    return { mode: "auto", autoLevelCapping: firstExceeding - 1 };
+export function clampHlsAutoLevel(
+  level: number,
+  levels: AbrTrackInfo[],
+  allowHighQuality: boolean,
+): number {
+  if (allowHighQuality || level < 0) return level;
+  const allowed = allowedHlsAutoLevels(levels);
+  if (!allowed || allowed.includes(level)) return level;
+  for (let i = allowed.length - 1; i >= 0; i--) {
+    if (allowed[i] < level) return allowed[i];
   }
-  let bestSafe = -1;
-  for (let i = 1; i < levels.length; i++) {
-    if (!exceedsDefaultAbrCap(levels[i])) bestSafe = i;
-  }
-  if (bestSafe >= 0) {
-    return { mode: "pin", level: bestSafe };
-  }
-  return { mode: "auto", autoLevelCapping: 0 };
+  return allowed[0];
 }
 
 function normalizedCodecName(codec?: string): string | null {

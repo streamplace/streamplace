@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  allowedHlsAutoLevels,
+  clampHlsAutoLevel,
   exceedsDefaultAbrCap,
   hlsLevelFrameRate,
   levelDisplayName,
   nativeMaxResolution,
-  planHlsAutoCap,
   resolveWebRTCRendition,
 } from "../src/player-store/abr";
 
@@ -53,67 +54,64 @@ describe("ABR default 1080p60-ish cap", () => {
     );
   });
 
-  it("caps HLS auto levels without admitting interleaved >60fps rungs", () => {
-    expect(
-      planHlsAutoCap([
-        { width: 640, height: 360, frameRate: 30 },
-        { width: 1280, height: 720, frameRate: 60 },
-        { width: 1920, height: 1080, frameRate: 60 },
-        { width: 3840, height: 2160, frameRate: 120 },
-      ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 2 });
+  it("allows full ABR across safe HLS levels while excluding interleaved or leading >60fps rungs", () => {
+    const standard = [
+      { width: 640, height: 360, frameRate: 30 },
+      { width: 1280, height: 720, frameRate: 60 },
+      { width: 1920, height: 1080, frameRate: 60 },
+      { width: 3840, height: 2160, frameRate: 120 },
+    ];
+    expect(allowedHlsAutoLevels(standard)).toEqual([0, 1, 2]);
+    expect(clampHlsAutoLevel(3, standard, false)).toBe(2);
+    expect(clampHlsAutoLevel(3, standard, true)).toBe(3);
 
-    expect(
-      planHlsAutoCap([
-        { width: 1920, height: 1080, frameRate: 60 },
-        { width: 1920, height: 1080, frameRate: 120 },
-      ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
+    // Interleaved high-fps rung: 1080p30 stays selectable, 720p120 snaps to 360p30.
+    const interleaved = [
+      { width: 640, height: 360, frameRate: 30 },
+      { width: 1280, height: 720, frameRate: 120 },
+      { width: 1920, height: 1080, frameRate: 30 },
+    ];
+    expect(allowedHlsAutoLevels(interleaved)).toEqual([0, 2]);
+    expect(clampHlsAutoLevel(2, interleaved, false)).toBe(2);
+    expect(clampHlsAutoLevel(1, interleaved, false)).toBe(0);
+    expect(clampHlsAutoLevel(0, interleaved, false)).toBe(0);
 
-    // Interleaved high-fps rung: cap before 720p120 so Auto cannot pick it.
-    expect(
-      planHlsAutoCap([
-        { width: 640, height: 360, frameRate: 30 },
-        { width: 1280, height: 720, frameRate: 120 },
-        { width: 1920, height: 1080, frameRate: 30 },
-      ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
-
-    // Above-cap rung at index 0 with a later safe rung: pin the safe rung.
-    expect(
-      planHlsAutoCap([
-        { width: 1280, height: 720, frameRate: 120 },
-        { width: 1920, height: 1080, frameRate: 30 },
-      ]),
-    ).toEqual({ mode: "pin", level: 1 });
+    // Leading above-cap rung: ABR can step freely between 720p30 and 1080p30,
+    // and never selects 360p120.
+    const leadingHighFps = [
+      { width: 640, height: 360, frameRate: 120 },
+      { width: 1280, height: 720, frameRate: 30 },
+      { width: 1920, height: 1080, frameRate: 30 },
+    ];
+    expect(allowedHlsAutoLevels(leadingHighFps)).toEqual([1, 2]);
+    expect(clampHlsAutoLevel(2, leadingHighFps, false)).toBe(2);
+    expect(clampHlsAutoLevel(1, leadingHighFps, false)).toBe(1);
+    expect(clampHlsAutoLevel(0, leadingHighFps, false)).toBe(1);
 
     // Portrait ladder
     expect(
-      planHlsAutoCap([
+      allowedHlsAutoLevels([
         { width: 720, height: 1280, frameRate: 60 },
         { width: 1080, height: 1920, frameRate: 60 },
         { width: 2160, height: 3840, frameRate: 120 },
       ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 1 });
+    ).toEqual([0, 1]);
 
-    // Nothing exceeds cap -> uncapped
+    // Nothing exceeds cap -> null (uncapped)
     expect(
-      planHlsAutoCap([
+      allowedHlsAutoLevels([
         { width: 426, height: 240, frameRate: 30 },
         { width: 640, height: 360, frameRate: 30 },
       ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: -1 });
+    ).toBeNull();
 
     // Every rung exceeds cap -> stay on lowest rung rather than failing
     expect(
-      planHlsAutoCap([
+      allowedHlsAutoLevels([
         { width: 2560, height: 1440, frameRate: 60 },
         { width: 3840, height: 2160, frameRate: 120 },
       ]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
-    expect(
-      planHlsAutoCap([{ width: 3840, height: 2160, frameRate: 120 }]),
-    ).toEqual({ mode: "auto", autoLevelCapping: 0 });
+    ).toEqual([0]);
   });
 
   it("resolves missing live HLS level framerates from segment video metadata", () => {

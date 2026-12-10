@@ -25,10 +25,11 @@ import { borderRadius, mt } from "../../lib/theme/atoms";
 import { statusColors, surfaces } from "../../lib/theme/tokens";
 import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
 import {
+  allowedHlsAutoLevels,
+  clampHlsAutoLevel,
   exceedsDefaultAbrCap,
   hlsLevelFrameRate,
   levelDisplayName,
-  planHlsAutoCap,
 } from "../../player-store/abr";
 import { Text, View } from "../ui/index";
 import { Loader } from "../ui/loader";
@@ -522,20 +523,11 @@ export function HLSPlayer(props: VideoProps) {
       if (pinned === -1) {
         if (highQuality) {
           hls.autoLevelCapping = -1;
-          hls.currentLevel = -1;
         } else {
-          const plan = planHlsAutoCap(levelInfos);
-          if (plan.mode === "pin") {
-            hls.autoLevelCapping = -1;
-            if (isInitial) {
-              hls.startLevel = plan.level;
-            }
-            hls.currentLevel = plan.level;
-          } else {
-            hls.autoLevelCapping = plan.autoLevelCapping;
-            hls.currentLevel = -1;
-          }
+          const allowed = allowedHlsAutoLevels(levelInfos);
+          hls.autoLevelCapping = allowed ? allowed[allowed.length - 1] : -1;
         }
+        hls.currentLevel = -1;
       } else {
         hls.autoLevelCapping = -1;
         if (isInitial) {
@@ -570,9 +562,42 @@ export function HLSPlayer(props: VideoProps) {
         mode === "vod" && startTime !== null && startTime > 0
           ? startTime
           : undefined;
+      const BaseAbrController = HlsClass.DefaultConfig.abrController;
+      class CappedAbrController extends BaseAbrController {
+        private readonly hlsInstance: Hls;
+        constructor(hlsInstance: Hls) {
+          super(hlsInstance);
+          this.hlsInstance = hlsInstance;
+        }
+        private levelInfos() {
+          return this.hlsInstance.levels.map((l) => ({
+            width: l.width,
+            height: l.height,
+            frameRate: hlsLevelFrameRate(l, segmentVideosRef.current),
+          }));
+        }
+        override get nextAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.nextAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+        override set nextAutoLevel(nextLevel: number) {
+          super.nextAutoLevel = nextLevel;
+        }
+        override get firstAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.firstAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+      }
       const hls = new HlsClass({
         maxAudioFramesDrift: 20,
         autoStartLoad: false,
+        abrController: CappedAbrController,
         // A `?t=` link starts a VOD partway in; hls.js clamps a position
         // past the end onto the last fragment.
         ...(startPos !== undefined ? { startPosition: startPos } : {}),

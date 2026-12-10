@@ -17,8 +17,7 @@ type TrustedTransport struct {
 }
 
 func (t *TrustedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req.Header.Add("User-Agent", UserAgent)
-	return t.Base.RoundTrip(req)
+	return roundTrip(t.Base, req)
 }
 
 // NewTrustedTransport creates a transport for trusted endpoints.
@@ -41,8 +40,15 @@ type UntrustedTransport struct {
 }
 
 func (t *UntrustedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return roundTrip(t.Base, req)
+}
+
+func roundTrip(base http.RoundTripper, req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme == "https" {
+		req = req.WithContext(sptls.TraceKeyExchange(req.Context(), req.URL.Hostname()))
+	}
 	req.Header.Add("User-Agent", UserAgent)
-	return t.Base.RoundTrip(req)
+	return base.RoundTrip(req)
 }
 
 // NewUntrustedTransport creates a transport that validates all destination IPs.

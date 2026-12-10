@@ -25,31 +25,51 @@ appId: ${APP_ID}
     file: ../setup/open-player-menu.yaml
     env:
       MENU_ITEM: "Quality.*"
+# substring matches: iOS merges a menu row's texts into one element
 - assertVisible:
-    text: "Auto.*"
+    text: ".*Auto.*"
 - tapOn:
     text: "Quality.*"
+- extendedWaitUntil:
+    visible:
+      text: "Resolution"
+    timeout: 10000
 - assertVisible:
     text: "Auto"
 - assertVisible:
-    text: "Source.*"
+    text: ".*Source.*"
 - tapOn:
-    text: "Source.*"
+    text: ".*Source.*"
 - extendedWaitUntil:
     visible:
       id: "player-video"
     timeout: 30000
 - takeScreenshot: abr-source-selected
-- runFlow:
-    file: ../setup/open-player-menu.yaml
-    env:
-      MENU_ITEM: "Quality.*"
+# the submenu's header, titled "Quality", leads back to the root menu
+- tapOn:
+    text: "Quality"
+- extendedWaitUntil:
+    notVisible:
+      text: "Resolution"
+    timeout: 10000
 - assertVisible:
-    text: "Source.*"
+    text: ".*Source.*"
 - tapOn:
     text: "Quality.*"
+- extendedWaitUntil:
+    visible:
+      text: "Resolution"
+    timeout: 10000
 - tapOn:
     text: "Auto"
+- tapOn:
+    text: "Quality"
+- extendedWaitUntil:
+    notVisible:
+      text: "Resolution"
+    timeout: 10000
+- assertVisible:
+    text: ".*Auto.*"
 - extendedWaitUntil:
     visible:
       id: "player-video"

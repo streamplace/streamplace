@@ -8911,6 +8911,10 @@
           "height": {
             "type": "integer"
           },
+          "frameRate": {
+            "type": "integer",
+            "description": "Approximate frames per second (video tracks)."
+          },
           "channels": {
             "type": "integer"
           },

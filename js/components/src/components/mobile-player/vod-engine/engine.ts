@@ -1,3 +1,8 @@
+import {
+  exceedsDefaultAbrCap,
+  levelDisplayName,
+  readAllowHighQualitySync,
+} from "../../../player-store/abr";
 import { fetchRange } from "./http";
 import { connectMoq, type MoqFetcher } from "./moq";
 import {
@@ -42,7 +47,7 @@ type Lane = {
 export class VodEngine extends EventTarget {
   readonly video: HTMLVideoElement;
   readonly manifest: Manifest;
-  readonly levels: { name: string }[];
+  readonly levels: { name: string; frameRate?: number }[];
   level = 0;
   error: Error | null = null;
   transport: "http" | "moq" = "http";
@@ -50,6 +55,7 @@ export class VodEngine extends EventTarget {
   private lanes: Lane[];
   private starts = new Map<Track, number[]>();
   private pinned = -1;
+  private capped = !readAllowHighQualitySync();
   private throughput = 0; // bits/s, EWMA over video segment downloads
   private moq?: MoqFetcher;
   private closed = false;
@@ -109,7 +115,10 @@ export class VodEngine extends EventTarget {
     this.ms = s.mediaSource;
     this.manifest = s.manifest;
     const { video, audio } = playable(s.manifest);
-    this.levels = video.map((t) => ({ name: `${t.height}p` }));
+    this.levels = video.map((t) => ({
+      name: levelDisplayName(t),
+      frameRate: t.frameRate,
+    }));
     for (const t of s.manifest.tracks) {
       let ticks = 0;
       const ends = t.durations.map((d) => (ticks += d) / t.timescale);
@@ -170,6 +179,13 @@ export class VodEngine extends EventTarget {
     this.wake();
   }
 
+  // Caps automatic ABR selection to 1080p60-ish when enabled.
+  setAutoCap(capped: boolean) {
+    if (this.capped === capped) return;
+    this.capped = capped;
+    this.wake();
+  }
+
   destroy() {
     if (this.closed) return;
     this.closed = true;
@@ -214,20 +230,54 @@ export class VodEngine extends EventTarget {
   }
 
   // At a segment boundary: the pinned level, else up while throughput beats
-  // 1.4x the next level's bandwidth and down while it is under the current one's.
+  // 1.4x the next allowed level's bandwidth and down while under the current one's.
   private adapt(lane: Lane) {
     const { tracks } = lane;
     let i = tracks.indexOf(lane.track);
     if (this.pinned >= 0) {
       i = Math.min(this.pinned, tracks.length - 1);
-    } else if (this.throughput) {
-      while (
-        i + 1 < tracks.length &&
-        this.throughput > 1.4 * tracks[i + 1].bandwidth
-      ) {
-        i++;
+    } else {
+      const hasWithinCap =
+        !this.capped || tracks.some((t) => !exceedsDefaultAbrCap(t));
+      const allowed = (idx: number) =>
+        !this.capped ||
+        (hasWithinCap ? !exceedsDefaultAbrCap(tracks[idx]) : idx === 0);
+
+      if (!allowed(i)) {
+        let fallback = -1;
+        for (let j = i - 1; j >= 0; j--) {
+          if (allowed(j)) {
+            fallback = j;
+            break;
+          }
+        }
+        if (fallback < 0) {
+          fallback = tracks.findIndex((_, idx) => allowed(idx));
+        }
+        if (fallback >= 0) i = fallback;
       }
-      while (i > 0 && this.throughput < tracks[i].bandwidth) i--;
+
+      if (this.throughput) {
+        for (let j = i + 1; j < tracks.length; j++) {
+          if (!allowed(j)) continue;
+          if (this.throughput > 1.4 * tracks[j].bandwidth) {
+            i = j;
+          } else {
+            break;
+          }
+        }
+        while (i > 0 && this.throughput < tracks[i].bandwidth) {
+          let lower = -1;
+          for (let j = i - 1; j >= 0; j--) {
+            if (allowed(j)) {
+              lower = j;
+              break;
+            }
+          }
+          if (lower < 0) break;
+          i = lower;
+        }
+      }
     }
     if (tracks[i] === lane.track) return;
     const at = this.starts.get(lane.track)![lane.next];

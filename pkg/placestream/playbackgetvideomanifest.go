@@ -105,8 +105,10 @@ type PlaybackGetVideoManifest_Track struct {
 	Codec         string  `json:"codec"`
 	Durations     []int64 `json:"durations"`
 	First         int64   `json:"first"`
-	Height        *int64  `json:"height,omitempty"`
-	Id            string  `json:"id"`
+	// frameRate: Approximate frames per second (video tracks).
+	FrameRate *int64 `json:"frameRate,omitempty"`
+	Height    *int64 `json:"height,omitempty"`
+	Id        string `json:"id"`
 	// init: Base64 initialization segment.
 	Init       string  `json:"init"`
 	Offsets    []int64 `json:"offsets"`

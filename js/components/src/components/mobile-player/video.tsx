@@ -23,6 +23,14 @@ import {
 } from "../..";
 import { borderRadius, mt } from "../../lib/theme/atoms";
 import { statusColors, surfaces } from "../../lib/theme/tokens";
+import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import {
+  allowedHlsAutoLevels,
+  clampHlsAutoLevel,
+  exceedsDefaultAbrCap,
+  hlsLevelFrameRate,
+  levelDisplayName,
+} from "../../player-store/abr";
 import { Text, View } from "../ui/index";
 import { Loader } from "../ui/loader";
 import { srcToUrl } from "./shared";
@@ -478,21 +486,58 @@ export function HLSPlayer(props: VideoProps) {
     (x) => x.setPlayingVODRendition,
   );
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const setHasHighQualityVariant = usePlayerStore(
+    (x) => x.setHasHighQualityVariant,
+  );
+  const segmentVideos = useLivestreamStoreOptional((x) => x.segment?.video);
   const mode = usePlayerStore((x) => x.mode);
   const startTime = usePlayerStore((x) => x.startTime);
-  // The latest pick, for the manifest handler below: choosing a rendition
+  // The latest picks, for the manifest handler below: choosing a rendition
   // changes the source URL, which recreates hls.js, and the new instance
-  // must pin the level once it knows the levels.
+  // must apply the cap or pin the level before starting segment downloads.
   const selectedRenditionRef = useRef(selectedRendition);
   selectedRenditionRef.current = selectedRendition;
-  const levelFor = (hls: Hls, rendition: string | undefined) =>
-    levelIndex(
-      hls.levels.map((l) => ({
-        name:
-          l.height > 0 ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`,
-      })),
-      rendition,
-    );
+  const allowHighQualityRef = useRef(allowHighQuality);
+  allowHighQualityRef.current = allowHighQuality;
+  const segmentVideosRef = useRef(segmentVideos);
+  segmentVideosRef.current = segmentVideos;
+  const applyHlsLevel = useCallback(
+    (
+      hls: Hls,
+      rendition: string | undefined,
+      highQuality: boolean,
+      videos: typeof segmentVideos,
+      isInitial = false,
+    ) => {
+      const namedLevels = hls.levels.map((l) => ({
+        name: levelDisplayName(l),
+      }));
+      const pinned = levelIndex(namedLevels, rendition);
+      const levelInfos = hls.levels.map((l) => ({
+        width: l.width,
+        height: l.height,
+        frameRate: hlsLevelFrameRate(l, videos),
+      }));
+      setHasHighQualityVariant(levelInfos.some(exceedsDefaultAbrCap));
+      if (pinned === -1) {
+        if (highQuality) {
+          hls.autoLevelCapping = -1;
+        } else {
+          const allowed = allowedHlsAutoLevels(levelInfos);
+          hls.autoLevelCapping = allowed ? allowed[allowed.length - 1] : -1;
+        }
+        hls.currentLevel = -1;
+      } else {
+        hls.autoLevelCapping = -1;
+        if (isInitial) {
+          hls.startLevel = pinned;
+        }
+        hls.currentLevel = pinned;
+      }
+    },
+    [setHasHighQualityVariant],
+  );
 
   // other players set some status on start, HLS doesn't, so
   // do this to make sure we we reset off of "error" state
@@ -513,13 +558,49 @@ export function HLSPlayer(props: VideoProps) {
     let cleanup: (() => void) | undefined;
     let importRetry: NodeJS.Timeout | undefined;
     const startHlsJs = (HlsClass: typeof Hls) => {
+      const startPos =
+        mode === "vod" && startTime !== null && startTime > 0
+          ? startTime
+          : undefined;
+      const BaseAbrController = HlsClass.DefaultConfig.abrController;
+      class CappedAbrController extends BaseAbrController {
+        private readonly hlsInstance: Hls;
+        constructor(hlsInstance: Hls) {
+          super(hlsInstance);
+          this.hlsInstance = hlsInstance;
+        }
+        private levelInfos() {
+          return this.hlsInstance.levels.map((l) => ({
+            width: l.width,
+            height: l.height,
+            frameRate: hlsLevelFrameRate(l, segmentVideosRef.current),
+          }));
+        }
+        override get nextAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.nextAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+        override set nextAutoLevel(nextLevel: number) {
+          super.nextAutoLevel = nextLevel;
+        }
+        override get firstAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.firstAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+      }
       const hls = new HlsClass({
         maxAudioFramesDrift: 20,
+        autoStartLoad: false,
+        abrController: CappedAbrController,
         // A `?t=` link starts a VOD partway in; hls.js clamps a position
         // past the end onto the last fragment.
-        ...(mode === "vod" && startTime !== null && startTime > 0
-          ? { startPosition: startTime }
-          : {}),
+        ...(startPos !== undefined ? { startPosition: startPos } : {}),
       });
       hlsRef.current = hls;
       hls.loadSource(props.url);
@@ -536,18 +617,20 @@ export function HLSPlayer(props: VideoProps) {
         if (!localRef.current) {
           return;
         }
-        const pinned = levelFor(hls, selectedRenditionRef.current);
-        if (pinned !== -1) {
-          hls.currentLevel = pinned;
-        }
+        applyHlsLevel(
+          hls,
+          selectedRenditionRef.current,
+          allowHighQualityRef.current,
+          segmentVideosRef.current,
+          true,
+        );
+        hls.startLoad(startPos ?? -1);
         setVodLevels(vodLevelsFromHls(mode, hls.levels));
       });
       hls.on(HlsClass.Events.LEVEL_SWITCHED, (_, data) => {
         const l = hls.levels[data.level];
         if (!l) return;
-        const name =
-          l.height > 0 ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`;
-        setPlayingVODRendition(name);
+        setPlayingVODRendition(levelDisplayName(l));
       });
       // Before a stream is live its playlist is a 404, and a live window
       // can briefly have nothing to serve; hls.js treats both as fatal and
@@ -565,7 +648,6 @@ export function HLSPlayer(props: VideoProps) {
             retry = null;
             if (hlsRef.current !== hls) return;
             hls.loadSource(props.url);
-            hls.startLoad();
           }, 2000);
         } else if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
@@ -578,6 +660,7 @@ export function HLSPlayer(props: VideoProps) {
         hlsRef.current = null;
         setVodLevels([]);
         setPlayingVODRendition(null);
+        setHasHighQualityVariant(false);
       };
     };
     // Native HLS (iPhone Safari): the element gives up on a 404 too, so
@@ -642,23 +725,25 @@ export function HLSPlayer(props: VideoProps) {
     };
   }, [props.url, mode, startTime]);
 
-  // The quality menu drives hls.js levels: "auto"/"source" leave ABR to
-  // hls.js (it picks by measured bandwidth from the master playlist's
-  // variants), a named rendition pins that level. Live too, now that a
-  // live master playlist carries the node's transcoded renditions.
+  // The quality menu drives hls.js levels: "auto" leaves ABR to hls.js
+  // (capped to 1080p60-ish unless allowHighQuality is set), "source" pins
+  // the highest variant, and a named rendition pins that level.
   useEffect(() => {
     const hls = hlsRef.current;
-    if (!hls) return;
-    hls.currentLevel = levelFor(hls, selectedRendition);
-  }, [selectedRendition, mode]);
+    if (!hls || hls.levels.length === 0) return;
+    applyHlsLevel(hls, selectedRendition, allowHighQuality, segmentVideos);
+  }, [selectedRendition, allowHighQuality, mode, segmentVideos, applyHlsLevel]);
 
   return <VideoElement {...props} ref={localRef} />;
 }
 
 // The level a quality-menu pick pins, or -1 to leave the choice to ABR.
 function levelIndex(levels: { name: string }[], rendition?: string) {
-  if (!rendition || rendition === "source" || rendition === "auto") {
+  if (!rendition || rendition === "auto") {
     return -1;
+  }
+  if (rendition === "source") {
+    return levels.length > 0 ? levels.length - 1 : -1;
   }
   return levels.findIndex((l) => l.name === rendition);
 }
@@ -773,6 +858,7 @@ function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
     (x) => x.setPlayingVODRendition,
   );
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
   const playbackRate = usePlayerStore((x) => x.playbackRate);
 
   // Moved before paint, in one task, so a playing boot video keeps playing.
@@ -842,6 +928,10 @@ function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
       setPlayingVODRendition(null);
     };
   }, [engine]);
+
+  useEffect(() => {
+    engine.setAutoCap(!allowHighQuality);
+  }, [engine, allowHighQuality]);
 
   useEffect(() => {
     engine.setLevel(levelIndex(engine.levels, selectedRendition));

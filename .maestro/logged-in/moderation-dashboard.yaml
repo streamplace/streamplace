@@ -12,6 +12,7 @@ appId: ${APP_ID}
       id: "settings-moderation"
     direction: DOWN
     timeout: 30000
+    centerElement: true
 - tapOn:
     id: "settings-moderation"
 - extendedWaitUntil:
@@ -24,6 +25,7 @@ appId: ${APP_ID}
       id: "moderation-queue-item-subj-1"
     direction: DOWN
     timeout: 30000
+    centerElement: true
 - tapOn:
     id: "moderation-queue-item-subj-1"
 - extendedWaitUntil:
@@ -36,6 +38,7 @@ appId: ${APP_ID}
       id: "moderation-action-escalate"
     direction: DOWN
     timeout: 30000
+    centerElement: true
 - tapOn:
     id: "moderation-action-escalate"
 - scrollUntilVisible:
@@ -43,6 +46,7 @@ appId: ${APP_ID}
       id: "moderation-action-note"
     direction: DOWN
     timeout: 30000
+    centerElement: true
 - tapOn:
     id: "moderation-action-note"
 - inputText: "Escalate phishing stream"
@@ -66,12 +70,14 @@ appId: ${APP_ID}
       text: "Escalate phishing stream"
     direction: DOWN
     timeout: 15000
+    centerElement: true
 - takeScreenshot: moderation-dashboard-actioned
 - scrollUntilVisible:
     element:
       id: "moderation-back-to-queue"
     direction: UP
     timeout: 30000
+    centerElement: true
 - tapOn:
     id: "moderation-back-to-queue"
 - scrollUntilVisible:
@@ -79,6 +85,7 @@ appId: ${APP_ID}
       text: "Events"
     direction: UP
     timeout: 30000
+    centerElement: true
 - tapOn:
     text: "Events"
 - extendedWaitUntil:
@@ -97,4 +104,5 @@ appId: ${APP_ID}
       text: "Node administrators"
     direction: DOWN
     timeout: 30000
+    centerElement: true
 - takeScreenshot: moderation-dashboard-policy

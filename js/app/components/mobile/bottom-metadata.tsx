@@ -534,7 +534,7 @@ function CompactStreamInfo() {
             onPress={() => setExpandedAnimated(!expanded)}
             accessibilityRole="button"
             accessibilityLabel={`Stream info: ${title || handleStr}${countLabel ? `, ${countLabel}` : ""}`}
-            style={{ flex: 1, minWidth: 0 }}
+            style={{ flex: 1, minWidth: spacing[12] }}
           >
             <Text
               numberOfLines={1}
@@ -611,7 +611,7 @@ function CompactStreamInfo() {
             numberOfLines={1}
             size="sm"
             color="muted"
-            style={{ flexShrink: 1, maxWidth: "40%" }}
+            style={{ flexShrink: 1, minWidth: 0, maxWidth: "35%" }}
           >
             {pronouns}
           </Text>
@@ -630,15 +630,6 @@ function CompactStreamInfo() {
             onPress={() => setClipModalOpen(true)}
           >
             <Scissors size={spacing[4]} color={chevronColor} />
-          </IconButton>
-        )}
-        {canRedact && (
-          <IconButton
-            testID="live-redact-button"
-            accessibilityLabel="Redact stream"
-            onPress={() => setRedactModalOpen?.(true)}
-          >
-            <Eraser size={spacing[4]} color={chevronColor} />
           </IconButton>
         )}
         <IconButton
@@ -676,6 +667,21 @@ function CompactStreamInfo() {
               {title}
             </Text>
           ) : null}
+          {canRedact && (
+            <View style={[layout.flex.row, layout.flex.alignCenter]}>
+              <Button
+                testID="live-redact-button"
+                accessibilityLabel="Redact stream"
+                variant="secondary"
+                size="sm"
+                width="min"
+                onPress={() => setRedactModalOpen?.(true)}
+              >
+                <Eraser size={spacing[4]} color={theme.colors.foreground} />
+                <Text size="sm">Redact</Text>
+              </Button>
+            </View>
+          )}
           {metadataTags && metadataTags.length > 0 && (
             <View
               style={[

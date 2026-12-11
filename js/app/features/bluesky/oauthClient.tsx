@@ -11,6 +11,9 @@ import { routeOAuthThroughStreamplace } from "./oauthResolver";
 
 export default async function createOAuthClient(
   streamplaceUrl: string,
+  options?: {
+    onSessionDeleted?: (sub: string, cause: unknown) => void | Promise<void>;
+  },
 ): Promise<OAuthClient> {
   console.log("createOAuthClient", streamplaceUrl);
   if (!streamplaceUrl) {
@@ -118,6 +121,7 @@ export default async function createOAuthClient(
     // These must be the same metadata as the one exposed on the
     // "client_id" endpoint (except when using a loopback client)
     clientMetadata: meta,
+    onSessionDeleted: options?.onSessionDeleted,
   });
 
   getLoginHint = routeOAuthThroughStreamplace(

@@ -434,3 +434,168 @@ func TestDIDDocAdvertisesStreamplaceService(t *testing.T) {
 		"serviceEndpoint": "https://" + pdsAuthTestHost,
 	})
 }
+
+func TestOAuthMiddlewareStaleSessionFallback(t *testing.T) {
+	priv := newPDSAuthTestKey(t)
+	dir := identity.NewMockDirectory()
+	dir.Insert(pdsAuthTestIdentity(t, priv))
+
+	clientKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	clientPub, err := jwk.FromRaw(clientKey.Public())
+	require.NoError(t, err)
+	thumb, err := clientPub.Thumbprint(crypto.SHA256)
+	require.NoError(t, err)
+	jkt := base64.RawURLEncoding.EncodeToString(thumb)
+
+	downstreamRaw, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	downstream, err := jwk.FromRaw(downstreamRaw)
+	require.NoError(t, err)
+	upstreamRaw, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	upstreamJWK, err := jwk.FromRaw(upstreamRaw)
+	require.NoError(t, err)
+	upstreamJSON, err := json.Marshal(upstreamJWK)
+	require.NoError(t, err)
+
+	now := time.Now()
+	revokedAt := now.Add(-time.Minute)
+	upstreamExp := now.Add(time.Hour)
+
+	signAccess := func(exp time.Time, signer jwk.Key) string {
+		access, err := jwt.NewBuilder().
+			Issuer("https://"+pdsAuthTestHost).
+			Subject(pdsAuthTestOAuth).
+			Audience([]string{"did:web:" + pdsAuthTestHost}).
+			IssuedAt(now.Add(-2*time.Hour)).
+			Expiration(exp).
+			Claim("cnf", map[string]any{"jkt": jkt}).
+			Build()
+		require.NoError(t, err)
+		signed, err := jwt.Sign(access, jwt.WithKey(jwa.ES256, signer))
+		require.NoError(t, err)
+		return string(signed)
+	}
+
+	validToken := signAccess(now.Add(time.Hour), downstream)
+	expiredToken := signAccess(now.Add(-time.Minute), downstream)
+
+	var mu sync.Mutex
+	session := &oatproxy.OAuthSession{
+		DID:                         pdsAuthTestOAuth,
+		PDSUrl:                      "https://pds.example",
+		DownstreamDPoPJKT:           jkt,
+		DownstreamDPoPNoncePad:      "noncepad-test",
+		DownstreamAccessToken:       validToken,
+		UpstreamAccessTokenExp:      &upstreamExp,
+		UpstreamDPoPPrivateJWK:      string(upstreamJSON),
+		UpstreamAccessTokenLifetime: 3600,
+	}
+	op := oatproxy.New(&oatproxy.Config{
+		Host:          pdsAuthTestHost,
+		DownstreamJWK: downstream,
+		GetOAuthSession: func(id string) (*oatproxy.OAuthSession, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if id == jkt {
+				return session, nil
+			}
+			return nil, nil
+		},
+		UpdateOAuthSession: func(id string, updated *oatproxy.OAuthSession) error {
+			mu.Lock()
+			defer mu.Unlock()
+			session = updated
+			return nil
+		},
+	})
+
+	s := &Server{
+		cli:               &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost},
+		identityDirectory: func() identity.Directory { return dir },
+		identityRefreshes: newIdentityRefreshCache(),
+		op:                op,
+	}
+	e := echo.New()
+	s.useAuthMiddleware(e)
+	e.GET("/xrpc/place.stream.live.getSegments", func(c echo.Context) error {
+		if caller := GetCaller(c.Request().Context()); caller != nil {
+			return c.String(http.StatusOK, "authed:"+caller.DID)
+		}
+		return c.String(http.StatusOK, "public")
+	})
+	e.GET("/xrpc/app.bsky.actor.getProfile", func(c echo.Context) error {
+		if caller := GetCaller(c.Request().Context()); caller == nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "oauth session not found")
+		}
+		return c.String(http.StatusOK, "ok")
+	})
+
+	doDPoP := func(path, token, nonce string) *httptest.ResponseRecorder {
+		ath := sha256.Sum256([]byte(token))
+		claims, err := jwt.NewBuilder().
+			JwtID(base64.RawURLEncoding.EncodeToString([]byte(time.Now().String()))).
+			IssuedAt(time.Now()).
+			Claim("htm", http.MethodGet).
+			Claim("htu", "https://"+pdsAuthTestHost+path).
+			Claim("nonce", nonce).
+			Claim("ath", base64.RawURLEncoding.EncodeToString(ath[:])).
+			Build()
+		require.NoError(t, err)
+		hdrs := jws.NewHeaders()
+		require.NoError(t, hdrs.Set(jws.TypeKey, "dpop+jwt"))
+		require.NoError(t, hdrs.Set(jws.JWKKey, clientPub))
+		proof, err := jwt.Sign(claims, jwt.WithKey(jwa.ES256, clientKey, jws.WithProtectedHeaders(hdrs)))
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "DPoP "+token)
+		req.Header.Set("DPoP", string(proof))
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("stale nonce still challenges with use_dpop_nonce", func(t *testing.T) {
+		rec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Contains(t, rec.Header().Get("WWW-Authenticate"), `error="use_dpop_nonce"`)
+		nonce := rec.Header().Get("DPoP-Nonce")
+		require.NotEmpty(t, nonce)
+
+		okRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, nonce)
+		require.Equal(t, http.StatusOK, okRec.Code)
+		require.Equal(t, "authed:"+pdsAuthTestOAuth, okRec.Body.String())
+	})
+
+	t.Run("expired access token falls back to public and challenges auth-required endpoints", func(t *testing.T) {
+		nonceRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		nonce := nonceRec.Header().Get("DPoP-Nonce")
+		require.NotEmpty(t, nonce)
+
+		pubRec := doDPoP("/xrpc/place.stream.live.getSegments", expiredToken, nonce)
+		require.Equal(t, http.StatusOK, pubRec.Code)
+		require.Equal(t, "public", pubRec.Body.String())
+
+		authRec := doDPoP("/xrpc/app.bsky.actor.getProfile", expiredToken, nonce)
+		require.Equal(t, http.StatusUnauthorized, authRec.Code)
+		require.Equal(t, `DPoP error="invalid_token"`, authRec.Header().Get("WWW-Authenticate"))
+		require.Contains(t, authRec.Header().Get("Access-Control-Expose-Headers"), "WWW-Authenticate")
+	})
+
+	t.Run("revoked session falls back to public and challenges auth-required endpoints", func(t *testing.T) {
+		mu.Lock()
+		session.RevokedAt = &revokedAt
+		mu.Unlock()
+
+		pubRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		require.Equal(t, http.StatusOK, pubRec.Code)
+		require.Equal(t, "public", pubRec.Body.String())
+
+		authRec := doDPoP("/xrpc/app.bsky.actor.getProfile", validToken, "")
+		require.Equal(t, http.StatusUnauthorized, authRec.Code)
+		require.Equal(t, `DPoP error="invalid_token"`, authRec.Header().Get("WWW-Authenticate"))
+		require.Contains(t, authRec.Header().Get("Access-Control-Expose-Headers"), "WWW-Authenticate")
+	})
+}

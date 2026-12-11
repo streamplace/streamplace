@@ -125,17 +125,29 @@ const dropOAuthSession = async (
   set: (partial: Partial<BlueskySlice>) => void,
   get: () => AppStore,
   did?: string,
-  revokeClient = true,
+  options?: {
+    revokeClient?: boolean;
+    expectedGeneration?: number;
+    expectedClient?: BlueskySlice["client"];
+  },
 ) => {
-  if (oauthLoginInFlight > 0) {
+  const revokeClient = options?.revokeClient ?? true;
+  const gen = options?.expectedGeneration ?? oauthSessionGeneration;
+  if (oauthLoginInFlight > 0 || oauthSessionGeneration !== gen) {
     return;
   }
   const state = get() as BlueskySlice;
+  if (
+    options?.expectedClient &&
+    state.client &&
+    state.client !== options.expectedClient
+  ) {
+    return;
+  }
   const currentDid = state.oauthSession?.did;
   if (did && currentDid && currentDid !== did) {
     return;
   }
-  const gen = oauthSessionGeneration;
   await clearStoredOAuthDIDs();
   await storage.removeItem(STORED_KEY_KEY);
   if (revokeClient && did && state.client) {
@@ -237,9 +249,13 @@ export const createBlueskySlice: StateCreator<
     set({ authStatus: "start" });
     try {
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl, {
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
         onSessionDeleted: (sub) => {
-          void dropOAuthSession(set, get, sub, false);
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
         },
       });
       const anonPDSAgent = new StreamplaceAgent(streamplaceUrl);
@@ -407,6 +423,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   getProfile: async (actor: string) => {
+    const gen = oauthSessionGeneration;
     try {
       const state = get() as BlueskySlice;
       if (!state.pdsAgent) {
@@ -414,6 +431,9 @@ export const createBlueskySlice: StateCreator<
       }
       const result = await state.pdsAgent.getProfile({ actor });
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       set((s) => ({
         authStatus: "loggedIn",
         profileError: null,
@@ -424,8 +444,11 @@ export const createBlueskySlice: StateCreator<
       }));
     } catch (error) {
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       if (isTerminalAuthError(error)) {
-        await dropOAuthSession(set, get, actor);
+        await dropOAuthSession(set, get, actor, { expectedGeneration: gen });
         return;
       }
       // Don't log the user out on a transient profile fetch failure.
@@ -488,9 +511,13 @@ export const createBlueskySlice: StateCreator<
         throw new Error("Missing params, got: " + url);
       }
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl, {
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
         onSessionDeleted: (sub) => {
-          void dropOAuthSession(set, get, sub, false);
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
         },
       });
       try {

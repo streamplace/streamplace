@@ -188,17 +188,29 @@ const dropOAuthSession = async (
   set: (partial: Partial<BlueskySlice>) => void,
   get: () => AppStore,
   did?: string,
-  revokeClient = true,
+  options?: {
+    revokeClient?: boolean;
+    expectedGeneration?: number;
+    expectedClient?: BlueskySlice["client"];
+  },
 ) => {
-  if (oauthCallbackInFlight > 0) {
+  const revokeClient = options?.revokeClient ?? true;
+  const gen = options?.expectedGeneration ?? oauthSessionGeneration;
+  if (oauthCallbackInFlight > 0 || oauthSessionGeneration !== gen) {
     return;
   }
   const state = get() as BlueskySlice;
+  if (
+    options?.expectedClient &&
+    state.client &&
+    state.client !== options.expectedClient
+  ) {
+    return;
+  }
   const currentDid = state.oauthSession?.did;
   if (did && currentDid && currentDid !== did) {
     return;
   }
-  const gen = oauthSessionGeneration;
   await clearStoredOAuthDIDs();
   await storage.removeItem(STORED_KEY_KEY);
   if (revokeClient && did && state.client) {
@@ -304,9 +316,13 @@ export const createBlueskySlice: StateCreator<
     try {
       console.log("loadOAuthClient");
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl, {
+      let client: OAuthClient | null = null;
+      client = await createOAuthClient(streamplaceUrl, {
         onSessionDeleted: (sub) => {
-          void dropOAuthSession(set, get, sub, false);
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
         },
       });
       const anonPDSAgent = new StreamplaceAgent(streamplaceUrl);
@@ -389,28 +405,44 @@ export const createBlueskySlice: StateCreator<
       set({ sessionScope: null });
       return;
     }
+    const gen = oauthSessionGeneration;
     try {
       const res = await session.fetchHandler("/oauth/introspect", {
         method: "POST",
       });
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       if (res.status === 401) {
-        await dropOAuthSession(set, get, session.did);
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
         return;
       }
       if (!res.ok) {
         throw new Error(`introspection failed with status ${res.status}`);
       }
       const data = await res.json();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       if (data?.active === false) {
-        await dropOAuthSession(set, get, session.did);
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
         return;
       }
       set({
         sessionScope: typeof data?.scope === "string" ? data.scope : null,
       });
     } catch (error) {
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       if (isTerminalAuthError(error)) {
-        await dropOAuthSession(set, get, session.did);
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
         return;
       }
       // older servers don't serve /oauth/introspect; treat scope as unknown
@@ -497,6 +529,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   getProfile: async (actor: string) => {
+    const gen = oauthSessionGeneration;
     try {
       const state = get() as BlueskySlice;
       if (!state.pdsAgent) {
@@ -504,6 +537,9 @@ export const createBlueskySlice: StateCreator<
       }
       const result = await state.pdsAgent.getProfile({ actor });
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       set((s) => ({
         authStatus: "loggedIn",
         profiles: {
@@ -514,7 +550,7 @@ export const createBlueskySlice: StateCreator<
     } catch (error) {
       clearQueryParams();
       if (isTerminalAuthError(error)) {
-        await dropOAuthSession(set, get, actor);
+        await dropOAuthSession(set, get, actor, { expectedGeneration: gen });
         return;
       }
       console.error("getProfile error", error);
@@ -587,9 +623,13 @@ export const createBlueskySlice: StateCreator<
         throw new Error("Missing params, got: " + url);
       }
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl, {
+      let client: OAuthClient | null = null;
+      client = await createOAuthClient(streamplaceUrl, {
         onSessionDeleted: (sub) => {
-          void dropOAuthSession(set, get, sub, false);
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
         },
       });
       callbackAttempted = true;

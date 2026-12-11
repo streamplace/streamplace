@@ -10,17 +10,11 @@ import (
 	"github.com/julienschmidt/httprouter"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bdasl"
-	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/errors"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
 )
-
-// reindexOriginsPageSize is how many origin records we pull per repo page.
-// ServerRepoListRecords takes the server repo lock and decodes each record
-// body, so we page rather than asking for everything at once.
-const reindexOriginsPageSize = 100
 
 // reindexOriginsResponse reports server-repo records scanned and indexed
 // during replay. Recovered counts origins newly committed to the server repo.
@@ -53,43 +47,17 @@ func (a *StreamplaceAPI) HandleReindexOrigins(ctx context.Context) httprouter.Ha
 			knownOrigins = make(map[string]struct{})
 		}
 
-		cursor := ""
-		for {
-			page, err := atproto.ServerRepoListRecords(
-				reqCtx, constants.PLACE_STREAM_MEDIA_ORIGIN, cursor,
-				reindexOriginsPageSize, serverDID, nil,
-			)
-			if err != nil {
-				errors.WriteHTTPInternalServerError(w, "list server repo origins", err)
-				return
+		indexed, failures, err := atproto.ReplayServerOrigins(reqCtx, serverDID, func(origin *placestream.MediaOrigin) error {
+			if knownOrigins != nil {
+				knownOrigins[origin.Blob] = struct{}{}
 			}
-			for _, rec := range page.Records {
-				res.Scanned++
-				origin, ok := rec.Value.Val.(*placestream.MediaOrigin)
-				if !ok {
-					res.Errors = append(res.Errors, rec.Uri+": not a media.origin record")
-					continue
-				}
-				if knownOrigins != nil {
-					knownOrigins[origin.Blob] = struct{}{}
-				}
-				// Index under the blob the record names rather than the rkey.
-				// They agree by convention, but the record is the data and the
-				// rkey is only a naming convention, so trust the record.
-				if err := a.Model.UpsertOwnMediaOrigin(
-					reqCtx, serverDID, origin.Blob, origin.Size, origin.MimeType,
-				); err != nil {
-					log.Error(reqCtx, "reindex origins: upsert failed", "uri", rec.Uri, "error", err)
-					res.Errors = append(res.Errors, rec.Uri+": "+err.Error())
-					continue
-				}
-				res.Indexed++
-			}
-			if page.Cursor == nil || *page.Cursor == "" {
-				break
-			}
-			cursor = *page.Cursor
+			return a.Model.UpsertOwnMediaOrigin(reqCtx, serverDID, origin.Blob, origin.Size, origin.MimeType)
+		})
+		if err != nil {
+			errors.WriteHTTPInternalServerError(w, "list server repo origins", err)
+			return
 		}
+		res.Scanned, res.Indexed, res.Errors = indexed+len(failures), indexed, failures
 		if knownOrigins != nil {
 			if err := a.recoverStoredOrigins(reqCtx, knownOrigins, &res); err != nil {
 				errors.WriteHTTPInternalServerError(w, "recover stored origins", err)

@@ -46,12 +46,12 @@ export default function BlueskyProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (isReady) return;
+    if (isReady || oauthSession) return;
     const handle = setInterval(() => {
       void loadOAuthClient();
     }, 5000);
     return () => clearInterval(handle);
-  }, [isReady, loadOAuthClient]);
+  }, [isReady, oauthSession, loadOAuthClient]);
 
   // If the profile fetch failed on the first attempt, retry periodically
   // rather than looping loadOAuthClient (which re-creates the OAuth client

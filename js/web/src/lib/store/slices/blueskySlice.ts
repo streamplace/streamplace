@@ -4,7 +4,11 @@ import {
   ComAtprotoRepoListRecords,
 } from "@atproto/api";
 import { OAuthSession } from "@atproto/oauth-client-browser";
-import { getBrowserName } from "@streamplace/core";
+import {
+  getBrowserName,
+  isTerminalAuthError,
+  isTerminalRestoreError,
+} from "@streamplace/core";
 import { StreamplaceAgent, place } from "streamplace";
 import { StateCreator } from "zustand";
 import createOAuthClient from "../../oauth";
@@ -109,6 +113,57 @@ function clearQueryParams(par: string[] = ["iss", "state", "code"]) {
   window.history.replaceState(null, "", u.toString());
 }
 
+let oauthLoginInFlight = 0;
+let oauthSessionGeneration = 0;
+
+const clearStoredOAuthDIDs = async () => {
+  await storage.removeItem(DID_KEY);
+  await storage.removeItem("@@atproto/oauth-client-browser(sub)");
+};
+
+const dropOAuthSession = async (
+  set: (partial: Partial<BlueskySlice>) => void,
+  get: () => AppStore,
+  did?: string,
+  options?: {
+    revokeClient?: boolean;
+    expectedGeneration?: number;
+    expectedClient?: BlueskySlice["client"];
+  },
+) => {
+  const revokeClient = options?.revokeClient ?? true;
+  const gen = options?.expectedGeneration ?? oauthSessionGeneration;
+  if (oauthLoginInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  const state = get() as BlueskySlice;
+  if (
+    options?.expectedClient &&
+    state.client &&
+    state.client !== options.expectedClient
+  ) {
+    return;
+  }
+  const currentDid = state.oauthSession?.did;
+  if (did && currentDid && currentDid !== did) {
+    return;
+  }
+  await clearStoredOAuthDIDs();
+  await storage.removeItem(STORED_KEY_KEY);
+  if (revokeClient && did && state.client) {
+    await state.client.revoke(did).catch(() => {});
+  }
+  if (oauthLoginInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  set({
+    oauthSession: null,
+    pdsAgent: null,
+    profileError: null,
+    authStatus: "loggedOut",
+  });
+};
+
 export const createBlueskySlice: StateCreator<
   AppStore,
   [],
@@ -194,7 +249,15 @@ export const createBlueskySlice: StateCreator<
     set({ authStatus: "start" });
     try {
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
       const anonPDSAgent = new StreamplaceAgent(streamplaceUrl);
       const maybeDIDs = await Promise.all([
         storage.getItem(DID_KEY),
@@ -207,11 +270,16 @@ export const createBlueskySlice: StateCreator<
           session = await client.restore(did);
         } catch (e) {
           console.error("Error restoring session", e);
-          await storage.removeItem(DID_KEY);
-          await storage.removeItem("@@atproto/oauth-client-browser(sub)");
+          if (!isTerminalRestoreError(e)) {
+            // Keep DID_KEY intact on transient network/boot errors so retry succeeds.
+            throw e;
+          }
+          await clearStoredOAuthDIDs();
+          await client.revoke(did).catch(() => {});
         }
       }
       if (session) {
+        oauthSessionGeneration++;
         storage.setItem(DID_KEY, session.did).catch((e) => {
           console.error("Error setting did", e);
         });
@@ -283,7 +351,14 @@ export const createBlueskySlice: StateCreator<
       // popup blockers), writes the OAuth state in sessionStorage, and
       // listens on a BroadcastChannel for the popup's initCallback to
       // send back the result. Resolves with the restored OAuthSession.
-      const session = await updatedState.client.signInPopup(handle);
+      oauthLoginInFlight++;
+      let session: OAuthSession;
+      try {
+        session = await updatedState.client.signInPopup(handle);
+      } finally {
+        oauthLoginInFlight--;
+      }
+      oauthSessionGeneration++;
       await storage.setItem(DID_KEY, session.did);
       set({
         client: updatedState.client,
@@ -325,13 +400,15 @@ export const createBlueskySlice: StateCreator<
   logout: async () => {
     const state = get() as BlueskySlice;
     const session = state.oauthSession;
+    oauthSessionGeneration++;
     // Clear local credentials and in-memory auth unconditionally so
     // the UI reflects logout even if remote revocation fails.
-    await storage.removeItem(DID_KEY);
+    await clearStoredOAuthDIDs();
     await storage.removeItem(STORED_KEY_KEY);
     set({
       oauthSession: null,
       pdsAgent: null,
+      profileError: null,
       authStatus: "loggedOut",
     });
     if (session) {
@@ -346,6 +423,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   getProfile: async (actor: string) => {
+    const gen = oauthSessionGeneration;
     try {
       const state = get() as BlueskySlice;
       if (!state.pdsAgent) {
@@ -353,6 +431,9 @@ export const createBlueskySlice: StateCreator<
       }
       const result = await state.pdsAgent.getProfile({ actor });
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       set((s) => ({
         authStatus: "loggedIn",
         profileError: null,
@@ -363,6 +444,13 @@ export const createBlueskySlice: StateCreator<
       }));
     } catch (error) {
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
+      if (isTerminalAuthError(error)) {
+        await dropOAuthSession(set, get, actor, { expectedGeneration: gen });
+        return;
+      }
       // Don't log the user out on a transient profile fetch failure.
       // The session is still valid; the profile fetch can fail due
       // to network blips, rate limiting, or PDS hiccups. Storing
@@ -401,6 +489,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   oauthCallback: async (url: string) => {
+    oauthLoginInFlight++;
     set({ authStatus: "start" });
     try {
       if (!url.includes("?")) {
@@ -422,7 +511,15 @@ export const createBlueskySlice: StateCreator<
         throw new Error("Missing params, got: " + url);
       }
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
       try {
         // initCallback handles the popup handoff via BroadcastChannel:
         // when the state param is POPUP_STATE_PREFIX-prefixed (i.e. this
@@ -434,6 +531,7 @@ export const createBlueskySlice: StateCreator<
         if (!ret) {
           return;
         }
+        oauthSessionGeneration++;
         await storage.setItem(DID_KEY, ret.session.did);
         set({
           client,
@@ -498,6 +596,8 @@ export const createBlueskySlice: StateCreator<
           type: "error",
         },
       });
+    } finally {
+      oauthLoginInFlight--;
     }
   },
 

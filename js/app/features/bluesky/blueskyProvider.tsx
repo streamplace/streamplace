@@ -51,11 +51,16 @@ export default function BlueskyProvider({
   useEffect(() => {
     if (!isReady) {
       const handle = setInterval(() => {
-        loadOAuthClient();
+        const state = useStore.getState();
+        if (state.oauthSession) {
+          void getProfile(state.oauthSession.did);
+        } else {
+          void loadOAuthClient();
+        }
       }, 5000);
       return () => clearInterval(handle);
     }
-  }, [isReady]);
+  }, [isReady, getProfile, loadOAuthClient]);
 
   const oauthSession = useOAuthSession();
   const userProfile = useUserProfile();

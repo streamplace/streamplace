@@ -338,6 +338,21 @@ func validateATURI(uri string) error {
 	return nil
 }
 
+// validateLivestreamATURI ensures a livestream scope URI belongs to streamerDID.
+func validateLivestreamATURI(uri, streamerDID string) error {
+	aturi, err := syntax.ParseATURI(uri)
+	if err != nil {
+		return fmt.Errorf("invalid AT-URI format: %w", err)
+	}
+	if aturi.Collection().String() != constants.PLACE_STREAM_LIVESTREAM || aturi.RecordKey().String() == "" {
+		return fmt.Errorf("must be a %s record", constants.PLACE_STREAM_LIVESTREAM)
+	}
+	if aturi.Authority().String() != streamerDID {
+		return fmt.Errorf("livestream must belong to streamer %s", streamerDID)
+	}
+	return nil
+}
+
 // logAudit logs a moderation action to the audit log
 func (s *Server) logAudit(ctx context.Context, streamerDID, moderatorDID, action, targetURI, targetDID, resultURI string, success bool, errorMsg string) error {
 	auditLog := &statedb.ModerationAuditLog{
@@ -363,6 +378,11 @@ func (s *Server) handlePlaceStreamModerationCreatePin(ctx context.Context, input
 	if err := validateATURI(input.MessageUri); err != nil {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid messageUri: %v", err))
 	}
+	if input.Livestream != nil {
+		if err := validateLivestreamATURI(*input.Livestream, input.Streamer); err != nil {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid livestream: %v", err))
+		}
+	}
 
 	// Get delegated moderation context (validates OAuth, permission, and returns client)
 	modCtx, err := s.GetDelegatedModerationContext(ctx, input.Streamer, "createPin")
@@ -376,6 +396,7 @@ func (s *Server) handlePlaceStreamModerationCreatePin(ctx context.Context, input
 		PinnedMessage: input.MessageUri,
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339),
 		ExpiresAt:     input.ExpiresAt,
+		Livestream:    input.Livestream,
 	}
 
 	createInput := comatproto.RepoCreateRecord_Input{

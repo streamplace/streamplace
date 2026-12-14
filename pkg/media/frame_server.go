@@ -19,6 +19,10 @@ import (
 // dropped (a main outage longer than this loses the oldest tail, loudly).
 const workerFrameBuffer = 600
 
+// Leave time for the worker to buffer instead of tripping its no-output watchdog
+// when main is stuck validating a previous segment.
+const workerWriteTimeout = 5 * time.Second
+
 // workerDrainGrace bounds how long a worker lingers after its stream ends waiting
 // for main to drain the buffer. Generous enough for a main restart/upgrade; an
 // orphaned worker (main never returns) exits after it.
@@ -71,10 +75,12 @@ func (s *frameServer) push(typ ingestframe.Type, payload []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.w != nil {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
 		if err := s.w.WriteFrame(typ, payload); err == nil {
 			return
 		}
-		// Client gone; drop it and buffer this frame instead.
+		// A partial frame cannot be resumed on the same connection.
+		s.conn.Close()
 		s.conn, s.w = nil, nil
 	}
 	s.pending = append(s.pending, bufferedFrame{typ, bytes.Clone(payload)})
@@ -97,15 +103,17 @@ func (s *frameServer) droppedCount() int {
 	return s.dropped
 }
 
-// attach binds a freshly-connected client, replaying buffered frames in order
-// before going live. On a replay error the client is dropped and the buffer kept
-// intact for the next reconnect.
+// attach replays buffered frames in order before going live. Bound the entire
+// replay since the producer also needs the lock to buffer new frames.
 func (s *frameServer) attach(conn net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	w := ingestframe.NewWriter(conn)
-	for _, f := range s.pending {
+	_ = conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
+	for i, f := range s.pending {
 		if err := w.WriteFrame(f.typ, f.payload); err != nil {
+			conn.Close()
+			s.pending = s.pending[i:]
 			return
 		}
 	}

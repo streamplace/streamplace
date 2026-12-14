@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/ingestframe"
@@ -124,6 +125,28 @@ func TestFrameServerStalledConsumer(t *testing.T) {
 		r := ingestframe.NewReader(client)
 		require.Equal(t, [][]byte{seg(1)}, readSegs(t, r, 1))
 		require.Equal(t, [][]byte{seg(2), seg(3)}, readSegs(t, r, 2))
+	})
+}
+
+func TestFrameServerSlowReplay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := newFrameServer(3)
+		for i := 1; i <= 3; i++ {
+			require.NoError(t, srv.Segment(seg(i)))
+		}
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		go srv.attach(server)
+		r := ingestframe.NewReader(client)
+		// Each write progresses, but the replay outlasts a single deadline.
+		for i := 1; i <= 2; i++ {
+			synctest.Wait()
+			time.Sleep(3 * workerWriteTimeout / 4)
+			require.Equal(t, [][]byte{seg(i)}, readSegs(t, r, 1))
+			require.NoError(t, srv.Segment(seg(i+3)))
+		}
+		require.Equal(t, [][]byte{seg(3), seg(4), seg(5)}, readSegs(t, r, 3))
 	})
 }
 

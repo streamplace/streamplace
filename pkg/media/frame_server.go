@@ -103,23 +103,29 @@ func (s *frameServer) droppedCount() int {
 	return s.dropped
 }
 
-// attach replays buffered frames in order before going live. Bound the entire
-// replay since the producer also needs the lock to buffer new frames.
+// The accept loop serializes attaches. Keep buffering during replay so a slow
+// but progressing reader never blocks the producer's watchdog.
 func (s *frameServer) attach(conn net.Conn) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	w := ingestframe.NewWriter(conn)
-	_ = conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
-	for _, f := range s.pending {
+	s.mu.Lock()
+	// The buffer's first frame can advance while we're writing.
+	for next := s.dropped; next < s.dropped+len(s.pending); next++ {
+		next = max(next, s.dropped)
+		f := s.pending[next-s.dropped]
+		s.mu.Unlock()
+
+		_ = conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
 		if err := w.WriteFrame(f.typ, f.payload); err != nil {
 			// A write isn't an acknowledgement. Replay everything; main deduplicates.
 			conn.Close()
 			return
 		}
+		s.mu.Lock()
 	}
 	s.pending = nil
 	s.conn, s.w = conn, w
 	s.everAttached = true
+	s.mu.Unlock()
 }
 
 // waitDrained blocks until a client has attached and the buffer is fully written
@@ -134,7 +140,8 @@ func (s *frameServer) waitDrained(ctx context.Context, grace time.Duration) {
 	defer tick.Stop()
 	for {
 		s.mu.Lock()
-		drained := s.everAttached && len(s.pending) == 0
+		pending := len(s.pending)
+		drained := s.everAttached && pending == 0
 		s.mu.Unlock()
 		if drained {
 			return
@@ -143,7 +150,7 @@ func (s *frameServer) waitDrained(ctx context.Context, grace time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-deadline.C:
-			log.Warn(ctx, "ingest worker: main never drained the frame buffer; exiting", "pending", len(s.pending))
+			log.Warn(ctx, "ingest worker: main never drained the frame buffer; exiting", "pending", pending)
 			return
 		case <-tick.C:
 		}

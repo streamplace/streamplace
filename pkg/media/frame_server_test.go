@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/ingestframe"
@@ -93,6 +94,28 @@ func TestFrameServerBufferFlushReconnect(t *testing.T) {
 	}
 
 	require.Equal(t, 0, srv.droppedCount(), "ample buffer drops nothing across a brief restart")
+}
+
+func TestFrameServerStalledConsumer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := newFrameServer(3)
+		stalled, conn := net.Pipe()
+		defer stalled.Close()
+		srv.attach(conn)
+		require.NoError(t, srv.Segment(seg(1)))
+
+		// A stalled replay must also release the producer and preserve its tail.
+		stalledReplay, replay := net.Pipe()
+		defer stalledReplay.Close()
+		srv.attach(replay)
+		require.NoError(t, srv.Segment(seg(2)))
+
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		go srv.attach(server)
+		require.Equal(t, [][]byte{seg(1), seg(2)}, readSegs(t, ingestframe.NewReader(client), 2))
+	})
 }
 
 // TestFrameServerDropsOldestBeyondBound: a main outage longer than the buffer

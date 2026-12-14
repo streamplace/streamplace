@@ -110,10 +110,10 @@ func (s *frameServer) attach(conn net.Conn) {
 	defer s.mu.Unlock()
 	w := ingestframe.NewWriter(conn)
 	_ = conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
-	for i, f := range s.pending {
+	for _, f := range s.pending {
 		if err := w.WriteFrame(f.typ, f.payload); err != nil {
+			// A write isn't an acknowledgement. Replay everything; main deduplicates.
 			conn.Close()
-			s.pending = s.pending[i:]
 			return
 		}
 	}

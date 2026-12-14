@@ -103,18 +103,27 @@ func TestFrameServerStalledConsumer(t *testing.T) {
 		defer stalled.Close()
 		srv.attach(conn)
 		require.NoError(t, srv.Segment(seg(1)))
+		require.NoError(t, srv.Segment(seg(2)))
 
-		// A stalled replay must also release the producer and preserve its tail.
+		// Main reads one frame but stalls before saving it or taking the next.
 		stalledReplay, replay := net.Pipe()
 		defer stalledReplay.Close()
-		srv.attach(replay)
-		require.NoError(t, srv.Segment(seg(2)))
+		done := make(chan struct{})
+		go func() {
+			srv.attach(replay)
+			close(done)
+		}()
+		require.Equal(t, [][]byte{seg(1)}, readSegs(t, ingestframe.NewReader(stalledReplay), 1))
+		<-done
+		require.NoError(t, srv.Segment(seg(3)))
 
 		client, server := net.Pipe()
 		defer client.Close()
 		defer server.Close()
 		go srv.attach(server)
-		require.Equal(t, [][]byte{seg(1), seg(2)}, readSegs(t, ingestframe.NewReader(client), 2))
+		r := ingestframe.NewReader(client)
+		require.Equal(t, [][]byte{seg(1)}, readSegs(t, r, 1))
+		require.Equal(t, [][]byte{seg(2), seg(3)}, readSegs(t, r, 2))
 	})
 }
 

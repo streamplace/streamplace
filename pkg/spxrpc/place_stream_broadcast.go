@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
+	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	placestreamtypes "stream.place/streamplace/pkg/placestream"
@@ -44,10 +45,16 @@ func (s *Server) handlePlaceStreamBroadcastSyndicate(ctx context.Context, body *
 		return nil, err
 	}
 	did := ident.DID.String()
+	caller := GetCaller(ctx)
 	if err := s.statefulDB.SyndicateRepo(did); err != nil {
 		return nil, fmt.Errorf("failed to syndicate %s: %w", did, err)
 	}
-	log.Log(ctx, "admin syndicated repo", "did", did, "admin", GetCaller(ctx).DID)
+	if s.cli.Access != nil {
+		if _, err := s.cli.Access.CreateGrant(ctx, caller.DID, did, access.RoleSyndicate, nil); err != nil {
+			return nil, fmt.Errorf("failed to grant syndicate access to %s: %w", did, err)
+		}
+	}
+	log.Log(ctx, "admin syndicated repo", "did", did, "admin", caller.DID)
 	// Syndication makes the repo a root: this sync backfills it, and the sweep
 	// and deepener carry it from here.
 	go func() {

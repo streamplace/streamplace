@@ -254,12 +254,7 @@ func (state *StatefulDB) UpdateAccessPolicy(ctx context.Context, authority strin
 // at:space/... grammar, in one idempotent transaction safe under concurrent startup.
 func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 	var rewritten int64
-	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if db.Name() == "postgres" {
-			if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
-				return err
-			}
-		}
+	run := func(tx *gorm.DB) error {
 		var legacy []string
 		if err := tx.Model(&AccessGrant{}).
 			Where("uri LIKE ?", "at://%").
@@ -311,7 +306,42 @@ func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 			return err
 		}
 		return nil
-	})
+	}
+
+	var err error
+	if db.Name() == "sqlite" {
+		// Take SQLite's write lock up front so concurrent writers wait on
+		// busy_timeout instead of triggering SQLITE_BUSY on read->write upgrade.
+		err = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			tx := conn.Session(&gorm.Session{SkipDefaultTransaction: true})
+			if err := tx.Exec("BEGIN IMMEDIATE").Error; err != nil {
+				return err
+			}
+			committed := false
+			defer func() {
+				if !committed {
+					_ = tx.Exec("ROLLBACK").Error
+				}
+			}()
+			if err := run(tx); err != nil {
+				return err
+			}
+			if err := tx.Exec("COMMIT").Error; err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		})
+	} else {
+		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if db.Name() == "postgres" {
+				if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+					return err
+				}
+			}
+			return run(tx)
+		})
+	}
 	if err != nil {
 		return err
 	}

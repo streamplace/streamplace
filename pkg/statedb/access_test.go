@@ -3,6 +3,7 @@ package statedb
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -124,4 +125,30 @@ func TestHasSession(t *testing.T) {
 	}))
 	require.True(t, state.HasSession(did))
 	require.False(t, state.HasSession("did:plc:44ybard66vv44zksje25o7dz"))
+}
+
+func TestMigrateAccessGrantURIsWaitsForConcurrentSQLiteWriter(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
+	cli := &config.CLI{DBURL: "sqlite://" + dbPath, DataDir: t.TempDir(), BroadcasterHost: "node.example"}
+
+	s1, err := MakeDB(ctx, cli, nil, nil)
+	require.NoError(t, err)
+	s2, err := MakeDB(ctx, cli, nil, nil)
+	require.NoError(t, err)
+
+	// Hold an active write transaction on s2 while s1 runs the migration;
+	// BEGIN IMMEDIATE must wait on busy_timeout rather than failing with SQLITE_BUSY.
+	tx2 := s2.DB.Begin()
+	require.NoError(t, tx2.Error)
+	require.NoError(t, tx2.Exec("CREATE TABLE IF NOT EXISTS _lock_probe (id INTEGER)").Error)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- migrateAccessGrantURIs(ctx, s1.DB)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	require.NoError(t, tx2.Commit().Error)
+	require.NoError(t, <-done)
 }

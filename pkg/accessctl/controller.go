@@ -484,68 +484,15 @@ func (c *Controller) ensureSyndicateAllowlistIfUnset(ctx context.Context) error 
 	return c.reloadLocked(ctx)
 }
 
-func syndicatedRepoImportKey(authority string) string {
-	return fmt.Sprintf("access-syndicated-repos-imported:%s", authority)
-}
-
-// importSyndicatedRepos performs a one-time import of pre-upgrade Repo.Syndicated
-// flags into syndicate access grants so existing syndicated accounts keep media
-// pull access after upgrading, while respecting any explicit syndicate=off policy.
 func (c *Controller) importSyndicatedRepos(ctx context.Context) error {
-	key := syndicatedRepoImportKey(c.authority())
-	unlock, err := c.state.WaitForNamedLock(ctx, key)
+	hasExplicitPolicy := len(c.cli.AccessPolicy) > 0
+	allowPromotePolicy := !c.cli.DisableSyndication && len(c.cli.Syndicate) == 0
+	imported, err := c.state.ImportSyndicatedRepos(ctx, c.authority(), hasExplicitPolicy, allowPromotePolicy)
 	if err != nil {
-		return fmt.Errorf("lock syndicated-repo import: %w", err)
-	}
-	defer unlock()
-
-	done, err := c.state.GetConfig(key)
-	if err != nil {
-		return fmt.Errorf("check syndicated-repo import marker: %w", err)
-	}
-	if done != nil {
-		return nil
-	}
-	// If this node already has stored access-control state (policy or grants),
-	// it is already running access control and any missing syndicate grant may
-	// have been explicitly revoked — do not resurrect access from Repo.Syndicated.
-	existingPolicy, err := c.state.GetAccessPolicy(ctx, c.authority())
-	if err != nil {
-		return fmt.Errorf("check existing access policy before syndicated-repo import: %w", err)
-	}
-	existingGrants, err := c.state.ListAccessGrants(ctx, c.authority())
-	if err != nil {
-		return fmt.Errorf("check existing access grants before syndicated-repo import: %w", err)
-	}
-	if existingPolicy != nil || len(existingGrants) > 0 {
-		if err := c.state.PutConfig(key, []byte(time.Now().UTC().Format(time.RFC3339))); err != nil {
-			return fmt.Errorf("record syndicated-repo import marker: %w", err)
-		}
-		return nil
-	}
-	dids, err := c.state.ListSyndicatedRepos()
-	if err != nil {
-		return fmt.Errorf("list syndicated repos: %w", err)
-	}
-	imported := 0
-	note := "imported from syndicated repos"
-	for _, did := range dids {
-		if !strings.HasPrefix(did, "did:") {
-			continue
-		}
-		if _, err := c.CreateGrant(ctx, c.authority(), did, access.RoleSyndicate, &note); err != nil {
-			return fmt.Errorf("import syndicated repo %s: %w", did, err)
-		}
-		imported++
+		return err
 	}
 	if imported > 0 {
-		if err := c.ensureSyndicateAllowlistIfUnset(ctx); err != nil {
-			return fmt.Errorf("enable syndicate allowlist after import: %w", err)
-		}
 		log.Log(ctx, "imported syndicated repos into access grants", "count", imported)
-	}
-	if err := c.state.PutConfig(key, []byte(time.Now().UTC().Format(time.RFC3339))); err != nil {
-		return fmt.Errorf("record syndicated-repo import marker: %w", err)
 	}
 	return nil
 }

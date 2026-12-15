@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -249,12 +250,170 @@ func (state *StatefulDB) UpdateAccessPolicy(ctx context.Context, authority strin
 	})
 }
 
+// withWriteTx runs fn inside a transaction that takes SQLite's write lock up
+// front (BEGIN IMMEDIATE) so concurrent writers wait on busy_timeout instead of
+// failing with SQLITE_BUSY on a deferred read->write upgrade.
+func withWriteTx(ctx context.Context, db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	if db.Name() == "sqlite" {
+		return db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+			tx := conn.Session(&gorm.Session{SkipDefaultTransaction: true})
+			if err := tx.Exec("BEGIN IMMEDIATE").Error; err != nil {
+				return err
+			}
+			committed := false
+			defer func() {
+				if !committed {
+					_ = tx.Exec("ROLLBACK").Error
+				}
+			}()
+			if err := fn(tx); err != nil {
+				return err
+			}
+			if err := tx.Exec("COMMIT").Error; err != nil {
+				return err
+			}
+			committed = true
+			return nil
+		})
+	}
+	return db.WithContext(ctx).Transaction(fn)
+}
+
+// ImportSyndicatedRepos atomically imports pre-upgrade Repo.Syndicated flags into
+// syndicate access grants on first startup and records a one-time marker. If the
+// node already has stored access policy, stored grants, or explicit flag policy,
+// it records the marker without importing so previously revoked grants cannot
+// return. All writes happen in one transaction so an interrupted startup never
+// leaves a partial import.
+func (state *StatefulDB) ImportSyndicatedRepos(ctx context.Context, authority string, hasExplicitPolicy, allowPromotePolicy bool) (int, error) {
+	markerKey := fmt.Sprintf("access-syndicated-repos-imported:%s", authority)
+	unlock, err := state.WaitForNamedLock(ctx, markerKey)
+	if err != nil {
+		return 0, fmt.Errorf("lock syndicated-repo import: %w", err)
+	}
+	defer unlock()
+
+	imported := 0
+	err = withWriteTx(ctx, state.DB, func(tx *gorm.DB) error {
+		var marker Config
+		err := tx.Where("key = ?", markerKey).First(&marker).Error
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("check syndicated-repo import marker: %w", err)
+		}
+
+		now := time.Now().UTC()
+		nowStr := now.Format(time.RFC3339)
+		writeMarker := func() error {
+			return tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "key"}},
+				DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+			}).Create(&Config{
+				Key:       markerKey,
+				Value:     []byte(nowStr),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}).Error
+		}
+
+		if hasExplicitPolicy {
+			return writeMarker()
+		}
+		var policyCount int64
+		if err := tx.Model(&Config{}).Where("key = ?", accessPolicyKey(authority)).Count(&policyCount).Error; err != nil {
+			return fmt.Errorf("check existing access policy: %w", err)
+		}
+		var grantCount int64
+		if err := tx.Model(&AccessGrant{}).Where("authority_did = ?", authority).Count(&grantCount).Error; err != nil {
+			return fmt.Errorf("check existing access grants: %w", err)
+		}
+		if policyCount > 0 || grantCount > 0 {
+			return writeMarker()
+		}
+
+		var dids []string
+		if err := tx.Model(&Repo{}).
+			Where("syndicated = ?", true).
+			Order("did ASC").
+			Pluck("did", &dids).Error; err != nil {
+			return fmt.Errorf("list syndicated repos: %w", err)
+		}
+
+		note := "imported from syndicated repos"
+		for _, did := range dids {
+			if !strings.HasPrefix(did, "did:") {
+				continue
+			}
+			rec := &placestream.AccessGrant{
+				Subject:   did,
+				Role:      access.RoleSyndicate,
+				Note:      &note,
+				CreatedAt: nowStr,
+			}
+			buf := bytes.NewBuffer(nil)
+			if err := rec.MarshalCBOR(buf); err != nil {
+				return fmt.Errorf("marshal imported syndicate grant: %w", err)
+			}
+			c, err := spid.GetCIDFromBytes(buf.Bytes())
+			if err != nil {
+				return fmt.Errorf("compute imported syndicate grant CID: %w", err)
+			}
+			g := &AccessGrant{
+				URI:          access.GrantURI(authority, authority, spid.TIDClock.Next().String()),
+				AuthorityDID: authority,
+				SubjectDID:   did,
+				Role:         access.RoleSyndicate,
+				AuthorDID:    authority,
+				Data:         buf.Bytes(),
+				CID:          c.String(),
+				CreatedAt:    now,
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(g).Error; err != nil {
+				return fmt.Errorf("insert imported syndicate grant for %s: %w", did, err)
+			}
+			imported++
+		}
+
+		if imported > 0 && allowPromotePolicy {
+			pol := &placestream.AccessPolicy{
+				Roles:     []placestream.AccessDefs_RoleMode{{Role: access.RoleSyndicate, Mode: access.ModeAllowlist}},
+				UpdatedAt: nowStr,
+			}
+			buf := bytes.NewBuffer(nil)
+			if err := pol.MarshalCBOR(buf); err != nil {
+				return fmt.Errorf("marshal imported syndicate policy: %w", err)
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Config{
+				Key:       accessPolicyKey(authority),
+				Value:     buf.Bytes(),
+				CreatedAt: now,
+				UpdatedAt: now,
+			}).Error; err != nil {
+				return fmt.Errorf("store imported syndicate policy: %w", err)
+			}
+		}
+
+		return writeMarker()
+	})
+	if err != nil {
+		return 0, err
+	}
+	return imported, nil
+}
+
 // migrateAccessGrantURIs rewrites legacy at://{A}/space/{T}/{S}/{AUTHOR}/{COLL}/{RKEY}
 // URIs from nodes that ran the pre-upstream access-control branch to the
 // at:space/... grammar, in one idempotent transaction safe under concurrent startup.
 func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 	var rewritten int64
-	run := func(tx *gorm.DB) error {
+	err := withWriteTx(ctx, db, func(tx *gorm.DB) error {
+		if db.Name() == "postgres" {
+			if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+				return err
+			}
+		}
 		var legacy []string
 		if err := tx.Model(&AccessGrant{}).
 			Where("uri LIKE ?", "at://%").
@@ -306,42 +465,7 @@ func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 			return err
 		}
 		return nil
-	}
-
-	var err error
-	if db.Name() == "sqlite" {
-		// Take SQLite's write lock up front so concurrent writers wait on
-		// busy_timeout instead of triggering SQLITE_BUSY on read->write upgrade.
-		err = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
-			tx := conn.Session(&gorm.Session{SkipDefaultTransaction: true})
-			if err := tx.Exec("BEGIN IMMEDIATE").Error; err != nil {
-				return err
-			}
-			committed := false
-			defer func() {
-				if !committed {
-					_ = tx.Exec("ROLLBACK").Error
-				}
-			}()
-			if err := run(tx); err != nil {
-				return err
-			}
-			if err := tx.Exec("COMMIT").Error; err != nil {
-				return err
-			}
-			committed = true
-			return nil
-		})
-	} else {
-		err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			if db.Name() == "postgres" {
-				if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
-					return err
-				}
-			}
-			return run(tx)
-		})
-	}
+	})
 	if err != nil {
 		return err
 	}

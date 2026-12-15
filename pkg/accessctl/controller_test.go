@@ -478,6 +478,22 @@ func TestImportSyndicatedReposAndGrantSyndicate(t *testing.T) {
 	require.True(t, fresh.Allowed(ctx, bob, access.RoleSyndicate))
 	require.False(t, fresh.Allowed(ctx, alice, access.RoleSyndicate))
 
+	// A node configured with --access-policy syndicate=allowlist (and zero remaining
+	// grants after an admin revoked one) must NOT resurrect access from Repo.Syndicated.
+	flagAllowCLI := &config.CLI{
+		DBURL:           ":memory:",
+		DataDir:         t.TempDir(),
+		BroadcasterHost: "node.example",
+		AdminDIDs:       []string{admin},
+		AccessPolicy:    map[string]string{access.RoleSyndicate: access.ModeAllowlist},
+	}
+	flagAllowState, err := statedb.MakeDB(ctx, flagAllowCLI, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, flagAllowState.SyndicateRepo(alice))
+	flagAllowCtrl, err := New(ctx, flagAllowCLI, flagAllowState, nil)
+	require.NoError(t, err)
+	require.False(t, flagAllowCtrl.Allowed(ctx, alice, access.RoleSyndicate))
+
 	// Explicit --access-policy syndicate=off is never overridden by import or GrantSyndicate.
 	offCLI := &config.CLI{
 		DBURL:           ":memory:",

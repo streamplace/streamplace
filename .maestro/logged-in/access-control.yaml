@@ -92,6 +92,11 @@ onFlowComplete:
           id: "access-subject-input"
       - inputText: "${PRELIVE_ACCOUNT_HANDLE}"
       - hideKeyboard
+      - scrollUntilVisible:
+          element:
+            id: "access-add-grant-button"
+          direction: DOWN
+          timeout: 15000
       - tapOn:
           id: "access-grant-role-streamer"
       - tapOn:
@@ -99,7 +104,7 @@ onFlowComplete:
       - evalScript: ${output.accessGrantCreated = true}
       - scrollUntilVisible:
           element:
-            id: "access-grant-streamer-${PRELIVE_ACCOUNT_DID}"
+            id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
           direction: DOWN
           timeout: 30000
       - takeScreenshot: access-control-granted

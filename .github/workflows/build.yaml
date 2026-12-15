@@ -1028,14 +1028,14 @@ jobs:
           npm install -g corepack@latest && corepack enable
           pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
           git config --global http.https://gitlab.freedesktop.org/.version HTTP/1.1
-          brew install llvm nasm
+          # Intel macOS is Homebrew Tier 3 (no llvm bottles); Xcode Apple Clang builds native targets.
+          brew install nasm
           rustup toolchain install 1.99.1 && rustup default 1.99.1
           rustup target add wasm32-wasip1 wasm32-unknown-unknown
           python -m pip install virtualenv
           python -m virtualenv ~/venv
           source ~/venv/bin/activate
           python -m pip install meson==1.11.2
-          export PATH="$(brew --prefix llvm)/bin:$PATH"
           . hack/ci-cache-env.sh
           trap 'sp_ci_print_cache_stats' EXIT
           make

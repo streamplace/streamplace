@@ -213,6 +213,21 @@ try {
     return find(button("authorize"));
   });
   if (consent) await activate(consent);
+  // Give iOS Simulator WebKit its own budget to cross back to the station origin.
+  await until(
+    "OAuth callback on station",
+    async () => {
+      const current = new URL(await url());
+      if (current.origin !== station) return false;
+      if (current.searchParams.has("error")) {
+        throw new Error(
+          `OAuth authorization failed: ${current.searchParams.get("error_description") ?? current.searchParams.get("error")}`,
+        );
+      }
+      return true;
+    },
+    180_000,
+  );
   await visible(text(`@${handle}`));
 
   console.log("Sending chat and checking reloaded history");

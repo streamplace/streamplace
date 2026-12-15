@@ -69,7 +69,7 @@ tags:
     timeout: 30000
 - tapOn:
     id: "chat-input"
-- inputText: "upstream-station native write"
+- inputText: "upstream station native write"
 - extendedWaitUntil:
     visible:
       text: "Send"
@@ -78,7 +78,7 @@ tags:
 - pressKey: Enter
 - extendedWaitUntil:
     visible:
-      text: ".*: upstream-station native write"
+      text: ".*: upstream station native write"
     timeout: 30000
 - takeScreenshot: upstream-station-write
 # Kill the app process, not merely its navigation. The reloaded history is
@@ -94,11 +94,11 @@ tags:
     id: "home-stream-card"
 - extendedWaitUntil:
     visible:
-      text: ".*: upstream-station native write"
+      text: ".*: upstream station native write"
     timeout: 30000
 - tapOn:
     id: "chat-input"
-- inputText: "upstream-station native write after relaunch"
+- inputText: "upstream station native write after relaunch"
 - extendedWaitUntil:
     visible:
       text: "Send"
@@ -107,7 +107,7 @@ tags:
 - pressKey: Enter
 - extendedWaitUntil:
     visible:
-      text: ".*: upstream-station native write after relaunch"
+      text: ".*: upstream station native write after relaunch"
     timeout: 30000
 - stopApp
 - launchApp
@@ -115,6 +115,6 @@ tags:
     id: "home-stream-card"
 - extendedWaitUntil:
     visible:
-      text: ".*: upstream-station native write after relaunch"
+      text: ".*: upstream station native write after relaunch"
     timeout: 30000
 - takeScreenshot: upstream-station-history-after-relaunch

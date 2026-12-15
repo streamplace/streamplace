@@ -196,6 +196,15 @@ try {
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);
   await fill(input("login-handle"), handle);
+  // iOS 26 Simulator WebKit can deadlock reusing a suspended service worker after the cross-origin PDS return.
+  await send("/execute/async", {
+    script: `const done = arguments[0];
+      if (!("serviceWorker" in navigator)) return done(0);
+      navigator.serviceWorker.getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .then((res) => done(res.length), () => done(-1));`,
+    args: [],
+  });
   await activate(await visible(id("login-submit")));
   await until("PDS sign-in page", async () => {
     const current = new URL(await url());

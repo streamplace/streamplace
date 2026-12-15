@@ -220,15 +220,11 @@ func (s *Server) HandleBskyWatch(c echo.Context) error {
 		if s.playbackStore == nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 		}
-		if labeled, err := s.recordLabeled(track.URI); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		} else if labeled {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+		if err := s.gateVideo(track.URI, did.String()); err != nil {
+			return err
 		}
-		if banned, err := s.accountBanned(did.String()); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		} else if banned {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+		if err := s.gateVideoBlob(ctx, track.Blob); err != nil {
+			return err
 		}
 		thumb, err := vod.Thumbnail(ctx, s.playbackStore, track.Blob)
 		if err != nil {

@@ -152,6 +152,11 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 				Value:   "h264",
 				Sources: urfavecli.EnvVars("SP_E2E_VIDEO"),
 			},
+			&urfavecli.BoolFlag{
+				Name:    "no-vod",
+				Usage:   "skip importing the test VOD fixture at startup",
+				Sources: urfavecli.EnvVars("SP_E2E_NO_VOD"),
+			},
 		},
 		Action: func(ctx context.Context, cmd *urfavecli.Command) error {
 			// Canonical form, so they compare equal to the SNI names the
@@ -175,25 +180,28 @@ func makeE2eCommand(build *config.BuildFlags) *urfavecli.Command {
 			if cmd.Bool("single-station") && cmd.Bool("upstream-station") {
 				return errors.New("--single-station and --upstream-station cannot be combined")
 			}
+			noVOD := cmd.Bool("no-vod")
 			var fixture string
-			switch video := cmd.String("video"); video {
-			case "h264":
-				fixture = remote.RemoteFixture("3188c071b354f2e548d7f2d332699758e8e3ab1600280e5b07cb67eedc64f274/BigBuckBunny_1sGOP_240p30_NoBframes.mp4")
-			case "av1":
-				// Checked in rather than in the remote fixture bucket; the
-				// harness runs from the repo root.
-				abs, err := filepath.Abs("test/fixtures/av1-h264-opus.mp4")
-				if err != nil {
-					return err
+			if ingest != "none" || !noVOD {
+				switch video := cmd.String("video"); video {
+				case "h264":
+					fixture = remote.RemoteFixture("3188c071b354f2e548d7f2d332699758e8e3ab1600280e5b07cb67eedc64f274/BigBuckBunny_1sGOP_240p30_NoBframes.mp4")
+				case "av1":
+					// Checked in rather than in the remote fixture bucket; the
+					// harness runs from the repo root.
+					abs, err := filepath.Abs("test/fixtures/av1-h264-opus.mp4")
+					if err != nil {
+						return err
+					}
+					if _, err := os.Stat(abs); err != nil {
+						return fmt.Errorf("--video av1 streams a fixture from the repo, so run from its root: %w", err)
+					}
+					fixture = abs
+				default:
+					return fmt.Errorf("--video must be h264 or av1, not %q", video)
 				}
-				if _, err := os.Stat(abs); err != nil {
-					return fmt.Errorf("--video av1 streams a fixture from the repo, so run from its root: %w", err)
-				}
-				fixture = abs
-			default:
-				return fmt.Errorf("--video must be h264 or av1, not %q", video)
 			}
-			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("no-peers"), cmd.Bool("upstream-station"), cmd.String("atmoq-bin"))
+			return runE2E(ctx, cmd.String("dev-env"), pdsHost, stationHost, plcHost, int(cmd.Int("https-port")), cmd.String("app-bundle-id"), ingest, fixture, cmd.Bool("single-station"), cmd.Bool("no-peers"), cmd.Bool("upstream-station"), noVOD, cmd.String("atmoq-bin"))
 		},
 	}
 }
@@ -274,7 +282,7 @@ func startNode(ctx context.Context, self string, env e2eDevEnv, dataDir string, 
 	return nodeCmd, nil
 }
 
-func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, noPeers, upstream bool, atmoqBin string) error {
+func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, httpsPLCHost string, httpsPort int, appBundleID, ingest, fixture string, singleStation, noPeers, upstream, noVOD bool, atmoqBin string) error {
 	// Ctrl-C / SIGTERM must unwind through the normal path, or none of the
 	// teardown below runs: Go's default handling exits immediately, which left
 	// the dev-env node, the forked node and the temp data dir behind.
@@ -652,32 +660,33 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 			return fmt.Errorf("create livestream record: %w", err)
 		}
 	}
-	// And a VOD, so flows have a video page to open: the harness fixture, run
-	// through the VOD pipeline into the node's own store (rooted at its data dir,
-	// as makeVODStore does) so the node can serve it. Done once per harness start.
-	vodStore, err := blob.NewFileStore(dataDir)
-	if err != nil {
-		return fmt.Errorf("open vod store: %w", err)
-	}
-	gstinit.InitGST()
-	imported, err := vod.ImportFile(ctx, vodStore, fixture)
-	if err != nil {
-		return fmt.Errorf("import test video %s: %w", fixture, err)
-	}
-	source, err := vod.PublishImportTracks(ctx, xrpcc, out.Did, imported)
-	if err != nil {
-		return fmt.Errorf("publish test video tracks: %w", err)
-	}
-	video := placestream.Video{
-		LexiconTypeID: "place.stream.video",
-		CreatedAt:     now,
-		Title:         "e2e test video",
-		DurationMs:    imported.Probe.DurationMS,
-		Source:        placestream.Video_Source{MediaDefs_SourceTracks: source},
-	}
-	videoURI, err := createRecord(ctx, xrpcc, "place.stream.video", out.Did, &video)
-	if err != nil {
-		return fmt.Errorf("create video record: %w", err)
+	var videoURI string
+	if !noVOD {
+		// Import the harness fixture into the node's VOD store so video flows have a playable page.
+		vodStore, err := blob.NewFileStore(dataDir)
+		if err != nil {
+			return fmt.Errorf("open vod store: %w", err)
+		}
+		gstinit.InitGST()
+		imported, err := vod.ImportFile(ctx, vodStore, fixture)
+		if err != nil {
+			return fmt.Errorf("import test video %s: %w", fixture, err)
+		}
+		source, err := vod.PublishImportTracks(ctx, xrpcc, out.Did, imported)
+		if err != nil {
+			return fmt.Errorf("publish test video tracks: %w", err)
+		}
+		video := placestream.Video{
+			LexiconTypeID: "place.stream.video",
+			CreatedAt:     now,
+			Title:         "e2e test video",
+			DurationMs:    imported.Probe.DurationMS,
+			Source:        placestream.Video_Source{MediaDefs_SourceTracks: source},
+		}
+		videoURI, err = createRecord(ctx, xrpcc, "place.stream.video", out.Did, &video)
+		if err != nil {
+			return fmt.Errorf("create video record: %w", err)
+		}
 	}
 
 	// Give the node a moment to index the key before we start streaming.

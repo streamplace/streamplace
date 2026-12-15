@@ -40,16 +40,28 @@ onFlowComplete:
           id: "teleport-search"
       - inputText: "no-such-destination"
       - assertVisible: "No matching live streamers found."
-      - eraseText
-      - inputText: "@PRELIVE"
-      - hideKeyboard
-      - waitForAnimationToEnd
+      # Retry search entry if Android inputText drops a character under emulator load.
+      - retry:
+          maxRetries: 2
+          commands:
+            - tapOn:
+                id: "teleport-search"
+            - eraseText: 30
+            - inputText: "@PRELIVE"
+            - hideKeyboard
+            - waitForAnimationToEnd
+            - extendedWaitUntil:
+                visible:
+                  text: ".*Teleport dashboard destination.*"
+                timeout: 5000
       - tapOn:
           text: ".*Teleport dashboard destination.*"
       - takeScreenshot: teleport-dashboard-picker
+      # Cap settle wait so Maestro does not wait out the 10s countdown before returning.
       - tapOn:
           id: "teleport-submit"
           enabled: true
+          waitToSettleTimeoutMs: 500
       - extendedWaitUntil:
           visible:
             text: "Teleporting to @${PRELIVE_ACCOUNT_HANDLE}"

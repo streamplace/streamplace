@@ -196,6 +196,15 @@ try {
   console.log("Signing in through the fixture PDS");
   await go(`${station}/login`);
   await fill(input("login-handle"), handle);
+  // iOS 26 Simulator WebKit can deadlock reusing a suspended service worker after the cross-origin PDS return.
+  await send("/execute/async", {
+    script: `const done = arguments[0];
+      if (!("serviceWorker" in navigator)) return done(0);
+      navigator.serviceWorker.getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .then((res) => done(res.length), () => done(-1));`,
+    args: [],
+  });
   await activate(await visible(id("login-submit")));
   await until("PDS sign-in page", async () => {
     const current = new URL(await url());
@@ -213,6 +222,21 @@ try {
     return find(button("authorize"));
   });
   if (consent) await activate(consent);
+  // Give iOS Simulator WebKit its own budget to cross back to the station origin.
+  await until(
+    "OAuth callback on station",
+    async () => {
+      const current = new URL(await url());
+      if (current.origin !== station) return false;
+      if (current.searchParams.has("error")) {
+        throw new Error(
+          `OAuth authorization failed: ${current.searchParams.get("error_description") ?? current.searchParams.get("error")}`,
+        );
+      }
+      return true;
+    },
+    180_000,
+  );
   await visible(text(`@${handle}`));
 
   console.log("Sending chat and checking reloaded history");

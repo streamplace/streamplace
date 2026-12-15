@@ -18,7 +18,7 @@ appId: ${APP_ID}
 # Reveal the controls and pause at once: Maestro's slow commands can outlast
 # their 6s fade. Paused, they stay up and the position is readable.
 - retry:
-    maxRetries: 3
+    maxRetries: 4
     commands:
       - runFlow:
           when:
@@ -26,13 +26,14 @@ appId: ${APP_ID}
           commands:
             - tapOn:
                 point: 50%,20%
-                waitToSettleTimeoutMs: 500
+                waitToSettleTimeoutMs: 100
       - tapOn:
           text: "Pause"
-          waitToSettleTimeoutMs: 500
+          waitToSettleTimeoutMs: 100
+      # Fail fast on a miss so a tap that re-revealed faded controls is reused on the next retry.
       - extendedWaitUntil:
           visible: "Play"
-          timeout: 5000
+          timeout: 1500
 # It played from 0:00: the elapsed time (left of the "/") is past it.
 - assertVisible:
     text: "0:0[1-9]|0:[1-5][0-9]|[1-9][0-9]*:[0-5][0-9]"
@@ -78,9 +79,9 @@ appId: ${APP_ID}
 # playback sample.
 - tapOn:
     text: "^Play$"
-    waitToSettleTimeoutMs: 500
+    waitToSettleTimeoutMs: 100
 - retry:
-    maxRetries: 2
+    maxRetries: 3
     commands:
       - runFlow:
           when:
@@ -88,7 +89,7 @@ appId: ${APP_ID}
           commands:
             - tapOn:
                 point: 50%,20%
-                waitToSettleTimeoutMs: 500
+                waitToSettleTimeoutMs: 100
       - extendedWaitUntil:
           visible:
             text: "^(?!${output.scrubbedTo}$)(6:[0-5][0-9]|7:0[0-9])$"

@@ -22,40 +22,63 @@ appId: ${APP_ID}
       platform: iOS
     commands:
       - tapOn: "Continue"
-# the handle comes along as login_hint, so the PDS only asks for the password
+# Wait for the full sign-in form so Chrome finishes painting and focusing before typing.
 - extendedWaitUntil:
     visible:
-      text: "Password"
+      text: "Sign in"
+      below:
+        text: "Password"
     timeout: 60000
+- waitForAnimationToEnd
 - takeScreenshot: oauth-login-pds-sign-in
-# Safari's DOM autofocus does not summon the keyboard. Target the input's
-# placeholder below its label, not the identically named page subtitle.
-- runFlow:
-    when:
-      platform: iOS
+- retry:
+    maxRetries: 2
     commands:
-      - tapOn:
-          text: "Enter your password"
-          below:
-            text: "Password"
-# Chrome already focuses the input; tapping its "Password" label removes focus.
-- inputText: "${LOGIN_PASSWORD}"
-# Enter submits the form. Not hideKeyboard: on Android that can send Back,
-# which closes the Custom Tab and cancels the login.
-- pressKey: Enter
-- takeScreenshot: oauth-login-pds-consent
-# Safari may offer to save the fixture password before showing consent.
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - tapOn:
-          text: "Not Now"
-          optional: true
-- extendedWaitUntil:
-    visible:
-      text: "Authorize"
-    timeout: 30000
+      # Safari's DOM autofocus does not summon the keyboard. Target the input's
+      # placeholder below its label, not the identically named page subtitle.
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - tapOn:
+                text: "Enter your password"
+                below:
+                  text: "Password"
+      # Re-focus and clear when a previous attempt scrambled characters under emulator load.
+      - runFlow:
+          when:
+            visible:
+              text: "Wrong identifier or password"
+          commands:
+            - runFlow:
+                when:
+                  platform: Android
+                commands:
+                  - tapOn:
+                      text: ".+"
+                      below:
+                        text: "Password"
+                      above:
+                        text: "Only enter your password.*"
+            - eraseText: 20
+      # Chrome already focuses the input; tapping its "Password" label removes focus.
+      - inputText: "${LOGIN_PASSWORD}"
+      # Enter submits the form. Not hideKeyboard: on Android that can send Back,
+      # which closes the Custom Tab and cancels the login.
+      - pressKey: Enter
+      - takeScreenshot: oauth-login-pds-consent
+      # Safari may offer to save the fixture password before showing consent.
+      - runFlow:
+          when:
+            platform: iOS
+          commands:
+            - tapOn:
+                text: "Not Now"
+                optional: true
+      - extendedWaitUntil:
+          visible:
+            text: "Authorize"
+          timeout: 30000
 - tapOn:
     text: "Authorize"
     below:
@@ -68,6 +91,11 @@ appId: ${APP_ID}
     when:
       platform: Android
     commands:
+      # Leave the PDS page first so its footer "Home" link cannot satisfy the wait below.
+      - extendedWaitUntil:
+          notVisible:
+            text: "wants to access your account"
+          timeout: 30000
       - extendedWaitUntil:
           visible:
             text: "Complete Login|Home"
@@ -77,8 +105,10 @@ appId: ${APP_ID}
             visible:
               text: "Complete Login"
           commands:
+            # Optional: the auto-redirect can land in the app between the check and the tap.
             - tapOn:
                 text: "Complete Login"
+                optional: true
 - takeScreenshot: oauth-login-logged-in
 # logged in, the header's Log in button gives way to the account menu (the
 # handle alone proves nothing: the feed shows it on the stream card)

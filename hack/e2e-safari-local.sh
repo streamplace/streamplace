@@ -10,6 +10,7 @@ export E2E_HARNESS_LOG="$E2E_ARTIFACTS/harness.log"
 export SAFARIDRIVER_PORT="${SAFARIDRIVER_PORT:-4444}"
 export SP_E2E_SINGLE_STATION=true
 export SP_E2E_INGEST=none
+export SP_E2E_NO_VOD=true
 mkdir -p "$E2E_ARTIFACTS"
 
 # shellcheck source=hack/lib/e2e-harness.sh

@@ -322,8 +322,11 @@ func (atsync *ATProtoSynchronizer) connectRelay(ctx context.Context, relay strin
 		// peer is this same process, so skipping verification trusts nothing.
 		d.TLSClientConfig.InsecureSkipVerify = true
 	}
-	dialer := &d
-	con, _, err := dialer.Dial(u.String(), header)
+	dialCtx := context.WithoutCancel(ctx)
+	if u.Scheme == "wss" {
+		dialCtx = sptls.TraceKeyExchange(dialCtx, u.Hostname())
+	}
+	con, _, err := d.DialContext(dialCtx, u.String(), header)
 	if err != nil {
 		return fmt.Errorf("subscribing to firehose failed (dialing): %w", err)
 	}

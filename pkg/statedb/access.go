@@ -255,7 +255,7 @@ func (state *StatefulDB) UpdateAccessPolicy(ctx context.Context, authority strin
 func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 	var rewritten int64
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if db.Dialector.Name() == "postgres" {
+		if db.Name() == "postgres" {
 			if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
 				return err
 			}

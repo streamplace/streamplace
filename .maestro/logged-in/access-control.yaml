@@ -29,9 +29,18 @@ onFlowComplete:
             commands:
               - scrollUntilVisible:
                   element:
-                    id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+                    id: "access-filter-streamer"
                   direction: DOWN
                   timeout: 15000
+              - tapOn:
+                  id: "access-filter-streamer"
+              - extendedWaitUntil:
+                  visible:
+                    id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+                  timeout: 15000
+              - swipe:
+                  start: "50%, 70%"
+                  end: "50%, 25%"
               - tapOn:
                   id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
               - tapOn:
@@ -49,6 +58,9 @@ onFlowComplete:
                     id: "access-policy-streamer-open"
                   direction: UP
                   timeout: 15000
+              - swipe:
+                  start: "50%, 30%"
+                  end: "50%, 80%"
               - tapOn:
                   id: "access-policy-streamer-open"
 ---
@@ -102,11 +114,22 @@ onFlowComplete:
       - tapOn:
           id: "access-add-grant-button"
       - evalScript: ${output.accessGrantCreated = true}
+      # Filter to Streamer grants and swipe to bottom so the Remove button sits
+      # cleanly above the bottom tab bar rather than clipped behind it.
       - scrollUntilVisible:
           element:
-            id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+            id: "access-filter-streamer"
           direction: DOWN
+          timeout: 15000
+      - tapOn:
+          id: "access-filter-streamer"
+      - extendedWaitUntil:
+          visible:
+            id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
           timeout: 30000
+      - swipe:
+          start: "50%, 70%"
+          end: "50%, 25%"
       - takeScreenshot: access-control-granted
       # Cleanly revoke the grant and restore streamer mode to open.
       - tapOn:
@@ -123,6 +146,9 @@ onFlowComplete:
             id: "access-policy-streamer-open"
           direction: UP
           timeout: 15000
+      - swipe:
+          start: "50%, 30%"
+          end: "50%, 80%"
       - tapOn:
           id: "access-policy-streamer-open"
       - evalScript: ${output.accessPolicyChanged = false}

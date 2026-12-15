@@ -32,6 +32,10 @@ type Controller struct {
 	state *statedb.StatefulDB
 	mod   model.Model
 
+	// reloadMu serializes snapshot reloads and local mutations so an older
+	// background refresh read cannot overwrite a newer grant/policy change.
+	reloadMu sync.Mutex
+
 	mu sync.RWMutex
 	// grants: role -> subject DID -> grant row.
 	grants map[string]map[string]statedb.AccessGrant
@@ -63,6 +67,12 @@ func (c *Controller) authority() string {
 
 // Reload replaces the in-memory snapshot from statedb.
 func (c *Controller) Reload(ctx context.Context) error {
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+	return c.reloadLocked(ctx)
+}
+
+func (c *Controller) reloadLocked(ctx context.Context) error {
 	rows, err := c.state.ListAccessGrants(ctx, c.authority())
 	if err != nil {
 		return err
@@ -312,25 +322,20 @@ func (c *Controller) CreateGrant(ctx context.Context, author, subject, role stri
 	if !strings.HasPrefix(subject, "did:") {
 		return nil, fmt.Errorf("subject must be a DID, got %q", subject)
 	}
-	existing, err := c.state.FindAccessGrant(ctx, c.authority(), subject, role)
-	if err != nil {
-		return nil, err
-	}
-	if existing != nil {
-		v := grantView(existing)
-		return &v, nil
-	}
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
 	rec := &placestream.AccessGrant{
 		Subject:   subject,
 		Role:      role,
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 		Note:      note,
 	}
-	g, err := c.state.CreateAccessGrant(ctx, c.authority(), author, rec)
+	g, err := c.state.EnsureAccessGrant(ctx, c.authority(), author, rec)
 	if err != nil {
 		return nil, err
 	}
-	if err := c.Reload(ctx); err != nil {
+	if err := c.reloadLocked(ctx); err != nil {
 		return nil, err
 	}
 	v := grantView(g)
@@ -349,13 +354,16 @@ func (c *Controller) DeleteGrant(ctx context.Context, uri string) error {
 	if ref.Authority != c.authority() {
 		return access.ErrNotFound
 	}
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
 	if err := c.state.DeleteAccessGrant(ctx, uri); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return access.ErrNotFound
 		}
 		return err
 	}
-	return c.Reload(ctx)
+	return c.reloadLocked(ctx)
 }
 
 // UpdatePolicy implements access.Manager, preserving unknown stored roles.
@@ -371,38 +379,40 @@ func (c *Controller) UpdatePolicy(ctx context.Context, roles []placestream.Acces
 			return fmt.Errorf("unknown mode %q", rm.Mode)
 		}
 	}
-	current, err := c.state.GetAccessPolicy(ctx, c.authority())
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
+	err := c.state.UpdateAccessPolicy(ctx, c.authority(), func(current *placestream.AccessPolicy) (*placestream.AccessPolicy, error) {
+		merged := map[string]string{}
+		var unknown []placestream.AccessDefs_RoleMode
+		if current != nil {
+			for _, rm := range current.Roles {
+				if access.ValidRole(rm.Role) {
+					merged[rm.Role] = rm.Mode
+				} else {
+					unknown = append(unknown, rm)
+				}
+			}
+		}
+		for _, rm := range roles {
+			merged[rm.Role] = rm.Mode
+		}
+		rec := &placestream.AccessPolicy{UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+		for _, role := range access.Roles {
+			if m, ok := merged[role]; ok {
+				rec.Roles = append(rec.Roles, placestream.AccessDefs_RoleMode{Role: role, Mode: m})
+			}
+		}
+		rec.Roles = append(rec.Roles, unknown...)
+		if rec.Roles == nil {
+			rec.Roles = []placestream.AccessDefs_RoleMode{}
+		}
+		return rec, nil
+	})
 	if err != nil {
 		return err
 	}
-	merged := map[string]string{}
-	var unknown []placestream.AccessDefs_RoleMode
-	if current != nil {
-		for _, rm := range current.Roles {
-			if access.ValidRole(rm.Role) {
-				merged[rm.Role] = rm.Mode
-			} else {
-				unknown = append(unknown, rm)
-			}
-		}
-	}
-	for _, rm := range roles {
-		merged[rm.Role] = rm.Mode
-	}
-	rec := &placestream.AccessPolicy{UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
-	for _, role := range access.Roles {
-		if m, ok := merged[role]; ok {
-			rec.Roles = append(rec.Roles, placestream.AccessDefs_RoleMode{Role: role, Mode: m})
-		}
-	}
-	rec.Roles = append(rec.Roles, unknown...)
-	if rec.Roles == nil {
-		rec.Roles = []placestream.AccessDefs_RoleMode{}
-	}
-	if err := c.state.PutAccessPolicy(ctx, c.authority(), rec); err != nil {
-		return err
-	}
-	return c.Reload(ctx)
+	return c.reloadLocked(ctx)
 }
 
 func betaInviteImportKey(authority, issuer string) string {
@@ -416,6 +426,12 @@ func (c *Controller) ImportBetaInvites(ctx context.Context) error {
 		return nil
 	}
 	key := betaInviteImportKey(c.authority(), c.cli.BetaInviteDID)
+	unlock, err := c.state.WaitForNamedLock(ctx, key)
+	if err != nil {
+		return fmt.Errorf("lock beta-invite import: %w", err)
+	}
+	defer unlock()
+
 	done, err := c.state.GetConfig(key)
 	if err != nil {
 		return fmt.Errorf("check beta-invite import marker: %w", err)

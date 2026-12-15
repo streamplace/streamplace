@@ -89,6 +89,19 @@ func TestMigrateAccessGrantURIs(t *testing.T) {
 	_, err = state.GetAccessGrant(ctx, badLegacyURI)
 	require.NoError(t, err)
 
+	// Duplicate (authority, subject, role) insert is rejected by the unique index.
+	err = state.DB.Create(&AccessGrant{
+		URI:          "at:space/" + authority + "/place.stream.access.control/self/" + author + "/place.stream.access.grant/3jui7kd54zh99",
+		AuthorityDID: authority,
+		SubjectDID:   subject,
+		Role:         "streamer",
+		AuthorDID:    author,
+		Data:         buf.Bytes(),
+		CID:          cid.String(),
+		CreatedAt:    now.Add(time.Minute),
+	}).Error
+	require.Error(t, err)
+
 	// Second run is a no-op and succeeds.
 	require.NoError(t, migrateAccessGrantURIs(ctx, state.DB))
 	gotAgain, err := state.GetAccessGrant(ctx, expectedNewURI)

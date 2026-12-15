@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -347,4 +348,62 @@ func TestImportBetaInvites(t *testing.T) {
 	putInvite(issuer, bob, "vod", "3jui7kd54zh2d")
 	require.NoError(t, c.ImportBetaInvites(ctx))
 	require.False(t, c.Allowed(ctx, bob, access.RoleVOD))
+}
+
+func TestConcurrentUpdatePolicyAndCreateGrant(t *testing.T) {
+	ctx := context.Background()
+	c := newController(t, &config.CLI{AdminDIDs: []string{admin}})
+
+	// Concurrent policy updates to distinct roles must both survive.
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		errs <- c.UpdatePolicy(ctx, []placestream.AccessDefs_RoleMode{{Role: access.RoleStreamer, Mode: access.ModeAllowlist}})
+	}()
+	go func() {
+		defer wg.Done()
+		errs <- c.UpdatePolicy(ctx, []placestream.AccessDefs_RoleMode{{Role: access.RoleVOD, Mode: access.ModeOff}})
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	m := c.Modes()
+	require.Equal(t, access.ModeAllowlist, m[access.RoleStreamer])
+	require.Equal(t, access.ModeOff, m[access.RoleVOD])
+
+	// Concurrent CreateGrant for the same (subject, role) produces exactly one row,
+	// so deleting the returned URI revokes access completely.
+	const n = 4
+	uris := make([]string, n)
+	var gwg sync.WaitGroup
+	gerrs := make(chan error, n)
+	for i := range n {
+		gwg.Add(1)
+		go func(idx int) {
+			defer gwg.Done()
+			g, err := c.CreateGrant(ctx, admin, alice, access.RoleStreamer, nil)
+			if err != nil {
+				gerrs <- err
+				return
+			}
+			uris[idx] = *g.Uri
+		}(i)
+	}
+	gwg.Wait()
+	close(gerrs)
+	for err := range gerrs {
+		require.NoError(t, err)
+	}
+	for i := 1; i < n; i++ {
+		require.Equal(t, uris[0], uris[i])
+	}
+	grants, err := c.ListGrants(ctx, access.RoleStreamer)
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+	require.NoError(t, c.DeleteGrant(ctx, uris[0]))
+	require.False(t, c.Allowed(ctx, alice, access.RoleStreamer))
 }

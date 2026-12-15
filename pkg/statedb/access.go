@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/log"
@@ -84,9 +85,17 @@ func (state *StatefulDB) GetAccessGrant(ctx context.Context, uri string) (*Acces
 	return &g, nil
 }
 
-// CreateAccessGrant writes a new grant record authored by author into
-// authority's space. The rkey is a fresh TID.
-func (state *StatefulDB) CreateAccessGrant(ctx context.Context, authority, author string, rec *placestream.AccessGrant) (*AccessGrant, error) {
+// EnsureAccessGrant idempotently writes a grant record for (authority, subject, role)
+// under a distributed lock and unique DB constraint, returning the existing row if
+// another request or node created it first.
+func (state *StatefulDB) EnsureAccessGrant(ctx context.Context, authority, author string, rec *placestream.AccessGrant) (*AccessGrant, error) {
+	lockName := fmt.Sprintf("access-grant:%s:%s:%s", authority, rec.Subject, rec.Role)
+	unlock, err := state.WaitForNamedLock(ctx, lockName)
+	if err != nil {
+		return nil, fmt.Errorf("lock access grant: %w", err)
+	}
+	defer unlock()
+
 	buf := bytes.NewBuffer(nil)
 	if err := rec.MarshalCBOR(buf); err != nil {
 		return nil, fmt.Errorf("marshal access grant: %w", err)
@@ -99,20 +108,50 @@ func (state *StatefulDB) CreateAccessGrant(ctx context.Context, authority, autho
 	if err != nil {
 		createdAt = time.Now()
 	}
-	g := &AccessGrant{
-		URI:          access.GrantURI(authority, author, spid.TIDClock.Next().String()),
-		AuthorityDID: authority,
-		SubjectDID:   rec.Subject,
-		Role:         rec.Role,
-		AuthorDID:    author,
-		Data:         buf.Bytes(),
-		CID:          c.String(),
-		CreatedAt:    createdAt,
+
+	var result *AccessGrant
+	err = state.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing AccessGrant
+		err := tx.Where("authority_did = ? AND subject_did = ? AND role = ?", authority, rec.Subject, rec.Role).
+			Order("created_at ASC, uri ASC").
+			First(&existing).Error
+		if err == nil {
+			result = &existing
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("find access grant: %w", err)
+		}
+		g := &AccessGrant{
+			URI:          access.GrantURI(authority, author, spid.TIDClock.Next().String()),
+			AuthorityDID: authority,
+			SubjectDID:   rec.Subject,
+			Role:         rec.Role,
+			AuthorDID:    author,
+			Data:         buf.Bytes(),
+			CID:          c.String(),
+			CreatedAt:    createdAt,
+		}
+		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(g)
+		if res.Error != nil {
+			return fmt.Errorf("create access grant: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			if err := tx.Where("authority_did = ? AND subject_did = ? AND role = ?", authority, rec.Subject, rec.Role).
+				Order("created_at ASC, uri ASC").
+				First(&existing).Error; err != nil {
+				return fmt.Errorf("refetch access grant after conflict: %w", err)
+			}
+			result = &existing
+			return nil
+		}
+		result = g
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	if err := state.DB.WithContext(ctx).Create(g).Error; err != nil {
-		return nil, fmt.Errorf("create access grant: %w", err)
-	}
-	return g, nil
+	return result, nil
 }
 
 // DeleteAccessGrant removes the grant at uri. Returns gorm.ErrRecordNotFound
@@ -161,12 +200,66 @@ func (state *StatefulDB) PutAccessPolicy(ctx context.Context, authority string, 
 	return nil
 }
 
+// UpdateAccessPolicy atomically reads, mutates, and writes authority's policy
+// record under a cross-node named lock and database transaction.
+func (state *StatefulDB) UpdateAccessPolicy(ctx context.Context, authority string, mutate func(current *placestream.AccessPolicy) (*placestream.AccessPolicy, error)) error {
+	key := accessPolicyKey(authority)
+	unlock, err := state.WaitForNamedLock(ctx, key)
+	if err != nil {
+		return fmt.Errorf("lock access policy: %w", err)
+	}
+	defer unlock()
+
+	return state.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var conf Config
+		var current *placestream.AccessPolicy
+		q := tx
+		if state.Type == DBTypePostgres {
+			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		err := q.Where("key = ?", key).First(&conf).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("get access policy: %w", err)
+		}
+		if err == nil {
+			var rec placestream.AccessPolicy
+			if err := rec.UnmarshalCBOR(bytes.NewReader(conf.Value)); err != nil {
+				return fmt.Errorf("unmarshal access policy: %w", err)
+			}
+			current = &rec
+		}
+		next, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		buf := bytes.NewBuffer(nil)
+		if err := next.MarshalCBOR(buf); err != nil {
+			return fmt.Errorf("marshal access policy: %w", err)
+		}
+		now := time.Now()
+		return tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "key"}},
+			DoUpdates: clause.AssignmentColumns([]string{"value", "updated_at"}),
+		}).Create(&Config{
+			Key:       key,
+			Value:     buf.Bytes(),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}).Error
+	})
+}
+
 // migrateAccessGrantURIs rewrites legacy at://{A}/space/{T}/{S}/{AUTHOR}/{COLL}/{RKEY}
 // URIs from nodes that ran the pre-upstream access-control branch to the
 // at:space/... grammar, in one idempotent transaction safe under concurrent startup.
 func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 	var rewritten int64
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if db.Dialector.Name() == "postgres" {
+			if err := tx.Exec("LOCK TABLE access_grants IN SHARE ROW EXCLUSIVE MODE").Error; err != nil {
+				return err
+			}
+		}
 		var legacy []string
 		if err := tx.Model(&AccessGrant{}).
 			Where("uri LIKE ?", "at://%").
@@ -191,6 +284,31 @@ func migrateAccessGrantURIs(ctx context.Context, db *gorm.DB) error {
 				return res.Error
 			}
 			rewritten += res.RowsAffected
+		}
+		// Deduplicate any pre-existing duplicate (authority_did, subject_did, role)
+		// rows, keeping the oldest, before enforcing uniqueness in the database.
+		var rows []AccessGrant
+		if err := tx.Select("uri", "authority_did", "subject_did", "role", "created_at").
+			Order("created_at ASC, uri ASC").
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		type grantKey struct{ authority, subject, role string }
+		seen := make(map[grantKey]struct{}, len(rows))
+		for _, r := range rows {
+			k := grantKey{r.AuthorityDID, r.SubjectDID, r.Role}
+			if _, dup := seen[k]; dup {
+				if err := tx.Where("uri = ?", r.URI).Delete(&AccessGrant{}).Error; err != nil {
+					return err
+				}
+				continue
+			}
+			seen[k] = struct{}{}
+		}
+		if err := tx.Exec(
+			"CREATE UNIQUE INDEX IF NOT EXISTS idx_access_grant_unique ON access_grants (authority_did, subject_did, role)",
+		).Error; err != nil {
+			return err
 		}
 		return nil
 	})

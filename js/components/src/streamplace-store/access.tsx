@@ -1,10 +1,21 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { place } from "streamplace";
 import {
   getStreamplaceStoreFromContext,
+  type StreamplaceStore,
   useStreamplaceStore,
 } from "./streamplace-store";
 import { usePossiblyUnauthedPDSAgent } from "./xrpc";
+
+// Monotonic per-store request counter so out-of-order getStatus responses
+// from an earlier anonymous or previous-session fetch cannot overwrite newer state.
+const latestFetchSeq = new WeakMap<StreamplaceStore, number>();
+
+function nextFetchSeq(store: StreamplaceStore): number {
+  const next = (latestFetchSeq.get(store) ?? 0) + 1;
+  latestFetchSeq.set(store, next);
+  return next;
+}
 
 export interface AccessStatus {
   did?: string;
@@ -46,11 +57,23 @@ export function useFetchAccessStatus() {
   const store = getStreamplaceStoreFromContext();
 
   return useCallback(async () => {
+    const seq = nextFetchSeq(store);
+    const { oauthSession: startSession, url: startUrl } = store.getState();
+    const expectedDid = startSession?.did;
+    const isStale = () => {
+      const cur = store.getState();
+      return (
+        latestFetchSeq.get(store) !== seq ||
+        cur.oauthSession?.did !== expectedDid ||
+        cur.url !== startUrl
+      );
+    };
     try {
       if (!agent) {
         throw new Error("Streamplace agent not available");
       }
       const res = await agent.client.call(place.stream.access.getStatus, {});
+      if (isStale()) return;
       const policy: Record<string, string> = {};
       for (const entry of res.policy?.roles ?? []) {
         policy[entry.role] = entry.mode;
@@ -67,6 +90,7 @@ export function useFetchAccessStatus() {
         accessStatusError: null,
       });
     } catch (err: unknown) {
+      if (isStale()) return;
       console.error("Failed to fetch access status:", err);
       if (isMethodMissing(err)) {
         store.setState({
@@ -92,10 +116,20 @@ export function useAccessStatusAutoFetch() {
   const url = useStreamplaceStore((s) => s.url);
   const did = oauthSession?.did;
 
+  const lastUrl = useRef(url);
+
   useEffect(() => {
-    const { accessStatus, accessStatusLoaded } = store.getState();
-    if (accessStatusLoaded && accessStatus?.did !== did) {
-      store.setState({ accessStatusLoaded: false });
+    const { accessStatus } = store.getState();
+    const urlChanged = lastUrl.current !== url;
+    lastUrl.current = url;
+    if (accessStatus && (accessStatus.did !== did || urlChanged)) {
+      // Invalidate any in-flight request and drop previous caller/node roles immediately.
+      nextFetchSeq(store);
+      store.setState({
+        accessStatus: null,
+        accessStatusLoaded: false,
+        accessStatusError: null,
+      });
     }
     fetchAccessStatus();
   }, [did, url, fetchAccessStatus, store]);

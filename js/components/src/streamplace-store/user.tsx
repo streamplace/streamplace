@@ -26,15 +26,15 @@ export function useGetChatProfile() {
     } catch (e) {
       // if the record is a 400 with "Record not found", then we want to create an empty chat profile
       if (
-        e.error.status === 400 &&
-        e.error.data?.error.includes("Record not found")
+        e?.error?.status === 400 &&
+        e?.error?.data?.error?.includes("Record not found")
       ) {
         notFound = true;
       } else {
         console.error("Failed to get chat profile record", e);
       }
     }
-    if (notFound || !res) {
+    if (notFound) {
       try {
         await createEmptyChatProfile();
         res = await pdsAgent.client.get(place.stream.chat.profile, {

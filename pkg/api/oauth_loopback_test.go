@@ -6,11 +6,13 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +26,8 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 )
 
+var testDPoPJTI atomic.Int64
+
 func makeDPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, htu, nonce string) (string, string) {
 	t.Helper()
 	pubJWK, err := jwk.FromRaw(priv.Public())
@@ -33,7 +37,7 @@ func makeDPoPProof(t *testing.T, priv *ecdsa.PrivateKey, method, htu, nonce stri
 	jkt := base64.RawURLEncoding.EncodeToString(thumb)
 
 	b := jwt.NewBuilder().
-		JwtID("test-jti-"+htu+"-"+nonce).
+		JwtID(fmt.Sprintf("test-jti-%d", testDPoPJTI.Add(1))).
 		Claim("htm", method).
 		Claim("htu", htu).
 		IssuedAt(time.Now())
@@ -193,6 +197,50 @@ func TestLoopbackOAuthRejectsForeignOriginOrWrongKey(t *testing.T) {
 			"refresh_token": {"refresh-token-123"},
 			"client_id":     {loopbackClientID("http://127.0.0.1:38080/app-return/desktop/new-token", newScope)},
 		})
-		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), `"error":"invalid_grant"`)
+	})
+}
+
+func TestOAuthPostNormalizesRevokedRefreshAndIntrospect(t *testing.T) {
+	a, clientKey, newScope, _ := newLoopbackOAuthFixture(t)
+	handler := a.HandleOAuthPost(a.op.Handler())
+	clientID := loopbackClientID("http://127.0.0.1:38080/app-return/desktop/new-token", newScope)
+
+	t.Run("invalid refresh token returns RFC 6749 invalid_grant", func(t *testing.T) {
+		rec := dpopPost(t, handler, clientKey, "http://127.0.0.1:38080/oauth/token", url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {"wrong-refresh-token"},
+			"client_id":     {clientID},
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Body.String(), `"error":"invalid_grant"`)
+	})
+
+	t.Run("revoked session returns invalid_grant on refresh and invalid_token on introspect", func(t *testing.T) {
+		// Revoke the session via /oauth/revoke first.
+		revokeRec := dpopPost(t, handler, clientKey, "http://127.0.0.1:38080/oauth/revoke", url.Values{
+			"token":     {"refresh-token-123"},
+			"client_id": {clientID},
+		})
+		require.Equal(t, http.StatusOK, revokeRec.Code, revokeRec.Body.String())
+
+		refreshRec := dpopPost(t, handler, clientKey, "http://127.0.0.1:38080/oauth/token", url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {"refresh-token-123"},
+			"client_id":     {clientID},
+		})
+		require.Equal(t, http.StatusBadRequest, refreshRec.Code, refreshRec.Body.String())
+		require.Contains(t, refreshRec.Body.String(), `"error":"invalid_grant"`)
+
+		proof, _ := makeDPoPProof(t, clientKey, http.MethodPost, "http://127.0.0.1:38080/oauth/introspect", "")
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:38080/oauth/introspect", nil)
+		req.Header.Set("Authorization", "DPoP old-access-token")
+		req.Header.Set("DPoP", proof)
+		introspectRec := httptest.NewRecorder()
+		handler.ServeHTTP(introspectRec, req)
+		require.Equal(t, http.StatusUnauthorized, introspectRec.Code, introspectRec.Body.String())
+		require.Equal(t, `DPoP error="invalid_token"`, introspectRec.Header().Get("WWW-Authenticate"))
+		require.Contains(t, introspectRec.Header().Get("Access-Control-Expose-Headers"), "WWW-Authenticate")
 	})
 }

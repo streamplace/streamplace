@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -81,8 +82,48 @@ func (s *Server) serviceAudiences() []string {
 
 func (s *Server) useAuthMiddleware(e *echo.Echo) {
 	e.Use(s.ServiceAuthMiddleware())
-	e.Use(s.op.OAuthMiddleware)
+	e.Use(s.oauthMiddleware())
 	e.Use(s.PDSAuthMiddleware())
+}
+
+// oauthMiddleware wraps oatproxy's OAuthMiddleware so stale/revoked DPoP
+// credentials fall through to public endpoints unauthenticated, while
+// auth-required endpoints still return 401 with an RFC 9449 invalid_token
+// challenge so OAuth clients refresh or drop dead sessions.
+func (s *Server) oauthMiddleware() echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			if s.op == nil {
+				return next(c)
+			}
+			hasDPoPAuth := strings.HasPrefix(c.Request().Header.Get("Authorization"), "DPoP ")
+			passed := false
+			mwErr := s.op.OAuthMiddleware(func(c echo.Context) error {
+				passed = true
+				return nil
+			})(c)
+			c.Response().Header().Set("Access-Control-Expose-Headers", "DPoP-Nonce, WWW-Authenticate")
+			if c.Response().Committed {
+				return mwErr
+			}
+			if !passed {
+				log.Debug(c.Request().Context(), "ignoring rejected OAuth DPoP credentials", "path", c.Request().URL.Path, "error", mwErr)
+			}
+			err := next(c)
+			if hasDPoPAuth && GetCaller(c.Request().Context()) == nil && isEchoUnauthorized(c, err) && c.Response().Header().Get("WWW-Authenticate") == "" {
+				c.Response().Header().Set("WWW-Authenticate", `DPoP error="invalid_token"`)
+			}
+			return err
+		}
+	}
+}
+
+func isEchoUnauthorized(c echo.Context, err error) bool {
+	if c.Response().Status == http.StatusUnauthorized {
+		return true
+	}
+	var httpErr *echo.HTTPError
+	return errors.As(err, &httpErr) && httpErr.Code == http.StatusUnauthorized
 }
 
 func (s *Server) PDSAuthMiddleware() echo.MiddlewareFunc {

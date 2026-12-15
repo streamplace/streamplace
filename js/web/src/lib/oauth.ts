@@ -11,6 +11,9 @@ import { getCallbackUrl } from "./streamplace-callback";
 
 export default async function createOAuthClient(
   streamplaceUrl: string,
+  options?: {
+    onSessionDeleted?: (sub: string, cause: unknown) => void | Promise<void>;
+  },
 ): Promise<BrowserOAuthClient> {
   if (!streamplaceUrl) {
     throw new Error("streamplaceUrl is required");
@@ -100,6 +103,7 @@ export default async function createOAuthClient(
     handleResolver: streamplaceUrl,
     responseMode: "query",
     clientMetadata: meta,
+    onSessionDeleted: options?.onSessionDeleted,
   });
 
   getLoginHint = routeOAuthThroughStreamplace(

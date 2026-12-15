@@ -132,9 +132,13 @@ func concatWithHeader(ctx context.Context, client concatAPI, bucket string, head
 		wStart := p * concatPartSize
 		wEnd := min(wStart+concatPartSize, total) // exclusive
 		g.Go(func() error {
-			// A window entirely inside one source object copies server-side.
+			// A window entirely inside one source object copies server-side,
+			// unless that object is too small for a ranged copy (AWS and
+			// Bunny reject one from an object under 5MB). Such a window can
+			// only be the trailing one, since the object is smaller than a
+			// window; it falls through to the in-memory path below.
 			for i := range srcKeys {
-				if offsets[i] <= wStart && wEnd <= offsets[i]+sizes[i] {
+				if sizes[i] > minPartSize && offsets[i] <= wStart && wEnd <= offsets[i]+sizes[i] {
 					res, err := client.UploadPartCopy(gctx, &s3.UploadPartCopyInput{
 						Bucket:          aws.String(bucket),
 						Key:             aws.String(dstKey),

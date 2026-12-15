@@ -77,6 +77,10 @@ func (f *fakeConcatS3) UploadPartCopy(_ context.Context, in *awss3.UploadPartCop
 	if !ok {
 		return nil, fmt.Errorf("copy from missing object %s", key)
 	}
+	// AWS and Bunny refuse a ranged copy out of an object under 5MB.
+	if in.CopySourceRange != nil && len(b) <= minPartSize {
+		return nil, fmt.Errorf("InvalidRequest: copy source %s is %d bytes, smaller than the minimum allowable size for a copy-source-range", key, len(b))
+	}
 	start, end := parseRange(aws.ToString(in.CopySourceRange), len(b))
 	f.mu.Lock()
 	f.parts[aws.ToInt32(in.PartNumber)] = append([]byte(nil), b[start:end+1]...)
@@ -185,6 +189,17 @@ func TestConcatWithHeader(t *testing.T) {
 			objects: map[string][]byte{
 				"a": filled('a', 8*mb),
 				"b": filled('b', 1*mb),
+			},
+			order: []string{"a", "b"},
+		},
+		{
+			// The trailing window lies entirely inside a sub-5MB last object
+			// (a recording that ended just after its object rolled over): it
+			// can't be a ranged copy, so it's downloaded and uploaded.
+			name: "trailing window inside a small last object",
+			objects: map[string][]byte{
+				"a": filled('a', concatPartSize-1024),
+				"b": filled('b', 4*mb),
 			},
 			order: []string{"a", "b"},
 		},

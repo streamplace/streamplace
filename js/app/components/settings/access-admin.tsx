@@ -22,7 +22,8 @@ import {
 import { usePDSAgent } from "@streamplace/components/src/streamplace-store/xrpc";
 import { Lock } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, ScrollView } from "react-native";
+import { ActivityIndicator, Platform, ScrollView } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { place } from "streamplace";
 import { SettingsRowItem } from "./components/settings-navigation-item";
 
@@ -46,6 +47,7 @@ function errorMessage(err: unknown, fallback: string): string {
 export function AccessAdmin() {
   const { t } = useTranslation("settings");
   const { theme } = useTheme();
+  const safeAreaInsets = useSafeAreaInsets();
   const agent = usePDSAgent();
   const did = useDID();
   const isAdmin = useIsAdmin();
@@ -207,7 +209,18 @@ export function AccessAdmin() {
   );
 
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic">
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{
+        paddingBottom:
+          Platform.OS === "ios"
+            ? theme.spacing[6]
+            : (Platform.OS !== "web" ? theme.spacing[16] : 0) +
+              safeAreaInsets.bottom +
+              theme.spacing[6],
+      }}
+    >
       <View style={[zero.layout.flex.align.center, zero.px[2], zero.py[2]]}>
         <View style={{ maxWidth: 500, width: "100%" }}>
           <MenuContainer>

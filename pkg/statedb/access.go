@@ -229,7 +229,7 @@ func (state *StatefulDB) UpdateAccessPolicy(ctx context.Context, authority strin
 			current = &rec
 		}
 		next, err := mutate(current)
-		if err != nil {
+		if err != nil || next == nil {
 			return err
 		}
 		buf := bytes.NewBuffer(nil)

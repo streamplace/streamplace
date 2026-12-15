@@ -54,6 +54,9 @@ func New(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, mod mo
 		grants: map[string]map[string]statedb.AccessGrant{},
 		policy: map[string]string{},
 	}
+	if err := c.importSyndicatedRepos(ctx); err != nil {
+		return nil, err
+	}
 	if err := c.Reload(ctx); err != nil {
 		return nil, err
 	}
@@ -413,6 +416,109 @@ func (c *Controller) UpdatePolicy(ctx context.Context, roles []placestream.Acces
 		return err
 	}
 	return c.reloadLocked(ctx)
+}
+
+// GrantSyndicate implements access.Manager: grants the syndicate role and, if
+// no syndicate policy was explicitly configured, switches from the implicit off
+// default to allowlist so the grant takes effect without overriding explicit off.
+func (c *Controller) GrantSyndicate(ctx context.Context, author, subject string) error {
+	if _, err := c.CreateGrant(ctx, author, subject, access.RoleSyndicate, nil); err != nil {
+		return err
+	}
+	return c.ensureSyndicateAllowlistIfUnset(ctx)
+}
+
+func (c *Controller) ensureSyndicateAllowlistIfUnset(ctx context.Context) error {
+	if c.cli.DisableSyndication || c.cli.AccessPolicy[access.RoleSyndicate] != "" || len(c.cli.Syndicate) > 0 {
+		return nil
+	}
+	c.reloadMu.Lock()
+	defer c.reloadMu.Unlock()
+
+	updated := false
+	err := c.state.UpdateAccessPolicy(ctx, c.authority(), func(current *placestream.AccessPolicy) (*placestream.AccessPolicy, error) {
+		merged := map[string]string{}
+		var unknown []placestream.AccessDefs_RoleMode
+		if current != nil {
+			for _, rm := range current.Roles {
+				if rm.Role == access.RoleSyndicate {
+					// Explicit stored policy (including off) stays authoritative.
+					return nil, nil
+				}
+				if access.ValidRole(rm.Role) && access.ValidMode(rm.Mode) && rm.Role != access.RoleAdmin {
+					merged[rm.Role] = rm.Mode
+				} else {
+					unknown = append(unknown, rm)
+				}
+			}
+		}
+		merged[access.RoleSyndicate] = access.ModeAllowlist
+		rec := &placestream.AccessPolicy{UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+		for _, role := range access.Roles {
+			if m, ok := merged[role]; ok {
+				rec.Roles = append(rec.Roles, placestream.AccessDefs_RoleMode{Role: role, Mode: m})
+			}
+		}
+		rec.Roles = append(rec.Roles, unknown...)
+		updated = true
+		return rec, nil
+	})
+	if err != nil {
+		return err
+	}
+	if !updated {
+		return nil
+	}
+	return c.reloadLocked(ctx)
+}
+
+func syndicatedRepoImportKey(authority string) string {
+	return fmt.Sprintf("access-syndicated-repos-imported:%s", authority)
+}
+
+// importSyndicatedRepos performs a one-time import of pre-upgrade Repo.Syndicated
+// flags into syndicate access grants so existing syndicated accounts keep media
+// pull access after upgrading, while respecting any explicit syndicate=off policy.
+func (c *Controller) importSyndicatedRepos(ctx context.Context) error {
+	key := syndicatedRepoImportKey(c.authority())
+	unlock, err := c.state.WaitForNamedLock(ctx, key)
+	if err != nil {
+		return fmt.Errorf("lock syndicated-repo import: %w", err)
+	}
+	defer unlock()
+
+	done, err := c.state.GetConfig(key)
+	if err != nil {
+		return fmt.Errorf("check syndicated-repo import marker: %w", err)
+	}
+	if done != nil {
+		return nil
+	}
+	dids, err := c.state.ListSyndicatedRepos()
+	if err != nil {
+		return fmt.Errorf("list syndicated repos: %w", err)
+	}
+	imported := 0
+	note := "imported from syndicated repos"
+	for _, did := range dids {
+		if !strings.HasPrefix(did, "did:") {
+			continue
+		}
+		if _, err := c.CreateGrant(ctx, c.authority(), did, access.RoleSyndicate, &note); err != nil {
+			return fmt.Errorf("import syndicated repo %s: %w", did, err)
+		}
+		imported++
+	}
+	if imported > 0 {
+		if err := c.ensureSyndicateAllowlistIfUnset(ctx); err != nil {
+			return fmt.Errorf("enable syndicate allowlist after import: %w", err)
+		}
+		log.Log(ctx, "imported syndicated repos into access grants", "count", imported)
+	}
+	if err := c.state.PutConfig(key, []byte(time.Now().UTC().Format(time.RFC3339))); err != nil {
+		return fmt.Errorf("record syndicated-repo import marker: %w", err)
+	}
+	return nil
 }
 
 func betaInviteImportKey(authority, issuer string) string {

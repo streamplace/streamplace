@@ -72,3 +72,15 @@ func (state *StatefulDB) SyndicateRepo(did string) error {
 		DoUpdates: clause.Assignments(map[string]any{"syndicated": true}),
 	}).Create(&Repo{DID: did, IndexedAt: time.Now(), Syndicated: true}).Error
 }
+
+// ListSyndicatedRepos returns every repo DID marked syndicated in statedb.
+func (state *StatefulDB) ListSyndicatedRepos() ([]string, error) {
+	var dids []string
+	if err := state.DB.Model(&Repo{}).
+		Where("syndicated = ?", true).
+		Order("did ASC").
+		Pluck("did", &dids).Error; err != nil {
+		return nil, err
+	}
+	return dids, nil
+}

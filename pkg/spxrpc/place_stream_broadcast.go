@@ -8,7 +8,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
-	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	placestreamtypes "stream.place/streamplace/pkg/placestream"
@@ -50,7 +49,7 @@ func (s *Server) handlePlaceStreamBroadcastSyndicate(ctx context.Context, body *
 		return nil, fmt.Errorf("failed to syndicate %s: %w", did, err)
 	}
 	if s.cli.Access != nil {
-		if _, err := s.cli.Access.CreateGrant(ctx, caller.DID, did, access.RoleSyndicate, nil); err != nil {
+		if err := s.cli.Access.GrantSyndicate(ctx, caller.DID, did); err != nil {
 			return nil, fmt.Errorf("failed to grant syndicate access to %s: %w", did, err)
 		}
 	}

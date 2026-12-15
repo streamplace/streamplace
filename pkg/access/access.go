@@ -214,6 +214,9 @@ type Manager interface {
 	DeleteGrant(ctx context.Context, uri string) error
 	// UpdatePolicy sets the mode of the given roles, keeping the rest.
 	UpdatePolicy(ctx context.Context, roles []placestream.AccessDefs_RoleMode) error
+	// GrantSyndicate grants the syndicate role and enables syndicate allowlist
+	// when no explicit syndicate policy has been configured.
+	GrantSyndicate(ctx context.Context, author, subject string) error
 }
 
 // ErrNotFound is returned by DeleteGrant when the URI matches nothing.

@@ -407,3 +407,70 @@ func TestConcurrentUpdatePolicyAndCreateGrant(t *testing.T) {
 	require.NoError(t, c.DeleteGrant(ctx, uris[0]))
 	require.False(t, c.Allowed(ctx, alice, access.RoleStreamer))
 }
+
+func TestImportSyndicatedReposAndGrantSyndicate(t *testing.T) {
+	ctx := context.Background()
+
+	// Pre-upgrade statedb with a Repo.Syndicated row and no access config:
+	// upgrading imports the grant and switches implicit syndicate=off to allowlist.
+	cli := &config.CLI{
+		DBURL:           ":memory:",
+		DataDir:         t.TempDir(),
+		BroadcasterHost: "node.example",
+		AdminDIDs:       []string{admin},
+	}
+	state, err := statedb.MakeDB(ctx, cli, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, state.SyndicateRepo(alice))
+
+	c, err := New(ctx, cli, state, nil)
+	require.NoError(t, err)
+	require.Equal(t, access.ModeAllowlist, c.Modes()[access.RoleSyndicate])
+	require.True(t, c.Allowed(ctx, alice, access.RoleSyndicate))
+	require.False(t, c.Allowed(ctx, bob, access.RoleSyndicate))
+
+	// Revoking the imported grant denies alice and is not re-imported on restart.
+	grants, err := c.ListGrants(ctx, access.RoleSyndicate)
+	require.NoError(t, err)
+	require.Len(t, grants, 1)
+	require.NoError(t, c.DeleteGrant(ctx, *grants[0].Uri))
+	require.False(t, c.Allowed(ctx, alice, access.RoleSyndicate))
+
+	c2, err := New(ctx, cli, state, nil)
+	require.NoError(t, err)
+	require.False(t, c2.Allowed(ctx, alice, access.RoleSyndicate))
+
+	// Explicitly setting syndicate=off stays authoritative even when GrantSyndicate
+	// is called afterwards.
+	require.NoError(t, c2.UpdatePolicy(ctx, []placestream.AccessDefs_RoleMode{{Role: access.RoleSyndicate, Mode: access.ModeOff}}))
+	require.NoError(t, c2.GrantSyndicate(ctx, admin, bob))
+	require.Equal(t, access.ModeOff, c2.Modes()[access.RoleSyndicate])
+	require.False(t, c2.Allowed(ctx, bob, access.RoleSyndicate))
+
+	// Fresh node with no access config: GrantSyndicate promotes implicit off to
+	// allowlist so the syndicated account's media can be pulled immediately.
+	fresh := newController(t, &config.CLI{AdminDIDs: []string{admin}})
+	require.Equal(t, access.ModeOff, fresh.Modes()[access.RoleSyndicate])
+	require.NoError(t, fresh.GrantSyndicate(ctx, admin, bob))
+	require.Equal(t, access.ModeAllowlist, fresh.Modes()[access.RoleSyndicate])
+	require.True(t, fresh.Allowed(ctx, bob, access.RoleSyndicate))
+	require.False(t, fresh.Allowed(ctx, alice, access.RoleSyndicate))
+
+	// Explicit --access-policy syndicate=off is never overridden by import or GrantSyndicate.
+	offCLI := &config.CLI{
+		DBURL:           ":memory:",
+		DataDir:         t.TempDir(),
+		BroadcasterHost: "node.example",
+		AdminDIDs:       []string{admin},
+		AccessPolicy:    map[string]string{access.RoleSyndicate: access.ModeOff},
+	}
+	offState, err := statedb.MakeDB(ctx, offCLI, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, offState.SyndicateRepo(alice))
+	offCtrl, err := New(ctx, offCLI, offState, nil)
+	require.NoError(t, err)
+	require.Equal(t, access.ModeOff, offCtrl.Modes()[access.RoleSyndicate])
+	require.False(t, offCtrl.Allowed(ctx, alice, access.RoleSyndicate))
+	require.NoError(t, offCtrl.GrantSyndicate(ctx, admin, bob))
+	require.False(t, offCtrl.Allowed(ctx, bob, access.RoleSyndicate))
+}

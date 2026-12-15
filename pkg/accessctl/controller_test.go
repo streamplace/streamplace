@@ -435,10 +435,32 @@ func TestImportSyndicatedReposAndGrantSyndicate(t *testing.T) {
 	require.Len(t, grants, 1)
 	require.NoError(t, c.DeleteGrant(ctx, *grants[0].Uri))
 	require.False(t, c.Allowed(ctx, alice, access.RoleSyndicate))
+	repo, err := state.GetRepo(alice)
+	require.NoError(t, err)
+	require.NotNil(t, repo)
+	require.False(t, repo.Syndicated, "deleting a syndicate grant clears Repo.Syndicated")
 
 	c2, err := New(ctx, cli, state, nil)
 	require.NoError(t, err)
 	require.False(t, c2.Allowed(ctx, alice, access.RoleSyndicate))
+
+	// A node already running access control (stored policy present, no import marker)
+	// must NOT resurrect a previously revoked syndicate grant from a stale Repo.Syndicated flag.
+	revokedCLI := &config.CLI{
+		DBURL:           ":memory:",
+		DataDir:         t.TempDir(),
+		BroadcasterHost: "node.example",
+		AdminDIDs:       []string{admin},
+	}
+	revokedState, err := statedb.MakeDB(ctx, revokedCLI, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, revokedState.SyndicateRepo(alice))
+	require.NoError(t, revokedState.PutAccessPolicy(ctx, revokedCLI.BroadcasterDID(), &placestream.AccessPolicy{
+		Roles: []placestream.AccessDefs_RoleMode{{Role: access.RoleSyndicate, Mode: access.ModeAllowlist}},
+	}))
+	revokedCtrl, err := New(ctx, revokedCLI, revokedState, nil)
+	require.NoError(t, err)
+	require.False(t, revokedCtrl.Allowed(ctx, alice, access.RoleSyndicate), "stale Repo.Syndicated must not resurrect revoked grant on access-control node")
 
 	// Explicitly setting syndicate=off stays authoritative even when GrantSyndicate
 	// is called afterwards.

@@ -360,11 +360,23 @@ func (c *Controller) DeleteGrant(ctx context.Context, uri string) error {
 	c.reloadMu.Lock()
 	defer c.reloadMu.Unlock()
 
+	g, err := c.state.GetAccessGrant(ctx, uri)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return access.ErrNotFound
+		}
+		return err
+	}
 	if err := c.state.DeleteAccessGrant(ctx, uri); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return access.ErrNotFound
 		}
 		return err
+	}
+	if g.Role == access.RoleSyndicate {
+		if err := c.state.UnsyndicateRepo(g.SubjectDID); err != nil {
+			log.Warn(ctx, "failed to clear syndicated repo flag after grant revocation", "did", g.SubjectDID, "error", err)
+		}
 	}
 	return c.reloadLocked(ctx)
 }
@@ -492,6 +504,23 @@ func (c *Controller) importSyndicatedRepos(ctx context.Context) error {
 		return fmt.Errorf("check syndicated-repo import marker: %w", err)
 	}
 	if done != nil {
+		return nil
+	}
+	// If this node already has stored access-control state (policy or grants),
+	// it is already running access control and any missing syndicate grant may
+	// have been explicitly revoked — do not resurrect access from Repo.Syndicated.
+	existingPolicy, err := c.state.GetAccessPolicy(ctx, c.authority())
+	if err != nil {
+		return fmt.Errorf("check existing access policy before syndicated-repo import: %w", err)
+	}
+	existingGrants, err := c.state.ListAccessGrants(ctx, c.authority())
+	if err != nil {
+		return fmt.Errorf("check existing access grants before syndicated-repo import: %w", err)
+	}
+	if existingPolicy != nil || len(existingGrants) > 0 {
+		if err := c.state.PutConfig(key, []byte(time.Now().UTC().Format(time.RFC3339))); err != nil {
+			return fmt.Errorf("record syndicated-repo import marker: %w", err)
+		}
 		return nil
 	}
 	dids, err := c.state.ListSyndicatedRepos()

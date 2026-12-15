@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,12 +10,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/julienschmidt/httprouter"
+	"github.com/slok/go-http-metrics/middleware"
+	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"github.com/stretchr/testify/require"
 
 	"stream.place/streamplace/pkg/atproto"
@@ -25,6 +29,7 @@ import (
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/spxrpc"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/vod"
 )
@@ -172,6 +177,73 @@ func newOriginRecoveryTestNode(t *testing.T) (*config.CLI, model.Model) {
 		atproto.ServerPubMultibase = ""
 	})
 	return cli, mod
+}
+
+func TestVideoListAfterIndexRebuild(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	cli := &config.CLI{
+		BroadcasterHost: "example.com",
+		ServerHost:      "server.example.com",
+		DBURL:           "sqlite://" + filepath.Join(dir, "state.db"),
+		DataDir:         dir,
+	}
+	old := bdasl.CID([]byte("old video"))
+	recent := bdasl.CID([]byte("recent video"))
+	state, err := statedb.MakeDB(ctx, cli, nil, nil)
+	require.NoError(t, err)
+	handle, err := atproto.MakeServerRepo(ctx, cli, state)
+	require.NoError(t, err)
+	require.NoError(t, vod.PublishOrigin(ctx, cli, old, 123, "video/mp4"))
+	require.NoError(t, handle.Close())
+
+	// Age out the commit, not the record in the server repo.
+	events, err := sql.Open("sqlite3", filepath.Join(dir, "server-repo", "commits.db"))
+	require.NoError(t, err)
+	_, err = events.Exec("UPDATE server_commit_events SET timestamp = ?", time.Now().Add(-7*24*time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, events.Close())
+
+	// A staged index already has the creator's records and a recent origin.
+	mod, err := model.MakeDB(filepath.Join(dir, "index"))
+	require.NoError(t, err)
+	db, err := mod.(*model.DBModel).DB.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	const videos = "at://did:plc:alice/place.stream.video/"
+	const tracks = "at://did:plc:alice/place.stream.media.track/"
+	putHostedVideo(t, mod, videos+"old", tracks+"old", old)
+	putHostedVideo(t, mod, videos+"recent", tracks+"recent", recent)
+	putHostedVideo(t, mod, videos+"remote", tracks+"remote", bdasl.CID([]byte("remote")))
+	require.NoError(t, mod.UpsertOwnMediaOrigin(ctx, cli.ServerDID(), recent, 456, "video/mp4"))
+
+	state, err = statedb.MakeDB(ctx, cli, nil, mod)
+	require.NoError(t, err)
+	handle, err = atproto.MakeServerRepo(ctx, cli, state)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, handle.Close())
+		atproto.ServerRepo = nil
+		atproto.ServerCarStore = nil
+		atproto.ServerPubMultibase = ""
+	})
+	commits, err := atproto.GetServerCommitEventsSinceSeq(cli.ServerDID(), 0)
+	require.NoError(t, err)
+	require.Empty(t, commits, "startup must restore the listing without replaying or republishing commits")
+
+	op := oatproxy.New(&oatproxy.Config{Host: cli.BroadcasterHost})
+	server, err := spxrpc.NewServer(ctx, cli, mod, state, op, middleware.New(middleware.Config{}), nil, nil, nil, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	rr := httptest.NewRecorder()
+	server.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.media.getVideoList", nil))
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var page placestream.MediaGetVideoList_Output
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &page))
+	var listed []string
+	for _, video := range page.Videos {
+		listed = append(listed, video.Uri)
+	}
+	require.ElementsMatch(t, []string{videos + "old", videos + "recent"}, listed)
 }
 
 func TestReindexOriginsRecoversStoredVODs(t *testing.T) {

@@ -28,7 +28,7 @@ Get information about a Streamplace broadcaster.
 | ------------- | ----------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
 | `broadcaster` | `string`          | ✅    | DID of the Streamplace broadcaster to which this server belongs                                                                                                                                                                       | Format: `did` |
 | `server`      | `string`          | ❌    | DID of this particular Streamplace server                                                                                                                                                                                             | Format: `did` |
-| `admins`      | Array of `string` | ❌    | Array of DIDs authorized as admins                                                                                                                                                                                                    |               |
+| `admins`      | Array of `string` | ❌    | Deprecated and no longer populated. Clients learn their own roles from place.stream.access.getStatus; admins manage grants via place.stream.access.*.                                                                                 |               |
 | `moqURL`      | `string`          | ❌    | moqt:// URL of this server's Media over QUIC listener, which peers push streams to and pull them from; a certhash query parameter pins the server certificate (SHA-256, hex) when it is self-signed. Absent when the listener is off. | Format: `uri` |
 
 ---
@@ -70,7 +70,7 @@ Get information about a Streamplace broadcaster.
                 "type": "string",
                 "format": "did"
               },
-              "description": "Array of DIDs authorized as admins"
+              "description": "Deprecated and no longer populated. Clients learn their own roles from place.stream.access.getStatus; admins manage grants via place.stream.access.*."
             },
             "moqURL": {
               "type": "string",

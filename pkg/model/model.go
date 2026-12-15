@@ -172,6 +172,7 @@ type Model interface {
 	UpsertBetaInvite(ctx context.Context, rec placestream.BetaInvite, aturi syntax.ATURI) error
 	DeleteBetaInvite(ctx context.Context, uri string) error
 	HasBetaInvite(ctx context.Context, fromRepoDID, subjectDID, feature string) (bool, error)
+	ListBetaInvites(ctx context.Context, fromRepoDID string) ([]BetaInvite, error)
 	UpsertBetaRequest(ctx context.Context, rec placestream.BetaRequest, aturi syntax.ATURI) error
 	DeleteBetaRequest(ctx context.Context, uri string) error
 	HasBetaRequest(ctx context.Context, subjectDID, feature string) (bool, error)

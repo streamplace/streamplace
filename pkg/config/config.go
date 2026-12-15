@@ -28,6 +28,7 @@ import (
 	"github.com/lmittmann/tint"
 	slogGorm "github.com/orandin/slog-gorm"
 	urfavecli "github.com/urfave/cli/v3"
+	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/aqpub"
@@ -169,48 +170,52 @@ type CLI struct {
 	BehindHTTPSProxy            bool
 	SegmentDebugDir             string
 	AdminDIDs                   []string
-	Syndicate                   []string
-	TrustedTranscoders          []string
-	PlayerTelemetry             bool
-	PlaybackWorkerURL           string
-	Ingests                     *placestream.IngestGetIngestUrls_Output
-	S3Endpoint                  string
-	S3Bucket                    string
-	S3AccessKeyID               string
-	S3SecretAccessKey           string
-	S3Region                    string
-	VODMoQ                      bool
-	VODCDNURL                   string
-	VODCDNProvider              string
-	BunnyTokenAuthKey           string
-	BunnyPullZone               string
-	BunnyLogStorageZone         string
-	BunnyLogStorageEndpoint     string
-	BunnyLogStorageKey          string
-	CDNLogIngestInterval        time.Duration
-	LiveCDNURL                  string
-	LiveCDNProvider             string
-	LiveBunnyTokenAuthKey       string
-	LiveCDNTokenTTL             time.Duration
-	DisableSyndication          bool
-	MuxlInitialMemoryMB         int
-	MuxlMaxMemoryMB             int
-	GamesAPIURL                 string
-	GamesAPIClientKey           string
-	GamesAPIClientSecret        string
-	BetaInviteDID               string
-	ViewLogFlushInterval        time.Duration
-	ViewCountAggregateInterval  time.Duration
-	ViewCountAggregateLag       time.Duration
-	VODConcurrency              int
-	MaximumLiveBitrate          int
-	SweepConcurrency            int
-	SweepInterval               time.Duration
-	SweepBootDelay              time.Duration
-	DeepenRate                  int
-	IndexDepth                  int
-	FirehoseReplayWindow        time.Duration
-	IndexDBConnections          int
+	// Access is the node's role-based access controller, installed at boot.
+	Access access.Manager
+	// AccessPolicy seeds initial modes per role (--access-policy).
+	AccessPolicy               map[string]string
+	Syndicate                  []string
+	TrustedTranscoders         []string
+	PlayerTelemetry            bool
+	PlaybackWorkerURL          string
+	Ingests                    *placestream.IngestGetIngestUrls_Output
+	S3Endpoint                 string
+	S3Bucket                   string
+	S3AccessKeyID              string
+	S3SecretAccessKey          string
+	S3Region                   string
+	VODMoQ                     bool
+	VODCDNURL                  string
+	VODCDNProvider             string
+	BunnyTokenAuthKey          string
+	BunnyPullZone              string
+	BunnyLogStorageZone        string
+	BunnyLogStorageEndpoint    string
+	BunnyLogStorageKey         string
+	CDNLogIngestInterval       time.Duration
+	LiveCDNURL                 string
+	LiveCDNProvider            string
+	LiveBunnyTokenAuthKey      string
+	LiveCDNTokenTTL            time.Duration
+	DisableSyndication         bool
+	MuxlInitialMemoryMB        int
+	MuxlMaxMemoryMB            int
+	GamesAPIURL                string
+	GamesAPIClientKey          string
+	GamesAPIClientSecret       string
+	BetaInviteDID              string
+	ViewLogFlushInterval       time.Duration
+	ViewCountAggregateInterval time.Duration
+	ViewCountAggregateLag      time.Duration
+	VODConcurrency             int
+	MaximumLiveBitrate         int
+	SweepConcurrency           int
+	SweepInterval              time.Duration
+	SweepBootDelay             time.Duration
+	DeepenRate                 int
+	IndexDepth                 int
+	FirehoseReplayWindow       time.Duration
+	IndexDBConnections         int
 }
 
 // DefaultSweepInterval is how often the atproto sweep re-runs when
@@ -1158,7 +1163,7 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.StringFlag{
 				Name:  "admin-dids",
-				Usage: `comma-separated list of DIDs that are authorized to modify branding and other admin operations (default: "")`,
+				Usage: `comma-separated list of DIDs seeded with the admin role: they manage branding and access control (default: "")`,
 				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
 					if s == "" {
 						return nil
@@ -1167,6 +1172,22 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_ADMIN_DIDS"),
+			},
+			&urfavecli.StringFlag{
+				Name:  "access-policy",
+				Usage: `seed the access policy as comma-separated role=mode pairs (roles: streamer, syndicate, vod; modes: open, allowlist, off) (default: "")`,
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					if s == "" {
+						return nil
+					}
+					policy, err := access.ParsePolicy(s)
+					if err != nil {
+						return fmt.Errorf("--access-policy: %w", err)
+					}
+					cli.AccessPolicy = policy
+					return nil
+				},
+				Sources: urfavecli.EnvVars("SP_ACCESS_POLICY"),
 			},
 			&urfavecli.StringFlag{
 				Name:  "syndicate",
@@ -1938,21 +1959,63 @@ func (cli *CLI) AddressSliceFlag(name, defaultValue, usage string, dest *[]aqpub
 	}
 }
 
-func (cli *CLI) StreamIsAllowed(did string) error {
-	if cli.WideOpen {
-		return nil
+// Allowed reports whether did holds role, delegating to cli.Access when installed
+// and falling back to environment-flag defaults before boot or in unit tests.
+func (cli *CLI) Allowed(ctx context.Context, did, role string) bool {
+	if cli.Access != nil {
+		return cli.Access.Allowed(ctx, did, role)
 	}
-	// if the user set no test streams, anyone can stream
+	if !access.ValidRole(role) {
+		return false
+	}
+	if role == access.RoleAdmin {
+		return did != "" && slices.Contains(cli.AdminDIDs, did)
+	}
+	if role == access.RoleSyndicate && cli.DisableSyndication {
+		return false
+	}
+	if did != "" && slices.Contains(cli.AdminDIDs, did) {
+		return true
+	}
+	switch role {
+	case access.RoleStreamer:
+		return cli.envStreamAllowed(did)
+	case access.RoleVOD:
+		if cli.WideOpen {
+			return true
+		}
+		if cli.BetaInviteDID != "" {
+			return false
+		}
+		return cli.envStreamAllowed(did)
+	case access.RoleSyndicate:
+		for _, d := range cli.Syndicate {
+			if d == "*" || d == did {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (cli *CLI) envStreamAllowed(did string) bool {
+	if cli.WideOpen {
+		return true
+	}
 	openServer := len(cli.AllowedStreams) == 0 || (cli.TestStream && len(cli.AllowedStreams) == 1)
-	// but only valid atproto accounts! did:key is only allowed for our local test stream
 	isDIDKey := strings.HasPrefix(did, constants.DID_KEY_PREFIX)
 	if openServer && !isDIDKey {
+		return true
+	}
+	return slices.Contains(cli.AllowedStreams, did)
+}
+
+func (cli *CLI) StreamIsAllowed(did string) error {
+	if cli.Allowed(context.Background(), did, access.RoleStreamer) {
 		return nil
 	}
-	if slices.Contains(cli.AllowedStreams, did) {
-		return nil
-	}
-	return fmt.Errorf("user is not allowed to stream")
+	return fmt.Errorf("user %s is not allowed to stream on this node", did)
 }
 
 func (cli *CLI) BroadcasterDID() string {
@@ -2051,18 +2114,12 @@ func (cli *CLI) DebugRecordingCreate(ctx context.Context, fpath []string, conten
 }
 
 func (cli *CLI) ShouldSyndicate(did string) bool {
-	if cli.DisableSyndication {
-		return false
-	}
-	for _, d := range cli.Syndicate {
-		if d == "*" {
-			return true
-		}
-		if d == did {
-			return true
-		}
-	}
-	return false
+	return cli.Allowed(context.Background(), did, access.RoleSyndicate)
+}
+
+// IsAdmin reports whether did holds the admin role.
+func (cli *CLI) IsAdmin(did string) bool {
+	return cli.Allowed(context.Background(), did, access.RoleAdmin)
 }
 
 // RenditionLadder is the rendition ladder this node transcodes

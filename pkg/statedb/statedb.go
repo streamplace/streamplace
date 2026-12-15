@@ -94,6 +94,7 @@ var StatefulDBModels = []any{
 	DraftVideo{},
 	CDNLogPart{},
 	Lease{},
+	AccessGrant{},
 }
 
 var NoPostgresDatabaseCode = "3D000"
@@ -178,6 +179,9 @@ func MakeDB(ctx context.Context, cli *config.CLI, noter notificationpkg.Notifier
 	}
 	if err := migrateStreamViewTotals(ctx, db); err != nil {
 		return nil, fmt.Errorf("carrying over stream view totals: %w", err)
+	}
+	if err := migrateAccessGrantURIs(ctx, db); err != nil {
+		return nil, fmt.Errorf("migrating access grant URIs: %w", err)
 	}
 
 	err = db.Use(prometheus.New(prometheus.Config{

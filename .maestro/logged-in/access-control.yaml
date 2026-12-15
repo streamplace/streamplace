@@ -1,0 +1,127 @@
+appId: ${APP_ID}
+tags:
+  - logged-in
+  - access-control
+# Web counterpart: js/e2e-web/flows/access-control.spec.ts.
+onFlowStart:
+  - evalScript: ${output.accessPolicyChanged = false}
+  - evalScript: ${output.accessGrantCreated = false}
+onFlowComplete:
+  - runFlow:
+      when:
+        true:
+          ${output.accessGrantCreated === true || output.accessPolicyChanged ===
+          true}
+      commands:
+        - launchApp
+        - extendedWaitUntil:
+            visible:
+              id: "home-stream-card"
+            timeout: 30000
+        - openLink: "${APP_ID}://settings/access"
+        - extendedWaitUntil:
+            visible:
+              id: "access-policy-streamer"
+            timeout: 30000
+        - runFlow:
+            when:
+              true: ${output.accessGrantCreated === true}
+            commands:
+              - scrollUntilVisible:
+                  element:
+                    id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+                  direction: DOWN
+                  timeout: 15000
+              - tapOn:
+                  id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+              - tapOn:
+                  id: "access-confirm-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+              - extendedWaitUntil:
+                  notVisible:
+                    id: "access-grant-streamer-${PRELIVE_ACCOUNT_DID}"
+                  timeout: 15000
+        - runFlow:
+            when:
+              true: ${output.accessPolicyChanged === true}
+            commands:
+              - scrollUntilVisible:
+                  element:
+                    id: "access-policy-streamer-open"
+                  direction: UP
+                  timeout: 15000
+              - tapOn:
+                  id: "access-policy-streamer-open"
+---
+- runFlow:
+    when:
+      true: ${PRELIVE_ACCOUNT_DID != ""}
+    commands:
+      - launchApp
+      - extendedWaitUntil:
+          visible:
+            id: "home-stream-card"
+          timeout: 30000
+      - tapOn:
+          text: "Settings"
+      - scrollUntilVisible:
+          element:
+            text: "Access Control"
+          direction: DOWN
+          timeout: 15000
+      - tapOn:
+          text: "Access Control"
+      - extendedWaitUntil:
+          visible:
+            id: "access-policy-streamer"
+          timeout: 30000
+      # Switch streamer role to allowlist at runtime.
+      - tapOn:
+          id: "access-policy-streamer-allowlist"
+      - evalScript: ${output.accessPolicyChanged = true}
+      - runScript:
+          file: access-control.js
+          env:
+            EXPECTED_STREAMER_MODE: allowlist
+      # Grant the second account the streamer role by handle.
+      - scrollUntilVisible:
+          element:
+            id: "access-subject-input"
+          direction: DOWN
+          timeout: 15000
+      - tapOn:
+          id: "access-subject-input"
+      - inputText: "${PRELIVE_ACCOUNT_HANDLE}"
+      - hideKeyboard
+      - tapOn:
+          id: "access-grant-role-streamer"
+      - tapOn:
+          id: "access-add-grant-button"
+      - evalScript: ${output.accessGrantCreated = true}
+      - scrollUntilVisible:
+          element:
+            id: "access-grant-streamer-${PRELIVE_ACCOUNT_DID}"
+          direction: DOWN
+          timeout: 30000
+      - takeScreenshot: access-control-granted
+      # Cleanly revoke the grant and restore streamer mode to open.
+      - tapOn:
+          id: "access-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+      - tapOn:
+          id: "access-confirm-remove-streamer-${PRELIVE_ACCOUNT_DID}"
+      - extendedWaitUntil:
+          notVisible:
+            id: "access-grant-streamer-${PRELIVE_ACCOUNT_DID}"
+          timeout: 15000
+      - evalScript: ${output.accessGrantCreated = false}
+      - scrollUntilVisible:
+          element:
+            id: "access-policy-streamer-open"
+          direction: UP
+          timeout: 15000
+      - tapOn:
+          id: "access-policy-streamer-open"
+      - evalScript: ${output.accessPolicyChanged = false}
+      - runScript:
+          file: access-control.js
+          env:
+            EXPECTED_STREAMER_MODE: open

@@ -71,6 +71,12 @@ func (state *StatefulDB) GetSessionByDID(did string) (*oatproxy.OAuthSession, er
 	return &session, nil
 }
 
+// HasSession reports whether statedb holds a non-revoked OAuth session for did.
+func (state *StatefulDB) HasSession(did string) bool {
+	session, err := state.GetSessionByDID(did)
+	return err == nil && session != nil
+}
+
 // ErrNoSessionWithScope means the user has valid sessions, but none of them
 // was granted the required scope — i.e. they declined those permissions on
 // every device they're logged in on.

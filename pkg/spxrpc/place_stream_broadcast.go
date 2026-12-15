@@ -19,7 +19,6 @@ func (s *Server) handlePlaceStreamBroadcastGetBroadcaster(ctx context.Context) (
 	out := &placestreamtypes.BroadcastGetBroadcaster_Output{
 		Broadcaster: broadcaster,
 		Server:      &server,
-		Admins:      s.cli.AdminDIDs,
 	}
 	// Asked for on every dial by a peer pushing streams here (--peers):
 	// the URL carries a self-signed certificate's hash, which rotates.

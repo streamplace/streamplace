@@ -63,6 +63,10 @@
         "codec": { "type": "string" },
         "width": { "type": "integer" },
         "height": { "type": "integer" },
+        "frameRate": {
+          "type": "integer",
+          "description": "Approximate frames per second (video tracks)."
+        },
         "channels": { "type": "integer" },
         "sampleRate": { "type": "integer" },
         "bandwidth": { "type": "integer" },

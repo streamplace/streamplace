@@ -129,6 +129,7 @@ export const SCREEN_PATHS = {
   KeyManagement: "settings/streaming/key-management",
   LanguagesCategory: "settings/languages",
   BrandingAdmin: "settings/branding",
+  ModerationAdmin: "settings/moderation",
   BadgeSelection: "settings/account/badges",
   BadgeIssuer: "settings/issue-badges",
   // Tabs
@@ -246,6 +247,7 @@ export const streamplaceLinkingOptions: LinkingOptions<ReactNavigation.RootParam
                 KeyManagement: SCREEN_PATHS.KeyManagement,
                 LanguagesCategory: SCREEN_PATHS.LanguagesCategory,
                 BrandingAdmin: SCREEN_PATHS.BrandingAdmin,
+                ModerationAdmin: SCREEN_PATHS.ModerationAdmin,
                 BadgeSelection: SCREEN_PATHS.BadgeSelection,
                 BadgeIssuer: SCREEN_PATHS.BadgeIssuer,
               },

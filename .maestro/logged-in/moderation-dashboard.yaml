@@ -1,0 +1,104 @@
+appId: ${APP_ID}
+---
+# The harness account is a node admin (SP_ADMIN_DIDS in pkg/cmd/e2e.go) and
+# signed in before logged-in flows run. Verify the Settings entry, mobile
+# master-detail triage flow, and section switching on iOS and Android.
+# Web counterpart: js/e2e-web/flows/moderation-dashboard.spec.ts.
+- launchApp
+- tapOn:
+    text: "Settings"
+- scrollUntilVisible:
+    element:
+      id: "settings-moderation"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "settings-moderation"
+- extendedWaitUntil:
+    visible:
+      id: "moderation-dashboard"
+    timeout: 30000
+- takeScreenshot: moderation-dashboard-queue
+- scrollUntilVisible:
+    element:
+      id: "moderation-queue-item-subj-1"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "moderation-queue-item-subj-1"
+- extendedWaitUntil:
+    visible:
+      id: "moderation-action-panel"
+    timeout: 30000
+- assertVisible: "@airdrop-live-official.bsky.social"
+- scrollUntilVisible:
+    element:
+      id: "moderation-action-escalate"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "moderation-action-escalate"
+- scrollUntilVisible:
+    element:
+      id: "moderation-action-note"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "moderation-action-note"
+- inputText: "Escalate phishing stream"
+- tapOn:
+    text: "Take moderation action"
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element:
+      id: "moderation-action-submit"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "moderation-action-submit"
+- scrollUntilVisible:
+    element:
+      text: "Escalate phishing stream"
+    direction: DOWN
+    timeout: 15000
+    centerElement: true
+- takeScreenshot: moderation-dashboard-actioned
+- scrollUntilVisible:
+    element:
+      id: "moderation-back-to-queue"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: "moderation-back-to-queue"
+- scrollUntilVisible:
+    element:
+      text: "Events"
+    direction: UP
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    text: "Events"
+- extendedWaitUntil:
+    visible:
+      id: "moderation-events-view"
+    timeout: 15000
+- assertVisible: "Escalate phishing stream"
+- tapOn:
+    text: "Policy"
+- extendedWaitUntil:
+    visible:
+      id: "moderation-policy-view"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: "Node administrators"
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- takeScreenshot: moderation-dashboard-policy

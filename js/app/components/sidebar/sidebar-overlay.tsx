@@ -9,6 +9,7 @@ import {
   Icon as ThemedIcon,
   useBrandingAsset,
   useDID,
+  useIsAdmin,
   useSidebarBackgroundImage,
   useTheme,
   useUrl,
@@ -42,6 +43,7 @@ import {
   Radio,
   Search,
   Settings as SettingsIcon,
+  ShieldAlert,
   UserCircle,
   Video,
 } from "lucide-react-native";
@@ -402,6 +404,7 @@ export function SidebarOverlay() {
   const streamplaceUrl = useUrl();
   const sidebarBackgroundImageAsset = useSidebarBackgroundImage();
   const did = useDID();
+  const isAdmin = useIsAdmin();
   const viewerHandle = useStore((state) =>
     did ? state.profiles[did]?.handle : undefined,
   );
@@ -502,6 +505,15 @@ export function SidebarOverlay() {
     },
   ];
 
+  const adminItems: SidebarNavItem[] = [
+    {
+      icon: ShieldAlert,
+      label: "Moderation",
+      href: "/settings/moderation",
+      hidden: !isAdmin,
+    },
+  ];
+
   // You / meta destinations. Account lives under Settings, so it's dropped from
   // the sidebar — this row is just the logged-out "Log in" entry.
   const secondaryItems: SidebarNavItem[] = [
@@ -574,10 +586,16 @@ export function SidebarOverlay() {
       </Text>
     );
 
+  const allNavItems = [
+    ...browseItems,
+    ...creatorItems,
+    ...adminItems,
+    ...secondaryItems,
+  ];
   const renderItems = (items: SidebarNavItem[]) => {
-    // A prefix match (Settings spans /settings/*) yields when a sibling entry
+    // A prefix match (Settings spans /settings/*) yields when another entry
     // matches the current path exactly, so only the page you're on lights up.
-    const onExactEntry = items.some(
+    const onExactEntry = allNavItems.some(
       (item) => !item.hidden && item.href === currentPath,
     );
     return items.map((item) => {
@@ -744,6 +762,12 @@ export function SidebarOverlay() {
             <>
               {renderSectionHeader("Creator Dashboard")}
               <View style={{ gap: 2 }}>{renderItems(creatorItems)}</View>
+            </>
+          )}
+          {adminItems.some((item) => !item.hidden) && (
+            <>
+              {renderSectionHeader("Admin")}
+              <View style={{ gap: 2 }}>{renderItems(adminItems)}</View>
             </>
           )}
         </>

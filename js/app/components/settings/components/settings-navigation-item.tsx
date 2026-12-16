@@ -15,6 +15,7 @@ interface SettingsNavigationItemProps {
   title: string;
   screen: keyof SettingsStackParamList;
   icon: LucideIcon;
+  testID?: string;
 }
 
 // Linear-style settings rows: quiet at rest, surface fill on hover/press,
@@ -43,12 +44,14 @@ export function SettingsNavigationItem({
   title,
   screen,
   icon: Icon,
+  testID,
 }: SettingsNavigationItemProps) {
   const navigation = useNavigation();
   const styles = useRowStyles();
 
   return (
     <Pressable
+      testID={testID}
       onPress={() => navigation.dispatch(CommonActions.navigate(screen))}
     >
       {({ pressed, hovered }: any) => (

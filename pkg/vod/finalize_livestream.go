@@ -120,6 +120,7 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 		return "", fmt.Errorf("assemble content blob: %w", err)
 	}
 
+	populateMetafileFromStore(ctx, store, muxlCID, metafile)
 	if err := runVODStage(ctx, stageMetafile, func(ctx context.Context) error {
 		return writeMetafile(ctx, store, muxlCID, metafile)
 	}); err != nil {

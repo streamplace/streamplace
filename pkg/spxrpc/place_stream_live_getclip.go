@@ -26,7 +26,8 @@ func (s *Server) handlePlaceStreamLiveGetClip(ctx context.Context, end string, s
 // is how a third-party app holding the rpc scope calls it through its PDS.
 func (s *Server) HandleGetClip(c echo.Context) error {
 	ctx := c.Request().Context()
-	if GetCaller(ctx) == nil {
+	caller := GetCaller(ctx)
+	if caller == nil {
 		return echo.NewHTTPError(http.StatusUnauthorized, "AuthenticationRequired")
 	}
 	start, err := time.Parse(time.RFC3339, c.QueryParam("start"))
@@ -59,6 +60,21 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
+		return s.checkClipAllowed(ctx, caller.DID, did, policy)
+	})
+	if ferr != nil {
+		var he *echo.HTTPError
+		if errors.As(ferr, &he) {
+			return he
+		}
+		return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
+	}
+	clip = filtered
+	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
+	if s.mm != nil {
+		s.mm.RetainSegments(did, 10*time.Minute)
+	}
 	header, err := clip.Header(ctx)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -67,6 +83,9 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	h := c.Response().Header()
 	h.Set("Content-Type", "video/mp4")
 	h.Set("Content-Length", strconv.FormatInt(int64(len(header))+clip.BodySize(), 10))
+	h.Set("X-Clip-Start", time.UnixMilli(clip.StartMs()).UTC().Format(time.RFC3339Nano))
+	h.Set("X-Clip-End", time.UnixMilli(clip.EndMs()).UTC().Format(time.RFC3339Nano))
+	h.Set("Access-Control-Expose-Headers", "X-Clip-Start, X-Clip-End")
 	c.Response().WriteHeader(http.StatusOK)
 	if _, err := c.Response().Write(header); err != nil {
 		return nil

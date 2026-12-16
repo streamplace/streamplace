@@ -132,6 +132,7 @@ const DialogBottomSheet = forwardRef<
         }}
       >
         <BottomSheetScrollView
+          keyboardShouldPersistTaps="handled"
           style={{
             flex: 1,
             width: "100%",

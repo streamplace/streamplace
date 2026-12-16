@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -18,8 +19,19 @@ import (
 	"stream.place/streamplace/pkg/placestream"
 )
 
+type ClipPlayableFunc func(ctx context.Context, uri string, rec *placestream.Video) bool
+
 type DBModel struct {
-	DB *gorm.DB
+	DB                  *gorm.DB
+	clipPlayableChecker atomic.Pointer[ClipPlayableFunc]
+}
+
+func (m *DBModel) SetClipPlayableChecker(fn ClipPlayableFunc) {
+	if fn == nil {
+		m.clipPlayableChecker.Store(nil)
+		return
+	}
+	m.clipPlayableChecker.Store(&fn)
 }
 
 type Model interface {
@@ -49,6 +61,7 @@ type Model interface {
 	UpdateSigningKey(key *SigningKey) error
 	GetSigningKey(ctx context.Context, did, repoDID string) (*SigningKey, error)
 	RevokeSigningKey(ctx context.Context, uri, repoRev string, revokedAt time.Time) (*SigningKey, error)
+	HasRepoSigningKey(did, repoDID string) (bool, error)
 	GetSigningKeysForRepo(repoDID string) ([]SigningKey, error)
 
 	CreateFollow(ctx context.Context, userDID, rev string, follow appbsky.GraphFollow) error
@@ -154,9 +167,13 @@ type Model interface {
 	GetBadgeIssuancesForRecipient(ctx context.Context, recipientDID string) ([]*BadgeIssuance, error)
 
 	UpsertVideo(ctx context.Context, rec placestream.Video, aturi syntax.ATURI) error
+	UpsertClipVideo(ctx context.Context, rec placestream.Video, aturi syntax.ATURI, sourceStreamerDID string) error
 	DeleteVideo(ctx context.Context, uri string) error
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
+	GetVideoRowByURI(ctx context.Context, uri string) (*Video, error)
+	GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error)
 	GetLatestVideosForRepo(ctx context.Context, repoDID string, limit int) ([]*Video, error)
+	SetClipPlayableChecker(fn ClipPlayableFunc)
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error
@@ -199,6 +216,13 @@ type Model interface {
 	DeleteVodGate(ctx context.Context, uri string) error
 	GetVodGate(ctx context.Context, uri string) (*VodGate, error)
 	GetUserVodGates(ctx context.Context, userDID string) ([]*VodGate, error)
+
+	CreateClipGate(ctx context.Context, gate *ClipGate) error
+	DeleteClipGate(ctx context.Context, uri string) error
+	GetClipGate(ctx context.Context, uri string) (*ClipGate, error)
+	GetUserClipGates(ctx context.Context, userDID string) ([]*ClipGate, error)
+	HasClipGateForURI(ctx context.Context, clipURI string) (bool, error)
+	IsClipGated(ctx context.Context, clipURI, sourceStreamerDID string) (bool, error)
 }
 
 // DBRevision selects the on-disk index schema. A new revision is rebuilt with streamplace sync.
@@ -332,6 +356,7 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 		VodComment{},
 		Like{},
 		VodGate{},
+		ClipGate{},
 		Verification{},
 		ChatAccessRule{},
 	} {
@@ -343,7 +368,11 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 	if err := migrateModerationDelegationKeys(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("migrating moderation delegation keys: %w", err)
 	}
-	return &DBModel{DB: db}, nil
+	dbModel := &DBModel{DB: db}
+	if err := backfillVideoSourceStreamers(context.Background(), dbModel); err != nil {
+		return nil, fmt.Errorf("backfilling video source streamers: %w", err)
+	}
+	return dbModel, nil
 }
 
 // SQLiteBusyTimeout is how long a sqlite connection waits for a lock another

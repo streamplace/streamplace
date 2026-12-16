@@ -107,6 +107,11 @@ export const handleWebSocketMessages = (
         state = {
           ...state,
           livestream: newLivestream,
+          pinnedComment:
+            newLivestream.record.endedAt !== undefined &&
+            state.pinnedComment?.record.livestream
+              ? null
+              : state.pinnedComment,
         };
       } else if (place.stream.livestream.viewerCount.isTypeOf(message)) {
         message = message as place.stream.livestream.ViewerCount;

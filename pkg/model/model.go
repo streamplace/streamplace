@@ -80,6 +80,7 @@ type Model interface {
 	CreateLivestream(ctx context.Context, ls *Livestream) error
 	GetLivestream(uri string) (*Livestream, error)
 	GetLatestLivestreamForRepo(repoDID string) (*Livestream, error)
+	GetLivestreamsForRepoInRange(repoDID string, from, to time.Time) ([]Livestream, error)
 	GetLivestreamByPostURI(postURI string) (*Livestream, error)
 	GetLatestLivestreams(limit int, before *time.Time, dids []string) ([]Livestream, error)
 
@@ -174,6 +175,7 @@ type Model interface {
 	GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error)
 	GetLatestVideosForRepo(ctx context.Context, repoDID string, limit int) ([]*Video, error)
 	SetClipPlayableChecker(fn ClipPlayableFunc)
+	ListActiveLivestreamClipRanges(ctx context.Context, streamerDID string) ([][2]int64, error)
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error

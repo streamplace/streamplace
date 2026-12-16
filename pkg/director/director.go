@@ -7,6 +7,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/localdb"
@@ -35,6 +36,11 @@ type Director struct {
 	replicator       replication.Replicator
 	localDB          localdb.LocalDB
 	atsync           *atproto.ATProtoSynchronizer
+	vodStore         blob.Store
+}
+
+func (d *Director) SetVODStore(store blob.Store) {
+	d.vodStore = store
 }
 
 func NewDirector(mm *media.MediaManager, mod model.Model, cli *config.CLI, bus *bus.Bus, op *oatproxy.OATProxy, statefulDB *statedb.StatefulDB, replicator replication.Replicator, ldb localdb.LocalDB, atsync *atproto.ATProtoSynchronizer) *Director {
@@ -68,11 +74,25 @@ func (d *Director) CutoverLiveRecording(ctx context.Context, streamer string) {
 	}
 }
 
+// CutoverLiveRecordingSync flushes all pending live segments for streamer and awaits completion of the open recording object.
+func (d *Director) CutoverLiveRecordingSync(ctx context.Context, streamer string) error {
+	d.streamSessionsMu.Lock()
+	ss := d.streamSessions[streamer]
+	d.streamSessionsMu.Unlock()
+	if ss == nil {
+		return nil
+	}
+	return ss.s3CutoverSync(ctx)
+}
+
 func (d *Director) Start(ctx context.Context) error {
 	newSeg := d.mm.NewSegment()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return d.runDVRExpiryLoop(ctx)
+	})
 	for {
 		select {
 		case <-ctx.Done():
@@ -104,6 +124,7 @@ func (d *Director) Start(ctx context.Context) error {
 					viewCountUpdateChan:  make(chan struct{}, 1),
 					localDB:              d.localDB,
 					atsync:               d.atsync,
+					vodStore:             d.vodStore,
 				}
 				d.streamSessions[not.Segment.RepoDID] = ss
 				g.Go(func() error {

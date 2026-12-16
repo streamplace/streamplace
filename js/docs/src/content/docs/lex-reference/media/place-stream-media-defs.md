@@ -41,6 +41,26 @@ An object representing that this video's source is a clip from another video.
 
 ---
 
+<a name="sourcelivestream"></a>
+
+### `sourceLivestream`
+
+**Type:** `object`
+
+An object representing that this video's source is a wall-clock timestamp range of a livestream.
+
+**Properties:**
+
+| Name          | Type              | Req'd | Description                                                                           | Constraints        |
+| ------------- | ----------------- | ----- | ------------------------------------------------------------------------------------- | ------------------ |
+| `streamer`    | `string`          | ✅    | DID of the source streamer.                                                           | Format: `did`      |
+| `livestream`  | `string`          | ❌    | Primary place.stream.livestream AT-URI active during the clip.                        | Format: `at-uri`   |
+| `livestreams` | Array of `string` | ❌    | All place.stream.livestream AT-URIs overlapping [start, end], in chronological order. |                    |
+| `start`       | `string`          | ✅    | Wall-clock start time of the clip (RFC3339).                                          | Format: `datetime` |
+| `end`         | `string`          | ✅    | Wall-clock end time of the clip (RFC3339).                                            | Format: `datetime` |
+
+---
+
 <a name="muxltrack"></a>
 
 ### `muxlTrack`
@@ -101,6 +121,41 @@ A track backed by a MUXL container
         "end": {
           "type": "integer",
           "description": "End time of the clip in milliseconds."
+        }
+      }
+    },
+    "sourceLivestream": {
+      "type": "object",
+      "description": "An object representing that this video's source is a wall-clock timestamp range of a livestream.",
+      "required": ["streamer", "start", "end"],
+      "properties": {
+        "streamer": {
+          "type": "string",
+          "format": "did",
+          "description": "DID of the source streamer."
+        },
+        "livestream": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "Primary place.stream.livestream AT-URI active during the clip."
+        },
+        "livestreams": {
+          "type": "array",
+          "description": "All place.stream.livestream AT-URIs overlapping [start, end], in chronological order.",
+          "items": {
+            "type": "string",
+            "format": "at-uri"
+          }
+        },
+        "start": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Wall-clock start time of the clip (RFC3339)."
+        },
+        "end": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Wall-clock end time of the clip (RFC3339)."
         }
       }
     },

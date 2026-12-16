@@ -37,6 +37,41 @@
         }
       }
     },
+    "sourceLivestream": {
+      "type": "object",
+      "description": "An object representing that this video's source is a wall-clock timestamp range of a livestream.",
+      "required": ["streamer", "start", "end"],
+      "properties": {
+        "streamer": {
+          "type": "string",
+          "format": "did",
+          "description": "DID of the source streamer."
+        },
+        "livestream": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "Primary place.stream.livestream AT-URI active during the clip."
+        },
+        "livestreams": {
+          "type": "array",
+          "description": "All place.stream.livestream AT-URIs overlapping [start, end], in chronological order.",
+          "items": {
+            "type": "string",
+            "format": "at-uri"
+          }
+        },
+        "start": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Wall-clock start time of the clip (RFC3339)."
+        },
+        "end": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Wall-clock end time of the clip (RFC3339)."
+        }
+      }
+    },
     "muxlTrack": {
       "type": "object",
       "description": "A track backed by a MUXL container",

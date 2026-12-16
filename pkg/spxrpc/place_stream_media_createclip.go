@@ -13,7 +13,6 @@ import (
 
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
 )
@@ -97,6 +96,28 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err != nil {
 		return nil, err
 	}
+
+	// Re-clipping a #sourceLivestream clip flattens 1-hop onto the original livestream wall-clock timeline.
+	if videoRec.Source.MediaDefs_SourceLivestream != nil {
+		parent := videoRec.Source.MediaDefs_SourceLivestream
+		resolved, err := s.resolveVideoBlob(ctx, uri)
+		if err != nil {
+			return nil, err
+		}
+		if resolved.liveClip == nil {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+		}
+		subStart, subEnd, ok := resolved.liveClip.MapPresentationRange(resolved.liveMeta, startMS, endMS)
+		if !ok || !subEnd.After(subStart) {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
+		}
+		title := strings.TrimSpace(deref(body.Title))
+		if title == "" {
+			title = strings.TrimSpace(videoRec.Title)
+		}
+		return s.publishLiveClipRange(ctx, callerDID, parent.Streamer, subStart, subEnd, title, deref(body.Description))
+	}
+
 	resolved, err := s.resolveVideoBlob(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -119,16 +140,18 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if videoRec.Source.MediaDefs_SourceClip != nil {
 		parent := videoRec.Source.MediaDefs_SourceClip
 		rootURI = parent.Video
-		absStart = parent.Start + startMS
-		absEnd = min(parent.End, parent.Start+endMS)
+		absStart, absEnd = mapClipPresentationToOriginalMS(meta, parent.Start, parent.End, startMS, endMS)
 		if absEnd <= absStart {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
 		}
-	} else if videoRec.DurationMs > 0 && absEnd > videoRec.DurationMs {
-		if absStart >= videoRec.DurationMs {
-			return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs exceeds source video duration")
+	} else {
+		if videoRec.DurationMs > 0 && absEnd > videoRec.DurationMs {
+			if absStart >= videoRec.DurationMs {
+				return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs exceeds source video duration")
+			}
+			absEnd = videoRec.DurationMs
 		}
-		absEnd = videoRec.DurationMs
+		absStart, absEnd = mapPresentationToOriginalMS(meta, absStart, absEnd)
 	}
 
 	streamerDID, policy := s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &absStart, &absEnd, true)
@@ -163,8 +186,11 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 	if !end.After(start) || end.Sub(start) > vod.MaxClipDuration {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "end must be after start, by at most "+vod.MaxClipDuration.String())
 	}
+	return s.publishLiveClipRange(ctx, callerDID, strings.TrimSpace(*body.Streamer), start, end, strings.TrimSpace(deref(body.Title)), deref(body.Description))
+}
 
-	streamerDID, err := s.resolveStreamer(ctx, strings.TrimSpace(*body.Streamer))
+func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerArg string, start, end time.Time, title, description string) (*vod.PublishClipResult, error) {
+	streamerDID, err := s.resolveStreamer(ctx, streamerArg)
 	if err != nil {
 		return nil, err
 	}
@@ -191,23 +217,63 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		return nil, err
 	}
 
-	signingKey := s.activeSigningKey(streamerDID)
-	title := strings.TrimSpace(deref(body.Title))
-	var livestreamRef *comatproto.RepoStrongRef
-	if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil {
-		if ls.URI != "" && ls.CID != "" {
-			livestreamRef = &comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID}
+	var primaryURI string
+	var livestreamURIs []string
+	var livestreamRefs []comatproto.RepoStrongRef
+	seenURI := map[string]bool{}
+	if s.model != nil {
+		matches, lerr := s.model.GetLivestreamsForRepoInRange(streamerDID, start, end)
+		if lerr == nil {
+			for i := range matches {
+				ls := &matches[i]
+				if ls.URI == "" || seenURI[ls.URI] {
+					continue
+				}
+				seenURI[ls.URI] = true
+				livestreamURIs = append(livestreamURIs, ls.URI)
+				primaryURI = ls.URI
+				if ls.CID != "" {
+					livestreamRefs = append(livestreamRefs, comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID})
+				}
+				if title == "" {
+					if view, verr := ls.ToLivestreamView(); verr == nil {
+						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
+							title = strings.TrimSpace(rec.Title)
+						}
+					}
+				}
+			}
 		}
-		if title == "" {
-			if view, verr := ls.ToLivestreamView(); verr == nil {
-				if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
-					title = strings.TrimSpace(rec.Title)
+		if len(livestreamURIs) == 0 {
+			if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil && ls.URI != "" {
+				primaryURI = ls.URI
+				livestreamURIs = []string{ls.URI}
+				if ls.CID != "" {
+					livestreamRefs = []comatproto.RepoStrongRef{{Uri: ls.URI, Cid: ls.CID}}
+				}
+				if title == "" {
+					if view, verr := ls.ToLivestreamView(); verr == nil {
+						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
+							title = strings.TrimSpace(rec.Title)
+						}
+					}
 				}
 			}
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, livestreamRef, clip, title, deref(body.Description))
+	res, err := vod.PublishLiveClip(ctx, s.statefulDB, vod.LiveClipPublishInput{
+		CallerDID:         callerDID,
+		StreamerDID:       streamerDID,
+		Start:             start,
+		End:               end,
+		PrimaryLivestream: primaryURI,
+		Livestreams:       livestreamURIs,
+		LivestreamRefs:    livestreamRefs,
+		Clip:              clip,
+		Title:             title,
+		Description:       description,
+	})
 	if err != nil {
 		if errors.Is(err, vod.ErrClipNotFound) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
@@ -217,30 +283,115 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 	return res, nil
 }
 
-func (s *Server) activeSigningKey(repoDID string) string {
-	keys, err := s.model.GetSigningKeysForRepo(repoDID)
-	if err != nil {
-		return ""
+// mapPresentationToOriginalMS translates a player presentation range [presStartMS, presEndMS]
+// on a jump-cut VOD into original pre-redaction timeline milliseconds using MetafileSegment.StartTicks.
+// For unredacted VODs (StartTicks == nil), returns [presStartMS, presEndMS] unchanged.
+func mapPresentationToOriginalMS(meta *vod.Metafile, presStartMS, presEndMS int64) (int64, int64) {
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || ref.Timescale == 0 {
+		return presStartMS, presEndMS
 	}
-	var bestActive *model.SigningKey
-	var bestAny *model.SigningKey
-	for i := range keys {
-		k := &keys[i]
-		if bestAny == nil || k.CreatedAt.After(bestAny.CreatedAt) {
-			bestAny = k
-		}
-		if k.RevokedAt != nil {
-			continue
-		}
-		if bestActive == nil || k.CreatedAt.After(bestActive.CreatedAt) {
-			bestActive = k
+	hasStartTicks := false
+	for _, seg := range ref.Segments {
+		if seg.StartTicks != nil {
+			hasStartTicks = true
+			break
 		}
 	}
-	if bestActive != nil {
-		return bestActive.DID
+	if !hasStartTicks {
+		return presStartMS, presEndMS
 	}
-	if bestAny != nil {
-		return bestAny.DID
+	return mapSegmentsPresentationToOriginalMS(ref.Segments, ref.Timescale, presStartMS, presEndMS)
+}
+
+func mapClipPresentationToOriginalMS(meta *vod.Metafile, clipStartMS, clipEndMS, subStartMS, subEndMS int64) (int64, int64) {
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || ref.Timescale == 0 {
+		return clipStartMS + subStartMS, min(clipEndMS, clipStartMS+subEndMS)
 	}
-	return ""
+	hasStartTicks := false
+	for _, seg := range ref.Segments {
+		if seg.StartTicks != nil {
+			hasStartTicks = true
+			break
+		}
+	}
+	if !hasStartTicks {
+		return clipStartMS + subStartMS, min(clipEndMS, clipStartMS+subEndMS)
+	}
+	s, e := clipStartMS, clipEndMS
+	served, _ := filterSegments(ref.Segments, ref.Timescale, &s, &e)
+	if len(served) == 0 {
+		return 0, 0
+	}
+	return mapSegmentsPresentationToOriginalMS(served, ref.Timescale, subStartMS, subEndMS)
+}
+
+func mapSegmentsPresentationToOriginalMS(segments []vod.MetafileSegment, timescale uint32, presStartMS, presEndMS int64) (int64, int64) {
+	ts := float64(timescale)
+	presStartTicks := int64(float64(presStartMS) / 1e3 * ts)
+	presEndTicks := int64(float64(presEndMS) / 1e3 * ts)
+
+	var presCursor int64
+	var origCursor int64
+	origStartTicks := int64(-1)
+	origEndTicks := int64(-1)
+
+	for _, seg := range segments {
+		origSegStart := origCursor
+		if seg.StartTicks != nil {
+			origSegStart = int64(*seg.StartTicks)
+		}
+		dur := int64(seg.DurationTicks)
+		presSegEnd := presCursor + dur
+
+		if origStartTicks < 0 && presStartTicks < presSegEnd {
+			delta := max(int64(0), presStartTicks-presCursor)
+			origStartTicks = origSegStart + delta
+		}
+		if origEndTicks < 0 && presEndTicks <= presSegEnd {
+			delta := max(int64(0), presEndTicks-presCursor)
+			origEndTicks = origSegStart + delta
+			break
+		}
+		presCursor = presSegEnd
+		origCursor = origSegStart + dur
+	}
+	if len(segments) > 0 {
+		last := segments[len(segments)-1]
+		lastOrigStart := origCursor - int64(last.DurationTicks)
+		if last.StartTicks != nil {
+			lastOrigStart = int64(*last.StartTicks)
+		}
+		lastOrigEnd := lastOrigStart + int64(last.DurationTicks)
+		if origStartTicks < 0 {
+			origStartTicks = lastOrigStart
+		}
+		if origEndTicks < 0 {
+			origEndTicks = lastOrigEnd
+		}
+	}
+	if origStartTicks < 0 || origEndTicks <= origStartTicks {
+		return presStartMS, presEndMS
+	}
+	return int64(float64(origStartTicks) * 1e3 / ts), int64(float64(origEndTicks) * 1e3 / ts)
+}
+
+func referenceMetafileTrack(meta *vod.Metafile) *vod.MetafileTrack {
+	if meta == nil {
+		return nil
+	}
+	for tid := range meta.Tracks {
+		tr := meta.Tracks[tid]
+		if tr.Type == "video" && len(tr.Segments) > 0 {
+			return &tr
+		}
+	}
+	for tid := range meta.Tracks {
+		tr := meta.Tracks[tid]
+		if len(tr.Segments) > 0 {
+			return &tr
+		}
+	}
+	return nil
 }

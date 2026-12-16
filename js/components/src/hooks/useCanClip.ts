@@ -32,6 +32,9 @@ export function useCanClip(modeOverride?: "live" | "vod"): boolean {
   const livePolicy = useLivestreamStoreOptional(
     (x) => x.segment?.distributionPolicy?.clippingPolicy,
   );
+  const liveDvrEnabled = useLivestreamStoreOptional(
+    (x) => x.segment?.distributionPolicy?.dvrEnabled,
+  );
   const liveStreamerDid = useLivestreamStoreOptional(
     (x) => x.segment?.creator ?? x.livestream?.author?.did ?? x.profile?.did,
   );
@@ -44,15 +47,25 @@ export function useCanClip(modeOverride?: "live" | "vod"): boolean {
     record.source.$type === "place.stream.media.defs#sourceClip"
       ? (record.source as { video: string })
       : null;
+  const sourceLivestream =
+    record?.source &&
+    "$type" in record.source &&
+    record.source.$type === "place.stream.media.defs#sourceLivestream"
+      ? (record.source as { streamer: string })
+      : null;
   const vodSourceStreamerDid =
-    video?.sourceStreamerDid ?? authorityFromAtUri(sourceClip?.video);
+    video?.sourceStreamerDid ??
+    sourceLivestream?.streamer ??
+    authorityFromAtUri(sourceClip?.video);
   const vodStreamerDid = vodSourceStreamerDid ?? video?.author?.did;
   const vodPolicy =
     video?.clippingPolicy ??
     (vodSourceStreamerDid ? undefined : record?.clippingPolicy) ??
     "everyone";
 
-  const policy = mode === "vod" ? vodPolicy : (livePolicy ?? "everyone");
+  const effectiveLivePolicy =
+    liveDvrEnabled === false ? "off" : (livePolicy ?? "everyone");
+  const policy = mode === "vod" ? vodPolicy : effectiveLivePolicy;
   const governingDid = mode === "vod" ? vodStreamerDid : liveStreamerDid;
 
   const { isOwner, canClip } = useCanModerate(

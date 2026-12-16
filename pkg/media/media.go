@@ -55,7 +55,9 @@ type MediaManager struct {
 	liveWindowLatest map[string]time.Time
 	// prelivePlayback is, per streamer, the one playback that may play their
 	// pre-live stream; guarded by liveWindowsMut.
-	prelivePlayback map[string]prelivePlay
+	prelivePlayback      map[string]prelivePlay
+	liveWindowQueues     map[string]*liveWindowFeedQueue
+	liveWindowRedactions map[string][]liveWindowRedaction
 	// segBuffers holds each stream's recent canonical segments in memory: the
 	// part of a stream this node can clip that no recording holds yet. Keyed
 	// by repoDID. See segment_buffer.go.
@@ -494,10 +496,16 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 
 	policy := &localdb.DistributionPolicy{
 		AllowGenAiTraining: metadataConfig.DistributionPolicy.AllowGenAiTraining,
+		DVREnabled:         metadataConfig.DistributionPolicy.DvrEnabled,
+		DVRWindowSeconds:   metadataConfig.DistributionPolicy.DvrWindowSeconds,
 	}
 	if cp := metadataConfig.DistributionPolicy.ClippingPolicy; cp != nil && IsValidClippingPolicy(*cp) {
 		v := *cp
 		policy.ClippingPolicy = &v
+	}
+	if policy.DVREnabled != nil && !*policy.DVREnabled {
+		off := constants.ClippingPolicyOff
+		policy.ClippingPolicy = &off
 	}
 
 	if metadataConfig.DistributionPolicy.DeleteAfter != nil {
@@ -506,7 +514,7 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		policy.DeleteAfterSeconds = &deleteAfterSeconds
 	}
 
-	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil {
+	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil && policy.DVREnabled == nil && policy.DVRWindowSeconds == nil {
 		return nil
 	}
 
@@ -532,7 +540,13 @@ func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
 	}
 	for i := range segs {
 		cfg := extractMetadataConfiguration(&segs[i].Manifest)
-		if cfg == nil || cfg.DistributionPolicy == nil || cfg.DistributionPolicy.ClippingPolicy == nil {
+		if cfg == nil || cfg.DistributionPolicy == nil {
+			continue
+		}
+		if cfg.DistributionPolicy.DvrEnabled != nil && !*cfg.DistributionPolicy.DvrEnabled {
+			return constants.ClippingPolicyOff
+		}
+		if cfg.DistributionPolicy.ClippingPolicy == nil {
 			continue
 		}
 		if cp := *cfg.DistributionPolicy.ClippingPolicy; IsValidClippingPolicy(cp) {
@@ -540,6 +554,37 @@ func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
 		}
 	}
 	return ""
+}
+
+// ExtractSegmentMetadataConfiguration returns the raw place.stream.metadata.configuration
+// assertion payload from a signed MUXL segment, if present.
+func ExtractSegmentMetadataConfiguration(ctx context.Context, buf []byte) any {
+	segs, err := verifySegments(ctx, buf)
+	if err != nil {
+		return nil
+	}
+	for i := range segs {
+		if ass := findAssertion(&segs[i].Manifest, "place.stream.metadata.configuration"); ass != nil && ass.Data != nil {
+			return ass.Data
+		}
+	}
+	return nil
+}
+
+// ExtractTrackChunk unwraps a bare canonical MUXL segment and returns the concatenated
+// per-track chunk bytes for trackID.
+func ExtractTrackChunk(ctx context.Context, rawSeg []byte, trackID string) ([]byte, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for _, ev := range events {
+		if (ev.Type == "segment" || ev.Type == "signed-segment") && len(ev.Tracks[trackID]) > 0 {
+			out = append(out, ev.Tracks[trackID]...)
+		}
+	}
+	return out, nil
 }
 
 // extractMetadataConfiguration extracts the place.stream.metadata.configuration from the C2PA manifest

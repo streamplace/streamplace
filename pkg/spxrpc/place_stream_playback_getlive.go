@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/cdn"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/psession"
 	"strings"
 	"time"
@@ -245,12 +246,33 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	isInit := seg == "init"
 	if isInit {
 		data = w.InitSegment(track)
+	} else if strings.HasPrefix(seg, "init-") {
+		rev, rerr := strconv.Atoi(strings.TrimPrefix(seg, "init-"))
+		if rerr != nil || rev < 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "invalid init revision")
+		}
+		isInit = true
+		data = w.InitSegmentRev(track, rev)
 	} else {
-		seq, err := strconv.ParseUint(seg, 10, 64)
+		seqStr := seg
+		if rIdx := strings.IndexByte(seqStr, 'r'); rIdx > 0 {
+			if _, rerr := strconv.ParseUint(seqStr[rIdx+1:], 10, 32); rerr == nil {
+				seqStr = seqStr[:rIdx]
+			}
+		}
+		seq, err := strconv.ParseUint(seqStr, 10, 64)
 		if err != nil {
 			return echo.NewHTTPError(http.StatusBadRequest, "seg must be 'init' or a media-sequence number")
 		}
 		data = w.SegmentData(track, seq)
+		if data == nil {
+			if starts := w.SegmentSources(track, seq); len(starts) > 0 {
+				data, err = s.loadArchivedLiveTrackSegment(ctx, did, track, starts)
+				if err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				}
+			}
+		}
 	}
 	if data == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "SegmentNotFound")
@@ -274,6 +296,50 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	// keeps the Content-Type we set above.
 	http.ServeContent(c.Response().Writer, c.Request(), "segment.m4s", time.Time{}, bytes.NewReader(data))
 	return nil
+}
+
+// loadArchivedLiveTrackSegment reconstructs a DVR live HLS fragment for track whose raw bytes
+// aged out of livehls.Writer's RAM ring, drawing from MediaManager's segment buffer first and
+// falling back to completed live-rec/ objects in playbackStore.
+func (s *Server) loadArchivedLiveTrackSegment(ctx context.Context, did, track string, sourceStarts []int64) ([]byte, error) {
+	var out []byte
+	for _, startMs := range sourceStarts {
+		var rawSeg []byte
+		if s.mm != nil {
+			rawSeg = s.mm.BufferedSegmentAt(did, startMs)
+		}
+		if rawSeg == nil && s.statefulDB != nil && s.playbackStore != nil {
+			key, off, size, ok, err := s.statefulDB.FindS3SegmentAt(ctx, did, startMs)
+			if err != nil {
+				return nil, err
+			}
+			if ok && size > 0 {
+				r, err := s.playbackStore.Open(ctx, key)
+				if err != nil {
+					return nil, err
+				}
+				buf := make([]byte, size)
+				_, rerr := r.ReadAt(buf, off)
+				_ = r.Close()
+				if rerr != nil && rerr != io.EOF {
+					return nil, rerr
+				}
+				rawSeg = buf
+			}
+		}
+		if len(rawSeg) == 0 {
+			return nil, nil
+		}
+		chunk, err := media.ExtractTrackChunk(ctx, rawSeg, track)
+		if err != nil {
+			return nil, err
+		}
+		if len(chunk) == 0 {
+			return nil, nil
+		}
+		out = append(out, chunk...)
+	}
+	return out, nil
 }
 
 // previewCacheControl is the caching of a pre-live preview, the streamer's

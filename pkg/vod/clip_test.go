@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/s3"
@@ -220,4 +221,100 @@ func TestReadVODClip(t *testing.T) {
 	}
 	require.Equal(t, 0, segmentIndexAtMS(&videoTrack, 100))
 	require.Equal(t, 1, segmentIndexAtMS(&videoTrack, 50000))
+}
+
+func TestRedactLiveSegmentsExclusiveEndKeepsBoundarySegment(t *testing.T) {
+	ctx := context.Background()
+	segs := liveSegments(t)
+	require.Len(t, segs, 2)
+
+	state, err := statedb.MakeDB(ctx, &config.CLI{DBURL: ":memory:"}, nil, nil)
+	require.NoError(t, err)
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	did := "did:plc:boundarytest"
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	t1 := t0.Add(2 * time.Second)
+	t2 := t0.Add(4 * time.Second)
+
+	allSegs := [][]byte{segs[0], segs[1], segs[0]}
+	times := []time.Time{t0, t1, t2}
+	recordObject(t, state, store, did, "live-rec/"+did+"/rec.m4s", allSegs, times)
+	mm := &media.MediaManager{}
+	for i, b := range allSegs {
+		mm.FeedLiveRenditions(ctx, did, b, times[i], true)
+	}
+	w := mm.GetLiveWindow(did)
+	require.NotNil(t, w)
+
+	// Redacting [t0, t2) must remove t0 and t1 from live HLS while keeping the boundary segment at t2.
+	count, _, err := RedactLiveSegmentsUnlocked(ctx, state, store, mm, did, t0, t2, constants.RedactModeBoth)
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+
+	for _, tid := range w.TrackIDs() {
+		tr := w.Track(tid)
+		require.Len(t, tr.Segments, 1, "track %s must retain boundary segment at t2", tid)
+		require.Equal(t, []int64{t2.UnixMilli()}, tr.Segments[0].SourceStarts)
+	}
+}
+
+func TestMetafileBuilderMidStreamInitPreservesOffsetsAndTracks(t *testing.T) {
+	ctx := context.Background()
+	mb := newFragmentMetafileBuilder(ctx, nil)
+
+	initBoth := &muxl.MuxlEvent{
+		Type: "init",
+		Catalog: &muxl.MuxlCatalog{
+			Video: &muxl.MuxlCatalogVideo{
+				Renditions: map[string]muxl.MuxlVideoConfig{
+					"v": {Codec: "avc1.64001f", CodedWidth: 1280, CodedHeight: 720, Container: muxl.MuxlContainer{Timescale: 90000, TrackID: 1}},
+				},
+			},
+			Audio: &muxl.MuxlCatalogAudio{
+				Renditions: map[string]muxl.MuxlAudioConfig{
+					"a": {Codec: "mp4a.40.2", NumberOfChannels: 2, SampleRate: 48000, Container: muxl.MuxlContainer{Timescale: 48000, TrackID: 2}},
+				},
+			},
+		},
+	}
+	require.NoError(t, mb.Observe(initBoth, nil))
+
+	seg0 := &muxl.MuxlEvent{
+		Type:         "signed-segment",
+		Tracks:       map[string][]byte{"1": make([]byte, 500), "2": make([]byte, 200)},
+		Durations:    map[string]uint64{"1": 90000, "2": 48000},
+		SampleCounts: map[string]uint32{"1": 30, "2": 47},
+	}
+	require.NoError(t, mb.Observe(seg0, []string{"1", "2"}))
+
+	// Mid-stream audio-only init swap (e.g. audio-redacted segment carrying only audio in its catalog).
+	initAudioOnly := &muxl.MuxlEvent{
+		Type: "init",
+		Catalog: &muxl.MuxlCatalog{
+			Audio: &muxl.MuxlCatalogAudio{
+				Renditions: map[string]muxl.MuxlAudioConfig{
+					"a_redacted": {Codec: "mp4a.40.2", NumberOfChannels: 2, SampleRate: 48000, Container: muxl.MuxlContainer{Timescale: 48000, TrackID: 2}},
+				},
+			},
+		},
+	}
+	require.NoError(t, mb.Observe(initAudioOnly, nil))
+
+	seg1 := &muxl.MuxlEvent{
+		Type:         "signed-segment",
+		Tracks:       map[string][]byte{"1": make([]byte, 600), "2": make([]byte, 150)},
+		Durations:    map[string]uint64{"1": 90000, "2": 48000},
+		SampleCounts: map[string]uint32{"1": 30, "2": 47},
+	}
+	require.NoError(t, mb.Observe(seg1, []string{"1", "2"}))
+
+	meta := mb.Finalize("cid-test", 1450)
+	require.Equal(t, "video", meta.Tracks["1"].Type)
+	require.Equal(t, "audio", meta.Tracks["2"].Type)
+	require.Equal(t, int64(0), meta.Tracks["1"].Segments[0].Offset)
+	require.Equal(t, int64(500), meta.Tracks["2"].Segments[0].Offset)
+	require.Equal(t, int64(700), meta.Tracks["1"].Segments[1].Offset, "mid-stream init must not reset runningOffset")
+	require.Equal(t, int64(1300), meta.Tracks["2"].Segments[1].Offset)
 }

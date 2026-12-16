@@ -488,6 +488,7 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.moderation.deleteGate", s.HandlePlaceStreamModerationDeleteGate)
 	e.POST("/xrpc/place.stream.moderation.deletePin", s.HandlePlaceStreamModerationDeletePin)
 	e.POST("/xrpc/place.stream.moderation.deleteVodGate", s.HandlePlaceStreamModerationDeleteVodGate)
+	e.POST("/xrpc/place.stream.moderation.redactMedia", s.HandlePlaceStreamModerationRedactMedia)
 	e.POST("/xrpc/place.stream.moderation.updateLivestream", s.HandlePlaceStreamModerationUpdateLivestream)
 	e.POST("/xrpc/place.stream.multistream.createTarget", s.HandlePlaceStreamMultistreamCreateTarget)
 	e.POST("/xrpc/place.stream.multistream.deleteTarget", s.HandlePlaceStreamMultistreamDeleteTarget)
@@ -1364,6 +1365,23 @@ func (s *Server) HandlePlaceStreamModerationDeleteVodGate(c echo.Context) error 
 	var handleErr error
 	// func (s *Server) handlePlaceStreamModerationDeleteVodGate(ctx context.Context,body *placestream.ModerationDeleteVodGate_Input) (*placestream.ModerationDeleteVodGate_Output, error)
 	out, handleErr = s.handlePlaceStreamModerationDeleteVodGate(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamModerationRedactMedia(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamModerationRedactMedia")
+	defer span.End()
+	var body placestream.ModerationRedactMedia_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.ModerationRedactMedia_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamModerationRedactMedia(ctx context.Context,body *placestream.ModerationRedactMedia_Input) (*placestream.ModerationRedactMedia_Output, error)
+	out, handleErr = s.handlePlaceStreamModerationRedactMedia(ctx, &body)
 	if handleErr != nil {
 		return handleErr
 	}

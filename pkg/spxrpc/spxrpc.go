@@ -68,8 +68,9 @@ type Server struct {
 	identityRefreshes *cache.Cache
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
-	MoqURL   func() string
-	vodCache vodPartsCache
+	MoqURL        func() string
+	vodCache      vodPartsCache
+	liveClipCache liveClipMetaCache
 }
 
 // vodCDN returns the playlist-generation CDN settings.

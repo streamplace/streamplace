@@ -2,12 +2,15 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { View as NativeView } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createStore } from "zustand";
 import {
   SeekBar,
   storyboardFrameAt,
   type VodStoryboard,
 } from "../src/components/mobile-player/ui/seek-bar";
+import { LivestreamContext } from "../src/livestream-store/context";
 import { PlayerContext } from "../src/player-store/context";
+import { PlayerProtocol, PlayerStatus } from "../src/player-store/player-state";
 import { makePlayerStore } from "../src/player-store/player-store";
 
 const native = vi.hoisted(() => ({
@@ -385,4 +388,151 @@ it("asks again for a storyboard that's still being generated", async () => {
   expect(native.images[native.images.length - 1].source.uri).toBe(
     "http://node.test/xrpc/place.stream.playback.getVideoStoryboardSheet?sheet=0",
   );
+});
+
+it("rewinds a live WebRTC stream into DVR HLS, restores WebRTC on jumpToLive, and hides when DVR is disabled", async () => {
+  const lsStore = createStore<any>()(() => ({
+    livestream: {
+      record: { createdAt: "2026-12-09T00:00:00.000Z" },
+    },
+    segment: {
+      startTime: "2026-12-09T00:00:58.000Z",
+      distributionPolicy: { dvrEnabled: true, dvrWindowSeconds: 300 },
+    },
+  }));
+  store.setState({
+    mode: "live",
+    protocol: PlayerProtocol.WEBRTC,
+    duration: 0,
+    playTime: 0,
+  });
+
+  await act(async () =>
+    root.render(
+      <LivestreamContext.Provider value={{ store: lsStore }}>
+        <PlayerContext.Provider
+          value={{
+            players: { recording: store },
+            createPlayer: () => "recording",
+            removePlayer() {},
+          }}
+        >
+          <SeekBar />
+        </PlayerContext.Provider>
+      </LivestreamContext.Provider>,
+    ),
+  );
+
+  const slider = native.views.find(
+    (view) => view.accessibilityRole === "adjustable",
+  );
+  expect(slider).toBeDefined();
+  expect(slider.accessibilityLabel).toBe("Live DVR position");
+
+  await act(async () =>
+    slider.onLayout({ nativeEvent: { layout: { width: 100 } } }),
+  );
+  await act(async () => native.gestures.hover.onUpdate({ x: 50 }));
+  expect(
+    container.querySelector('[data-testid="seek-bar-preview"]')?.textContent,
+  ).toBe("-0:30");
+
+  await act(async () =>
+    native.gestures.tap.onDeactivate({ x: 50, canceled: false }),
+  );
+  expect(store.getState().protocol).toBe(PlayerProtocol.HLS);
+  expect(store.getState().dvrReturnToWebRTC).toBe(true);
+  expect(store.getState().pendingDvrBehindSec).toBe(30);
+
+  act(() => store.getState().jumpToLive());
+  expect(store.getState().protocol).toBe(PlayerProtocol.WEBRTC);
+  expect(store.getState().dvrReturnToWebRTC).toBe(false);
+  expect(store.getState().pendingDvrBehindSec).toBeNull();
+
+  // Turning DVR off hides the live seekbar.
+  await act(async () =>
+    lsStore.setState({
+      segment: {
+        startTime: "2026-12-09T00:00:58.000Z",
+        distributionPolicy: { dvrEnabled: false },
+      },
+    }),
+  );
+  expect(container.children).toHaveLength(0);
+
+  // Paused native HLS (no DOM videoRef) resumes playback via togglePlayPause on jumpToLive.
+  const toggleSpy = vi.fn();
+  const seekSpy = vi.fn();
+  store.setState({
+    protocol: PlayerProtocol.HLS,
+    dvrReturnToWebRTC: false,
+    status: PlayerStatus.PAUSE,
+    duration: 120,
+    seekableStart: 20,
+    videoRef: null,
+    togglePlayPause: toggleSpy,
+    seekTo: seekSpy,
+  });
+  act(() => store.getState().jumpToLive());
+  expect(seekSpy).toHaveBeenCalledWith(118);
+  expect(toggleSpy).toHaveBeenCalledTimes(1);
+});
+
+it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or during pre-live with an old livestream record", async () => {
+  const lsStore = createStore<any>(() => ({
+    livestream: {
+      record: {
+        createdAt: "2026-12-08T01:00:00.000Z",
+        lastSeenAt: "2026-12-08T02:00:00.000Z",
+        endedAt: "2026-12-08T02:00:00.000Z",
+      },
+    },
+    segment: {
+      startTime: "2026-12-09T00:01:00.000Z",
+      distributionPolicy: { dvrEnabled: true },
+    },
+  }));
+  store.setState({
+    mode: "live",
+    protocol: PlayerProtocol.WEBRTC,
+    dvrDisabled: false,
+    duration: 0,
+    playTime: 0,
+  });
+
+  await act(async () =>
+    root.render(
+      <LivestreamContext.Provider value={{ store: lsStore }}>
+        <PlayerContext.Provider
+          value={{
+            players: { recording: store },
+            createPlayer: () => "recording",
+            removePlayer() {},
+          }}
+        >
+          <SeekBar />
+        </PlayerContext.Provider>
+      </LivestreamContext.Provider>,
+    ),
+  );
+  // Pre-live with ended prior livestream record must not show a 23-hour rewind bar.
+  expect(container.children).toHaveLength(0);
+
+  // Even with an active livestream, dvrDisabled (Live Dashboard monitor) hides DVR seekbar.
+  await act(async () => {
+    lsStore.setState({
+      livestream: {
+        record: {
+          createdAt: "2026-12-09T00:00:00.000Z",
+          lastSeenAt: "2026-12-09T00:01:00.000Z",
+        },
+      },
+      segment: {
+        startTime: "2026-12-09T00:01:00.000Z",
+        distributionPolicy: { dvrEnabled: true },
+      },
+    });
+    store.setState({ dvrDisabled: true });
+  });
+  expect(container.children).toHaveLength(0);
 });

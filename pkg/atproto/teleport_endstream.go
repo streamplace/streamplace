@@ -151,6 +151,8 @@ func (atsync *ATProtoSynchronizer) endReferencedLivestream(ctx context.Context, 
 
 	now := time.Now().UTC().Format(util.ISO8601)
 	rec.EndedAt = &now
+	endedByTeleport := true
+	rec.EndedByTeleport = &endedByTeleport
 
 	inp := comatproto.RepoPutRecord_Input{
 		Collection: "place.stream.livestream",

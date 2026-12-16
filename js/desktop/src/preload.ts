@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld("SP_ELECTRON", {
     status: () => ipcRenderer.invoke("obs:status"),
     installPlugin: () => ipcRenderer.invoke("obs:installPlugin"),
     configureStream: () => ipcRenderer.invoke("obs:configureStream"),
+    stopOnTeleport: (enabled?: boolean) =>
+      ipcRenderer.invoke("obs:stopOnTeleport", enabled),
   },
   // Rich presence while this account's livestream is live.
   discord: {

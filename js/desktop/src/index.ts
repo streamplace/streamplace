@@ -247,6 +247,29 @@ if (require("electron-squirrel-startup")) {
               "This node has no upstream station, so OBS needs a stream key.",
           },
     );
+    handleIPC("obs:stopOnTeleport", async (enabled?: boolean) => {
+      if (!singleUser) return undefined;
+      if (enabled !== undefined && typeof enabled !== "boolean") {
+        throw new TypeError("Expected a boolean OBS stop-on-teleport setting");
+      }
+      const response = await fetch(
+        `${obsServer}/api/desktop/obs-stop-on-teleport`,
+        {
+          ...(enabled !== undefined && {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(enabled),
+          }),
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(
+          `OBS stop-on-teleport setting: HTTP ${response.status}`,
+        );
+      }
+      return response.json();
+    });
     handleIPC("auth:openLogin", async (url: string) => {
       // The app may point at a custom node, so any web page is allowed here;
       // never hand an arbitrary scheme to the OS.

@@ -8,7 +8,7 @@ import {
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -168,6 +168,20 @@ export const test = base.extend<{ desktop: Desktop }>({
       return page;
     };
     try {
+      if (process.platform === "linux") {
+        // Start with the bundled plugin loaded by the isolated OBS profile,
+        // not Desktop's startup installer dialog.
+        await cp(
+          join(
+            desktopDir,
+            "out/obs-plugin",
+            `linux-${process.arch === "x64" ? "amd64" : process.arch}`,
+            "obs-streamplace",
+          ),
+          join(env.XDG_CONFIG_HOME, "obs-studio/plugins/obs-streamplace"),
+          { recursive: true },
+        );
+      }
       const page = await launch();
       await use({
         nodeURL,

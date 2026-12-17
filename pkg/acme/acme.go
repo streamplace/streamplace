@@ -40,6 +40,7 @@ func ResolveCA(ca string) string {
 
 // Manager owns the certmagic configuration for this node.
 type Manager struct {
+	cache   *certmagic.Cache
 	cfg     *certmagic.Config
 	issuer  *certmagic.ACMEIssuer
 	domains []string
@@ -109,13 +110,13 @@ func New(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB) (*Mana
 	storage := NewStorage(state)
 
 	m := &Manager{domains: domains}
-	cache := certmagic.NewCache(certmagic.CacheOptions{
+	m.cache = certmagic.NewCache(certmagic.CacheOptions{
 		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) {
 			return m.cfg, nil
 		},
 		Logger: logger,
 	})
-	m.cfg = certmagic.New(cache, certmagic.Config{
+	m.cfg = certmagic.New(m.cache, certmagic.Config{
 		Storage:           storage,
 		Logger:            logger,
 		DefaultServerName: domains[0],
@@ -162,6 +163,28 @@ func (m *Manager) Manage(ctx context.Context) error {
 // challenge. Callers append their own application protocols.
 func (m *Manager) TLSConfig() *tls.Config {
 	return sptls.ServerConfig(m.cfg.TLSConfig())
+}
+
+// Certificate returns the cached certificate for name that expires last,
+// or an error while none has been obtained or loaded yet. For callers
+// outside a TLS handshake: TLSConfig's GetCertificate needs a real
+// ClientHelloInfo (with a Conn) and panics on a synthetic one when the
+// cache has no match, which is every fresh node's first seconds.
+func (m *Manager) Certificate(name string) (*tls.Certificate, error) {
+	var best *tls.Certificate
+	for _, c := range m.cache.AllMatchingCertificates(name) {
+		if c.Leaf == nil {
+			continue
+		}
+		if best == nil || c.Leaf.NotAfter.After(best.Leaf.NotAfter) {
+			cert := c.Certificate
+			best = &cert
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("acme: no certificate for %s yet", name)
+	}
+	return best, nil
 }
 
 // HTTPChallengeHandler answers HTTP-01 challenges (for this node or any node

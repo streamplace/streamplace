@@ -719,10 +719,9 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if cli.MoqAddr != "" && wsrep != nil {
 		switch {
 		case a.ACME != nil:
-			tlsConfig := a.ACME.TLSConfig()
+			host := (&url.URL{Host: cli.ServerHost}).Hostname()
 			wsrep.MoqTLS, err = moq.ManagedTLSFiles(cli.DataFilePath([]string{"moq-tls"}), func() (*tls.Certificate, error) {
-				host := (&url.URL{Host: cli.ServerHost}).Hostname()
-				return tlsConfig.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+				return a.ACME.Certificate(host)
 			})
 		case cli.Secure:
 			wsrep.MoqTLS = moq.StaticTLSFiles(cli.TLSCertPath, cli.TLSKeyPath)

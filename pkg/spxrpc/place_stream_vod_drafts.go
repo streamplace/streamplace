@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/labstack/echo/v4"
-	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"stream.place/streamplace/pkg/log"
 	placestream "stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
@@ -188,9 +187,9 @@ func (s *Server) handlePlaceStreamVodCreateDraft(ctx context.Context, body *plac
 }
 
 func (s *Server) handlePlaceStreamVodPublishDraft(ctx context.Context, body *placestream.VodPublishDraft_Input) (*placestream.VodPublishDraft_Output, error) {
-	session, _ := oatproxy.GetOAuthSession(ctx)
+	session := GetCaller(ctx)
 	if session == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "oauth session required")
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "authentication required")
 	}
 	ctx = log.WithLogValues(ctx, "func", "publishDraft", "did", session.DID, "draftUri", body.Uri)
 	if body.Uri == "" {

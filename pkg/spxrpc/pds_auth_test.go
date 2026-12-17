@@ -28,7 +28,9 @@ import (
 
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/statedb"
 )
 
 const (
@@ -247,29 +249,123 @@ func TestPDSAuthMiddlewareThrottlesIdentityRefresh(t *testing.T) {
 	require.Equal(t, 1, dir.purges)
 }
 
-func TestPDSAuthCallerCannotTriggerIndependentWrites(t *testing.T) {
-	ctx := context.WithValue(context.Background(), pdsAuthContextKey, pdsAuthTestUser.String())
-	require.NotNil(t, GetCaller(ctx))
-	s := &Server{cli: &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost}}
+// pdsWrite is one write a fake PDS received.
+type pdsWrite struct {
+	method string
+	auth   string
+	repo   string
+	coll   string
+}
 
-	requireUnauthorized := func(t *testing.T, err error) {
+// TestPDSAuthCallerActsWithStoredSession covers a caller that has only its
+// PDS's word (service auth): the node acts for it with the OAuth session the
+// account stored here, and only for that account.
+func TestPDSAuthCallerActsWithStoredSession(t *testing.T) {
+	var mu sync.Mutex
+	var writes []pdsWrite
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Repo       string `json:"repo"`
+			Collection string `json:"collection"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		writes = append(writes, pdsWrite{method: r.URL.Path, auth: r.Header.Get("Authorization"), repo: body.Repo, coll: body.Collection})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"uri": "at://" + body.Repo + "/" + body.Collection + "/3kstoredsession",
+			"cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
+		})
+	}))
+	defer pds.Close()
+
+	mod, err := model.MakeDB(":memory:")
+	require.NoError(t, err)
+	state, err := statedb.MakeDB(t.Context(), &config.CLI{DBURL: ":memory:"}, nil, mod)
+	require.NoError(t, err)
+	downstream, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	downstreamJWK, err := jwk.FromRaw(downstream)
+	require.NoError(t, err)
+	op := oatproxy.New(&oatproxy.Config{
+		Host:               pdsAuthTestHost,
+		DownstreamJWK:      downstreamJWK,
+		GetOAuthSession:    state.LoadOAuthSession,
+		UpdateOAuthSession: state.UpdateOAuthSession,
+	})
+
+	upstream, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	upstreamJWK, err := jwk.FromRaw(upstream)
+	require.NoError(t, err)
+	upstreamJSON, err := json.Marshal(upstreamJWK)
+	require.NoError(t, err)
+	exp := time.Now().Add(time.Hour)
+	require.NoError(t, state.CreateOAuthSession("stored-jkt", &oatproxy.OAuthSession{
+		DID:                         pdsAuthTestUser.String(),
+		PDSUrl:                      pds.URL,
+		DownstreamDPoPJKT:           "stored-jkt",
+		DownstreamAccessToken:       "downstream-token",
+		UpstreamAccessToken:         "stored-upstream-token",
+		UpstreamDPoPPrivateJWK:      string(upstreamJSON),
+		UpstreamAccessTokenExp:      &exp,
+		UpstreamAccessTokenLifetime: 3600,
+	}))
+
+	s := &Server{
+		cli:        &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost, DataDir: t.TempDir()},
+		model:      mod,
+		statefulDB: state,
+		op:         op,
+	}
+	asCaller := func(did string) context.Context {
+		return context.WithValue(t.Context(), pdsAuthContextKey, did)
+	}
+	httpCode := func(t *testing.T, err error) int {
 		t.Helper()
 		var he *echo.HTTPError
 		require.ErrorAs(t, err, &he)
-		require.Equal(t, http.StatusUnauthorized, he.Code)
+		return he.Code
 	}
+	noPost := false
 
-	t.Run("publishDraft", func(t *testing.T) {
-		_, err := s.handlePlaceStreamVodPublishDraft(ctx, &placestream.VodPublishDraft_Input{Uri: "at://did:plc:pdsauthtestuser/place.stream.vod.draftVideo/abc"})
-		requireUnauthorized(t, err)
+	t.Run("starts its own stream with the stored session", func(t *testing.T) {
+		out, err := s.handlePlaceStreamLiveStartLivestream(asCaller(pdsAuthTestUser.String()), &placestream.LiveStartLivestream_Input{
+			Streamer:          pdsAuthTestUser.String(),
+			CreateBlueskyPost: &noPost,
+			Livestream:        placestream.Livestream{Title: "stored session"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, "at://"+pdsAuthTestUser.String()+"/place.stream.livestream/3kstoredsession", out.Uri)
+		mu.Lock()
+		defer mu.Unlock()
+		require.Contains(t, writes, pdsWrite{
+			method: "/xrpc/com.atproto.repo.createRecord",
+			auth:   "DPoP stored-upstream-token",
+			repo:   pdsAuthTestUser.String(),
+			coll:   "place.stream.livestream",
+		})
 	})
-	t.Run("createUpload", func(t *testing.T) {
-		_, err := s.handlePlaceStreamMediaCreateUpload(ctx, &placestream.MediaCreateUpload_Input{})
-		requireUnauthorized(t, err)
+
+	t.Run("cannot start someone else's stream", func(t *testing.T) {
+		_, err := s.handlePlaceStreamLiveStartLivestream(asCaller("did:plc:someoneelse"), &placestream.LiveStartLivestream_Input{
+			Streamer:   pdsAuthTestUser.String(),
+			Livestream: placestream.Livestream{Title: "not mine"},
+		})
+		require.Equal(t, http.StatusForbidden, httpCode(t, err))
 	})
-	t.Run("delegated moderation", func(t *testing.T) {
-		_, err := s.GetDelegatedModerationContext(ctx, pdsAuthTestUser.String(), "livestream.manage")
-		requireUnauthorized(t, err)
+
+	t.Run("without a stored session it is told to sign in once", func(t *testing.T) {
+		_, err := s.handlePlaceStreamLiveStopLivestream(asCaller("did:plc:neversignedin"), &placestream.LiveStopLivestream_Input{})
+		require.Equal(t, http.StatusNotFound, httpCode(t, err))
+		require.ErrorContains(t, err, "sign in to this node")
+	})
+
+	t.Run("delegated moderation checks the caller's own permission", func(t *testing.T) {
+		_, err := s.GetDelegatedModerationContext(asCaller("did:plc:notamoderator"), pdsAuthTestUser.String(), "livestream.manage")
+		require.Equal(t, http.StatusForbidden, httpCode(t, err))
+		require.ErrorContains(t, err, "permission denied")
 	})
 }
 

@@ -36,13 +36,25 @@ func validateMultistreamTargetURL(urlStr string) error {
 
 // multistreamSpace returns a client for the caller's personal space, having
 // moved their statedb targets into it. It is nil when the caller's session has
-// no space grant, and statedb holds their targets.
+// no space grant, and statedb holds their targets. A caller vouched for by its
+// PDS reaches its space through a session it stored here that has the grant.
 func (s *Server) multistreamSpace(ctx context.Context) (spaces.Client, error) {
-	caller := GetCaller(ctx)
-	if caller.OAuth == nil || s.op == nil {
+	if s.op == nil {
 		return nil, nil
 	}
-	session, err := s.op.RefreshIfNeeded(caller.OAuth)
+	caller := GetCaller(ctx)
+	session := caller.OAuth
+	if session == nil {
+		stored, err := s.statefulDB.GetSpaceSession(caller.DID)
+		if err != nil {
+			return nil, fmt.Errorf("get stored space session: %w", err)
+		}
+		if stored == nil {
+			return nil, nil
+		}
+		session = stored
+	}
+	session, err := s.op.RefreshIfNeeded(session)
 	if err != nil || session == nil || !spaces.Granted(session.GrantedScope()) {
 		return nil, nil
 	}

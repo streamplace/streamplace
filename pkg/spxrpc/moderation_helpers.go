@@ -13,13 +13,14 @@ import (
 
 // DelegatedModerationContext contains validated session and client for delegated moderation actions
 type DelegatedModerationContext struct {
-	ModeratorDID     string
-	ModeratorSession *oatproxy.OAuthSession
-	StreamerClient   *oatproxy.XrpcClient
-	StreamerSession  *oatproxy.OAuthSession
+	ModeratorDID    string
+	StreamerClient  *oatproxy.XrpcClient
+	StreamerSession *oatproxy.OAuthSession
 }
 
-// GetDelegatedModerationContext validates moderator OAuth, checks permission, and returns streamer client
+// GetDelegatedModerationContext identifies the moderator (OAuth or PDS
+// service auth), checks their permission, and returns a client for the
+// streamer's stored session.
 // This consolidates the repeated pattern in all moderation handlers to eliminate duplication and fix security issues
 func (s *Server) GetDelegatedModerationContext(
 	ctx context.Context,
@@ -27,13 +28,12 @@ func (s *Server) GetDelegatedModerationContext(
 	action string,
 ) (*DelegatedModerationContext, error) {
 
-	// Step 1: Get and validate moderator OAuth session
-	// NOTE: GetOAuthSession returns (*OAuthSession, *XrpcClient), not (*OAuthSession, error)
-	moderatorSession, _ := oatproxy.GetOAuthSession(ctx)
-	if moderatorSession == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "oauth session not found")
+	// Step 1: Identify the moderator
+	moderator := GetCaller(ctx)
+	if moderator == nil {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "you are not authorized")
 	}
-	moderatorDID := moderatorSession.DID
+	moderatorDID := moderator.DID
 
 	// Step 2: Check permission
 	permChecker := moderation.NewPermissionChecker(s.model)
@@ -42,37 +42,15 @@ func (s *Server) GetDelegatedModerationContext(
 		return nil, echo.NewHTTPError(http.StatusForbidden, fmt.Sprintf("permission denied: %v", err))
 	}
 
-	// Step 3: Get streamer session
-	streamerSession, err := s.statefulDB.GetSessionByDID(streamerDID)
+	// Step 3: Act with the streamer's stored session
+	streamerSession, client, err := s.storedSessionClient(ctx, streamerDID)
 	if err != nil {
-		log.Error(ctx, "failed to get streamer session", "streamer", streamerDID, "error", err)
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to get streamer session: %v", err))
-	}
-	if streamerSession == nil {
-		return nil, echo.NewHTTPError(http.StatusNotFound, fmt.Sprintf("session not found for streamer %s", streamerDID))
-	}
-
-	// Step 4: Refresh session if needed
-	streamerSession, err = s.op.RefreshIfNeeded(streamerSession)
-	if err != nil {
-		log.Error(ctx, "failed to refresh streamer session", "streamer", streamerDID, "error", err)
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to refresh session: %v", err))
-	}
-	if streamerSession == nil {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "streamer session not found after refresh")
-	}
-
-	// Step 5: Get XRPC client for streamer
-	client, err := s.op.GetXrpcClient(streamerSession)
-	if err != nil {
-		log.Error(ctx, "failed to get xrpc client", "streamer", streamerDID, "error", err)
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to get xrpc client: %v", err))
+		return nil, err
 	}
 
 	return &DelegatedModerationContext{
-		ModeratorDID:     moderatorDID,
-		ModeratorSession: moderatorSession,
-		StreamerClient:   client,
-		StreamerSession:  streamerSession,
+		ModeratorDID:    moderatorDID,
+		StreamerClient:  client,
+		StreamerSession: streamerSession,
 	}, nil
 }

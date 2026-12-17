@@ -513,27 +513,24 @@ func (s *Server) handlePlaceStreamLiveGetRecommendations(ctx context.Context, us
 
 func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body *placestream.LiveStartLivestream_Input) (*placestream.LiveStartLivestream_Output, error) {
 	session, client := oatproxy.GetOAuthSession(ctx)
-	if session != nil {
-		if session.DID != body.Streamer {
-			return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
-		}
-	} else {
-		svc := GetServiceAuth(ctx)
-		if svc == nil {
+	if session == nil {
+		// Without an OAuth session the node writes with the one the streamer
+		// stored here: for the streamer themselves, vouched for by their PDS
+		// (service auth), or for a peer node relaying the call.
+		if caller := GetCaller(ctx); caller != nil {
+			if caller.DID != body.Streamer {
+				return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
+			}
+		} else if GetServiceAuth(ctx) == nil {
 			return nil, echo.NewHTTPError(http.StatusUnauthorized, "you are not authorized")
 		}
-		streamerSession, err := s.statefulDB.GetSessionByDID(body.Streamer)
+		var err error
+		session, client, err = s.storedSessionClient(ctx, body.Streamer)
 		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusInternalServerError, "error getting streamer session", err)
+			return nil, err
 		}
-		if streamerSession == nil {
-			return nil, echo.NewHTTPError(http.StatusNotFound, "streamer session not found")
-		}
-		session = streamerSession
-		client, err = s.op.GetXrpcClient(streamerSession)
-		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusInternalServerError, "error getting streamer client", err)
-		}
+	} else if session.DID != body.Streamer {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
 	}
 
 	if err := s.cli.StreamIsAllowed(session.DID); err != nil {
@@ -772,11 +769,19 @@ func (s *Server) endPriorLivestream(ctx context.Context, repoDID string, client 
 
 func (s *Server) handlePlaceStreamLiveStopLivestream(ctx context.Context, body *placestream.LiveStopLivestream_Input) (*placestream.LiveStopLivestream_Output, error) {
 	now := time.Now().UTC().Format(util.ISO8601)
-	session, _ := oatproxy.GetOAuthSession(ctx)
-
-	_, client := oatproxy.GetOAuthSession(ctx)
-	if client == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "oauth session required to stop livestream")
+	session, client := oatproxy.GetOAuthSession(ctx)
+	if session == nil {
+		// A caller vouched for by its PDS stops its own stream with the
+		// session it stored here.
+		caller := GetCaller(ctx)
+		if caller == nil {
+			return nil, echo.NewHTTPError(http.StatusUnauthorized, "you are not authorized")
+		}
+		var err error
+		session, client, err = s.storedSessionClient(ctx, caller.DID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	livestream, err := s.model.GetLatestLivestreamForRepo(session.DID)

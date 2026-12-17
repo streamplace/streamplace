@@ -1,0 +1,45 @@
+{
+  "lexicon": 1,
+  "id": "place.stream.access.deleteGrant",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Revoke a grant by its space URI. Requires the admin role. Grants seeded from the environment have no URI and cannot be revoked here.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["uri"],
+          "properties": {
+            "uri": {
+              "type": "string",
+              "description": "at:space/{authority}/place.stream.access.control/self/{author}/place.stream.access.grant/{rkey} (Plain string until lexicon tooling supports space at-uri validation.)"
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["success"],
+          "properties": {
+            "success": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Unauthorized",
+          "description": "The caller is not an admin."
+        },
+        {
+          "name": "NotFound",
+          "description": "No grant with that URI."
+        }
+      ]
+    }
+  }
+}

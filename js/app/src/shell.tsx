@@ -98,6 +98,11 @@ const BadgeSelectionManager = lazyScreen(() =>
     default: m.BadgeSelectionManager,
   })),
 );
+const AccessAdmin = lazyScreen(() =>
+  import("components/settings/access-admin").then((m) => ({
+    default: m.AccessAdmin,
+  })),
+);
 const BrandingAdmin = lazyScreen(() =>
   import("components/settings/branding-admin").then((m) => ({
     default: m.BrandingAdmin,
@@ -571,6 +576,11 @@ function SettingsNavigator() {
         name="BrandingAdmin"
         component={BrandingAdmin}
         options={{ title: "Branding" }}
+      />
+      <SettingsStack.Screen
+        name="AccessAdmin"
+        component={AccessAdmin}
+        options={{ title: "Access Control" }}
       />
     </SettingsStack.Navigator>
   );

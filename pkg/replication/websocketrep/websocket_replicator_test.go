@@ -12,6 +12,8 @@ import (
 	"github.com/gorilla/websocket"
 	glex "github.com/streamplace/glex/runtime"
 	"github.com/stretchr/testify/require"
+	"stream.place/streamplace/pkg/access"
+	"stream.place/streamplace/pkg/accessctl"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
@@ -240,4 +242,36 @@ func TestMyMoqURL(t *testing.T) {
 
 	r = &WebsocketReplicator{cli: &config.CLI{ServerHost: "me.example"}, moqCert: cert}
 	require.Equal(t, "", r.getMyMoqURL())
+}
+
+// Setting syndicate=off blocks pulling media even if Repo.Syndicated was
+// previously set by place.stream.broadcast.syndicate.
+func TestHandleOriginRespectsSyndicateOffOverRepoFlag(t *testing.T) {
+	ctx := context.Background()
+	cli := &config.CLI{
+		DBURL:           ":memory:",
+		DataDir:         t.TempDir(),
+		BroadcasterHost: "node.example",
+		ServerHost:      "node.example",
+		AccessPolicy:    map[string]string{access.RoleSyndicate: access.ModeOff},
+	}
+	sdb, err := statedb.MakeDB(ctx, cli, nil, nil)
+	require.NoError(t, err)
+	ac, err := accessctl.New(ctx, cli, sdb, nil)
+	require.NoError(t, err)
+	cli.Access = ac
+
+	streamer := "did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+	require.NoError(t, sdb.SyndicateRepo(streamer))
+
+	r := NewWebsocketReplicator(cli, nil, nil, nil, sdb, nil)
+	view := r.originViewForRow(statedb.BroadcastOrigin{
+		StreamerRepoDID: streamer,
+		ServerDID:       "did:web:remote.example",
+		UpdatedAt:       time.Now(),
+	})
+
+	require.NoError(t, r.handleOriginMessage(ctx, view))
+	require.Empty(t, r.latest, "syndicate=off must not record or pull an origin even when repo.Syndicated is true")
+	require.Empty(t, r.conns)
 }

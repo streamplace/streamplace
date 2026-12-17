@@ -536,6 +536,10 @@ func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body 
 		}
 	}
 
+	if err := s.cli.StreamIsAllowed(session.DID); err != nil {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "user is not allowed to stream on this node")
+	}
+
 	// proxy to the origin node if the streamer is broadcasting elsewhere
 	origin, err := s.statefulDB.GetLatestBroadcastOriginForStreamer(session.DID)
 	if err != nil {

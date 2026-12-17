@@ -19,7 +19,6 @@ func (s *Server) handlePlaceStreamBroadcastGetBroadcaster(ctx context.Context) (
 	out := &placestreamtypes.BroadcastGetBroadcaster_Output{
 		Broadcaster: broadcaster,
 		Server:      &server,
-		Admins:      s.cli.AdminDIDs,
 	}
 	// Asked for on every dial by a peer pushing streams here (--peers):
 	// the URL carries a self-signed certificate's hash, which rotates.
@@ -45,10 +44,16 @@ func (s *Server) handlePlaceStreamBroadcastSyndicate(ctx context.Context, body *
 		return nil, err
 	}
 	did := ident.DID.String()
+	caller := GetCaller(ctx)
 	if err := s.statefulDB.SyndicateRepo(did); err != nil {
 		return nil, fmt.Errorf("failed to syndicate %s: %w", did, err)
 	}
-	log.Log(ctx, "admin syndicated repo", "did", did, "admin", GetCaller(ctx).DID)
+	if s.cli.Access != nil {
+		if err := s.cli.Access.GrantSyndicate(ctx, caller.DID, did); err != nil {
+			return nil, fmt.Errorf("failed to grant syndicate access to %s: %w", did, err)
+		}
+	}
+	log.Log(ctx, "admin syndicated repo", "did", did, "admin", caller.DID)
 	// Syndication makes the repo a root: this sync backfills it, and the sweep
 	// and deepener carry it from here.
 	go func() {

@@ -17,6 +17,7 @@ import (
 	"runtime/pprof"
 	"slices"
 	"strconv"
+	"stream.place/streamplace/pkg/accessctl"
 	"stream.place/streamplace/pkg/acme"
 	"stream.place/streamplace/pkg/branding"
 	"strings"
@@ -278,6 +279,12 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		return err
 	}
 	cli.ServiceAuthKey = serviceAuthKey
+
+	accessCtl, err := accessctl.New(ctx, cli, state, mod)
+	if err != nil {
+		return fmt.Errorf("access control: %w", err)
+	}
+	cli.Access = accessCtl
 
 	b := bus.NewBus()
 	var upstreamStation *atproto.UpstreamStation
@@ -743,7 +750,12 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if cli.BetaInviteDID != "" {
 		go func() {
 			if _, err := atsync.SyncBlueskyRepoCached(ctx, cli.BetaInviteDID); err != nil {
-				log.Error(ctx, "failed to sync beta-invite issuer repo; gating will rely on the firehose alone",
+				log.Error(ctx, "failed to sync beta-invite issuer repo; skipping beta-invite import on this boot",
+					"did", cli.BetaInviteDID, "err", err)
+				return
+			}
+			if err := accessCtl.ImportBetaInvites(ctx); err != nil {
+				log.Error(ctx, "failed to import beta invites into access grants",
 					"did", cli.BetaInviteDID, "err", err)
 			}
 		}()

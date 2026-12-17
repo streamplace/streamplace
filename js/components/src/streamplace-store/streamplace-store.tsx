@@ -4,6 +4,7 @@ import { place } from "streamplace";
 import { createStore, StoreApi, useStore } from "zustand";
 import storage from "../storage";
 import { StreamplaceContext } from "../streamplace-provider/context";
+import type { AccessStatus } from "./access";
 import { BrandingAsset } from "./branding";
 
 // @atproto/api does not export SessionManager itself.
@@ -71,6 +72,11 @@ export interface StreamplaceState {
   branding: Record<string, BrandingAsset> | null;
   brandingLoading: boolean;
   brandingError: string | null;
+
+  // Access control state
+  accessStatus: AccessStatus | null;
+  accessStatusLoaded: boolean;
+  accessStatusError: string | null;
 
   // Volume state
   volume: number;
@@ -155,6 +161,11 @@ export const makeStreamplaceStore = ({
     branding: null,
     brandingLoading: false,
     brandingError: null,
+
+    // Access control state
+    accessStatus: null,
+    accessStatusLoaded: false,
+    accessStatusError: null,
 
     // Volume state - start with defaults
     volume: 1.0,
@@ -350,11 +361,6 @@ export function useStreamplaceStore<U>(
 export const useUrl = () => useStreamplaceStore((x) => x.url);
 
 export const useDID = () => useStreamplaceStore((x) => x.oauthSession?.did);
-export const useIsAdmin = () =>
-  useStreamplaceStore((x) => {
-    const did = x.oauthSession?.did;
-    return !!did && x.adminDIDs.includes(did);
-  });
 export const useOnNeedsLogin = () => useStreamplaceStore((x) => x.onNeedsLogin);
 
 export const useHandle = () => useStreamplaceStore((x) => x.handle);

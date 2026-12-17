@@ -72,3 +72,8 @@ func (state *StatefulDB) SyndicateRepo(did string) error {
 		DoUpdates: clause.Assignments(map[string]any{"syndicated": true}),
 	}).Create(&Repo{DID: did, IndexedAt: time.Now(), Syndicated: true}).Error
 }
+
+// UnsyndicateRepo clears the syndicated flag for did.
+func (state *StatefulDB) UnsyndicateRepo(did string) error {
+	return state.DB.Model(&Repo{}).Where("did = ?", did).Update("syndicated", false).Error
+}

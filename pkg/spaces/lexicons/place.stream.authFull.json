@@ -5,6 +5,8 @@
       "permissions": [
         {
           "collection": [
+            "place.stream.access.grant",
+            "place.stream.access.policy",
             "place.stream.badge.def",
             "place.stream.badge.issuance",
             "place.stream.beta.invite",

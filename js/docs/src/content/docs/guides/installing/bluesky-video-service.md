@@ -24,8 +24,8 @@ built from Bluesky's social-app can upload and play video through it instead of
 
 - The node writes to the user's repo with the OAuth session it holds for them.
   Users without one are told they can't upload.
-- Uploads go through the same gate as other VOD uploads (`--beta-invite-did` or
-  `--allowed-streams`).
+- Uploaders need the `vod` role, the same as other VOD uploads. See
+  [Access Control](/features-dev/access-control).
 - Videos must be H.264 or AV1 and at most 100 MB. Streamplace doesn't
   transcode uploads yet.
 

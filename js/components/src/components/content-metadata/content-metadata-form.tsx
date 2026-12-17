@@ -189,10 +189,12 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
         deleteAfter,
         allowedBroadcasters,
         allowGenAiTraining,
+        clippingPolicy,
       }: {
         deleteAfter?: string;
         allowedBroadcasters?: string;
         allowGenAiTraining?: boolean;
+        clippingPolicy?: "everyone" | "mods" | "off";
       }) => {
         let newDistributionPolicy: place.stream.metadata.distributionPolicy.Main =
           {
@@ -200,6 +202,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
           };
         if (typeof allowGenAiTraining === "boolean") {
           newDistributionPolicy.allowGenAiTraining = allowGenAiTraining;
+        }
+        if (clippingPolicy) {
+          newDistributionPolicy.clippingPolicy = clippingPolicy;
         }
         if (typeof deleteAfter === "string") {
           let duration = parseInt(deleteAfter, 10);
@@ -315,6 +320,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
         metadata.distributionPolicy = {
           allowGenAiTraining:
             DEFAULT_CONTENT_METADATA.distributionPolicy.allowGenAiTraining,
+          clippingPolicy:
+            DEFAULT_CONTENT_METADATA.distributionPolicy.clippingPolicy,
           ...distributionPolicy,
         };
 
@@ -698,6 +705,37 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                 >
                   <Text>Distribution</Text>
                   <Text muted>(optional)</Text>
+                </View>
+
+                {/* Clipping Policy */}
+                <View
+                  testID="content-metadata-clipping-policy"
+                  style={[gap.all[2], w.percent[100]]}
+                >
+                  <Text size="sm" weight="medium">
+                    Clipping
+                  </Text>
+                  <Text size="xs" color="muted">
+                    Controls who can create clips from your livestreams and
+                    VODs. Stamped into every segment's Content Credentials.
+                  </Text>
+                  <SegmentedTabs
+                    options={[
+                      { label: "Everyone", value: "everyone" },
+                      { label: "Mods only", value: "mods" },
+                      { label: "Off", value: "off" },
+                    ]}
+                    value={
+                      (distributionPolicy.clippingPolicy as
+                        "everyone" | "mods" | "off" | undefined) ??
+                      DEFAULT_CONTENT_METADATA.distributionPolicy.clippingPolicy
+                    }
+                    onChange={(val) =>
+                      handleDistributionPolicyChange({
+                        clippingPolicy: val as "everyone" | "mods" | "off",
+                      })
+                    }
+                  />
                 </View>
 
                 {/* allow everyone to distribute your content */}

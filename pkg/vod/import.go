@@ -31,7 +31,7 @@ func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResu
 	span.SetAttributes(attribute.Int64("source_size_bytes", st.Size()))
 
 	stagingKey := StagingPrefix + "import-" + uuid.NewString() + ".mp4"
-	res, err := buildContentBlob(ctx, span, store, f, st.Size(), stagingKey, &countingWriter{}, func(int) {})
+	res, err := buildContentBlob(ctx, span, store, f, st.Size(), stagingKey, "", nil, &countingWriter{}, func(int) {})
 	if err != nil {
 		return nil, err
 	}

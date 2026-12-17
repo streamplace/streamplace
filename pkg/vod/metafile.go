@@ -14,6 +14,7 @@ import (
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -75,6 +76,28 @@ type Metafile struct {
 	// the whole blob directly. Zero for legacy [init][segments] blobs whose
 	// offsets are already absolute.
 	FlatHeaderSize int64 `json:"flatHeaderSize,omitempty"`
+	// SourceDID identifies the verified origin streamer account for clips materialized from a livestream.
+	SourceDID        string `json:"sourceDid,omitempty"`
+	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// ClippingPolicy caches the S2PA-burned clipping policy ("everyone", "mods", "off") of the signed segments.
+	ClippingPolicy string `json:"clippingPolicy,omitempty"`
+	// IsClip marks a standalone content blob materialized for a clip.
+	IsClip bool `json:"isClip,omitempty"`
+}
+
+// HasSegmentClippingPolicies reports whether any track segment carries a per-segment S2PA clippingPolicy.
+func (m *Metafile) HasSegmentClippingPolicies() bool {
+	if m == nil {
+		return false
+	}
+	for _, tr := range m.Tracks {
+		for _, seg := range tr.Segments {
+			if seg.ClippingPolicy != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MetafileTrack describes one track within a MUXL container.
@@ -113,6 +136,8 @@ type MetafileSegment struct {
 	// timeline instead of choking on the backward jump. Omitted (false) for the
 	// common single-session case.
 	Discontinuity bool `json:"discontinuity,omitempty"`
+	// ClippingPolicy records this segment's S2PA-burned clipping policy ("everyone", "mods", "off").
+	ClippingPolicy string `json:"clippingPolicy,omitempty"`
 }
 
 // metafileBuilder consumes the rich event stream from the muxl
@@ -144,8 +169,9 @@ type metafileBuilder struct {
 	// lastTFDT / tfdtSeen track each track's previous baseMediaDecodeTime so a
 	// backward jump (a concatenated reconnect/restart) can be flagged as a
 	// discontinuity. See MetafileSegment.Discontinuity.
-	lastTFDT map[string]uint64
-	tfdtSeen map[string]bool
+	lastTFDT      map[string]uint64
+	tfdtSeen      map[string]bool
+	summaryPolicy string
 }
 
 func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder {
@@ -219,6 +245,20 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			b.runningOffset = 0
 		}
 	case "segment", "signed-segment":
+		segPolicy := ""
+		for _, tid := range ids {
+			if cp := media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid]); cp != "" {
+				segPolicy = cp
+				break
+			}
+		}
+		if segPolicy != "" {
+			if b.summaryPolicy == "" {
+				b.summaryPolicy = segPolicy
+			} else {
+				b.summaryPolicy = PermissiveClippingPolicy(b.summaryPolicy, segPolicy)
+			}
+		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
 			// Flag a discontinuity when this track's decode time jumps backward
@@ -235,11 +275,12 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 				b.tfdtSeen[tid] = true
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], MetafileSegment{
-				Offset:        b.runningOffset,
-				Size:          int64(len(chunk)),
-				DurationTicks: ev.Durations[tid],
-				SampleCount:   ev.SampleCounts[tid],
-				Discontinuity: disc,
+				Offset:         b.runningOffset,
+				Size:           int64(len(chunk)),
+				DurationTicks:  ev.Durations[tid],
+				SampleCount:    ev.SampleCounts[tid],
+				Discontinuity:  disc,
+				ClippingPolicy: segPolicy,
 			})
 			b.runningOffset += int64(len(chunk))
 		}
@@ -299,9 +340,10 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		tracks[tid] = track
 	}
 	return &Metafile{
-		BlobCID:  cid,
-		BlobSize: size,
-		Tracks:   tracks,
+		BlobCID:        cid,
+		BlobSize:       size,
+		Tracks:         tracks,
+		ClippingPolicy: b.summaryPolicy,
 	}
 }
 

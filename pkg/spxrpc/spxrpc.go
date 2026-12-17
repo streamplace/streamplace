@@ -120,6 +120,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	if atsync != nil {
 		s.identityDirectory = atsync.IdentityDirectory
 	}
+	s.registerModelHooks()
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))
@@ -169,6 +170,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	e.GET(liveSegmentPathRoute, s.HandleGetLiveSegmentPath)
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
+	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandleGetVideoClip)
 	// glex code-generated these but we want them just passed upstream
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleWildcard)
 	e.POST("/xrpc/com.atproto.repo.putRecord", s.HandleWildcard)
@@ -246,13 +248,24 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	if resp.StatusCode == http.StatusLoopDetected {
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
-	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+			var upstreamErr struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal(body, &upstreamErr) == nil && upstreamErr.Error != "" {
+				return xrpcError(resp.StatusCode, upstreamErr.Error, upstreamErr.Message)
+			}
+			return echo.NewHTTPError(resp.StatusCode, fmt.Sprintf("upstream request failed with status %d", resp.StatusCode))
+		}
+		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
 	}
 
 	if err := json.Unmarshal(body, out); err != nil {

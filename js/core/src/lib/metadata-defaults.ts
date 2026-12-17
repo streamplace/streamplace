@@ -1,3 +1,5 @@
+export type ClippingPolicy = "everyone" | "mods" | "off";
+
 // Keep these defaults in step with pkg/constants/constants.go.
 export const DEFAULT_CONTENT_METADATA = {
   contentWarnings: [] as readonly string[],
@@ -5,6 +7,7 @@ export const DEFAULT_CONTENT_METADATA = {
   distributionPolicy: {
     allowEveryoneToDistribute: true,
     allowGenAiTraining: false,
+    clippingPolicy: "everyone" as ClippingPolicy,
     deleteAfter: undefined as number | undefined,
   },
 } as const;

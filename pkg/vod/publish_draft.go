@@ -210,7 +210,7 @@ func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, cli
 	if upload == nil {
 		return nil, nil
 	}
-	return tracksForUpload(ctx, state, client, did, upload)
+	return tracksForUpload(ctx, state, client, did, upload, nil)
 }
 
 // tracksForUpload is a finished upload's source: its place.stream.media.track
@@ -218,9 +218,9 @@ func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, cli
 // processing time, and remembered on the upload row so that publishing the
 // same upload again (the operator repairing a video record, a retried
 // publish) reuses the same records rather than minting a second set. nil
-// when the upload has no probed streams.
-func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, upload *statedb.Upload) (*placestream.MediaDefs_SourceTracks, error) {
-	if refs, err := sourceTracksFromUpload(upload); err != nil {
+// when the upload has no probed streams. repoBlob is passed to publishTrack.
+func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, upload *statedb.Upload, repoBlob *glex.Blob) (*placestream.MediaDefs_SourceTracks, error) {
+	if refs, err := SourceTracksFromUpload(upload); err != nil {
 		return nil, err
 	} else if len(refs) > 0 {
 		return &placestream.MediaDefs_SourceTracks{
@@ -235,7 +235,7 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	}
-	source, err := publishSourceTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, probe)
+	source, err := publishSourceTracks(ctx, state, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, probe, repoBlob)
 	if err != nil || source == nil {
 		return nil, err
 	}
@@ -250,11 +250,12 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 }
 
 // publishSourceTracks publishes one place.stream.media.track record per probed
-// A/V stream of the blob at cid; nil when the probe found none.
-func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) (*placestream.MediaDefs_SourceTracks, error) {
+// A/V stream of the blob at cid; nil when the probe found none. state and
+// repoBlob are passed to publishTrack and may be nil.
+func publishSourceTracks(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult, repoBlob *glex.Blob) (*placestream.MediaDefs_SourceTracks, error) {
 	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio))
 	if probe.Video != nil {
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
+		ref, err := publishTrack(ctx, state, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil, repoBlob)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
@@ -262,7 +263,7 @@ func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string
 	}
 	for i := range probe.Audio {
 		audio := &probe.Audio[i]
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
+		ref, err := publishTrack(ctx, state, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio, repoBlob)
 		if err != nil {
 			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
 		}

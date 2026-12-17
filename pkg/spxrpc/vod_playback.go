@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
 	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
@@ -32,19 +34,36 @@ func (s *Server) gateVideo(uri, did string) error {
 	return nil
 }
 
-func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPlayback, error) {
-	ctx := c.Request().Context()
+// playbackURI is the request's ?uri=, which must name a record in one of
+// collections.
+func (s *Server) playbackURI(c echo.Context, collections ...string) (syntax.ATURI, error) {
 	rawURI := c.QueryParam("uri")
 	if rawURI == "" {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "uri is required")
+		return "", echo.NewHTTPError(http.StatusBadRequest, "uri is required")
 	}
-	aturi, err := s.normalizeURI(ctx, rawURI)
+	aturi, err := s.normalizeURI(c.Request().Context(), rawURI)
 	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid AT-URI: "+err.Error())
+		return "", echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid AT-URI: "+err.Error())
 	}
-	if aturi.Collection() != videoCollection {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("UnsupportedCollection: %s", aturi.Collection()))
+	if col := aturi.Collection().String(); !slices.Contains(collections, col) {
+		return "", echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("UnsupportedCollection: %s", col))
 	}
+	return *aturi, nil
+}
+
+func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPlayback, error) {
+	aturi, err := s.playbackURI(c, videoCollection)
+	if err != nil {
+		return nil, err
+	}
+	return s.resolvePlayback(c, aturi, redirect)
+}
+
+// resolvePlayback gates and resolves the place.stream.video or
+// place.stream.media.track record at aturi for the request's playback
+// session and ?start=/?end= bounds.
+func (s *Server) resolvePlayback(c echo.Context, aturi syntax.ATURI, redirect bool) (*videoPlayback, error) {
+	ctx := c.Request().Context()
 	if s.playbackStore == nil {
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 	}

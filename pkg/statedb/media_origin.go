@@ -3,6 +3,9 @@ package statedb
 import (
 	"context"
 	"fmt"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"stream.place/streamplace/pkg/placestream"
 )
 
 // IndexOwnMediaOrigin records in the local index that this node holds the given
@@ -27,6 +30,18 @@ func (state *StatefulDB) IndexOwnMediaOrigin(ctx context.Context, blobCID string
 	}
 	if err := state.model.UpsertOwnMediaOrigin(ctx, state.CLI.ServerDID(), blobCID, size, mimeType); err != nil {
 		return fmt.Errorf("index own media origin: %w", err)
+	}
+	return nil
+}
+
+// IndexMediaTrack indexes a track record this node just published for a user,
+// for the same reason as IndexOwnMediaOrigin: playback must not wait on the firehose.
+func (state *StatefulDB) IndexMediaTrack(ctx context.Context, rec placestream.MediaTrack, uri syntax.ATURI) error {
+	if state.model == nil {
+		return nil
+	}
+	if err := state.model.UpsertMediaTrack(ctx, rec, uri); err != nil {
+		return fmt.Errorf("index media track: %w", err)
 	}
 	return nil
 }

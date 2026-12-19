@@ -313,3 +313,81 @@ func TestS3UploadSerializesModeChangeAndCutover(t *testing.T) {
 		"cutover:dvr",
 	}, mock.events)
 }
+
+func TestS3CloseDrainsAcceptedQueueBeforeClosingRecorder(t *testing.T) {
+	ctx := context.Background()
+	ss := &StreamSession{
+		vodRecording: true,
+		lastVODCheck: time.Now(),
+	}
+	gate := make(chan struct{})
+	firstEntered := make(chan struct{})
+	var mu sync.Mutex
+	var events []string
+	rec := &blockingMockRecorder{
+		onAdd: func(start time.Time) {
+			mu.Lock()
+			n := len(events)
+			events = append(events, "add:"+start.Format("15:04:05"))
+			mu.Unlock()
+			if n == 0 {
+				close(firstEntered)
+				<-gate
+			}
+		},
+		onClose: func() {
+			mu.Lock()
+			events = append(events, "close")
+			mu.Unlock()
+		},
+	}
+	ss.s3Uploader = rec
+
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	ss.s3Upload(ctx, &media.NewSegmentNotification{
+		Segment: &localdb.Segment{RepoDID: "did:plc:closetest", StartTime: t0},
+		Muxl:    []byte("seg0"),
+	})
+	<-firstEntered
+	ss.s3Upload(ctx, &media.NewSegmentNotification{
+		Segment: &localdb.Segment{RepoDID: "did:plc:closetest", StartTime: t0.Add(2 * time.Second)},
+		Muxl:    []byte("seg1"),
+	})
+
+	closedDone := make(chan struct{})
+	go func() {
+		ss.s3Close(ctx)
+		close(closedDone)
+	}()
+	close(gate)
+	<-closedDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{
+		"add:12:00:00",
+		"add:12:00:02",
+		"close",
+	}, events, "s3Close must drain already-accepted segments before closing the recorder")
+}
+
+type blockingMockRecorder struct {
+	onAdd   func(time.Time)
+	onClose func()
+}
+
+func (b *blockingMockRecorder) AddSegment(_ context.Context, _ []byte, start time.Time) error {
+	if b.onAdd != nil {
+		b.onAdd(start)
+	}
+	return nil
+}
+func (b *blockingMockRecorder) Cutover(context.Context) error       { return nil }
+func (b *blockingMockRecorder) CutoverStrict(context.Context) error { return nil }
+func (b *blockingMockRecorder) Close(context.Context) error {
+	if b.onClose != nil {
+		b.onClose()
+	}
+	return nil
+}
+func (b *blockingMockRecorder) SetLivestreamURI(string) {}

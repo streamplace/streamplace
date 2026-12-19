@@ -85,7 +85,7 @@ type StreamSession struct {
 	lastVODCheck       time.Time
 	lastDVRReap        time.Time
 	// s3Queue serializes live recording mode changes, cutovers, and segment writes in FIFO order.
-	s3Queue   []func(liveRecorder)
+	s3Queue   []s3WorkItem
 	s3Running bool
 	s3Drained chan struct{}
 	// roles enters the session into the stream's jobs once; see startRoles.

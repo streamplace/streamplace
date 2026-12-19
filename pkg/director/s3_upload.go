@@ -148,15 +148,21 @@ func (ss *StreamSession) uploader() liveRecorder {
 	return ss.s3Uploader
 }
 
+type s3WorkItem struct {
+	u  liveRecorder
+	fn func(liveRecorder)
+}
+
 // enqueueUploader runs live recording operations strictly in FIFO order so mode changes,
 // cutovers, and segment writes never overtake one another.
 func (ss *StreamSession) enqueueUploader(ctx context.Context, f func(u liveRecorder)) {
 	ss.s3Mu.Lock()
-	if ss.s3Uploader == nil {
+	u := ss.s3Uploader
+	if u == nil {
 		ss.s3Mu.Unlock()
 		return
 	}
-	ss.s3Queue = append(ss.s3Queue, f)
+	ss.s3Queue = append(ss.s3Queue, s3WorkItem{u: u, fn: f})
 	if ss.s3Running {
 		ss.s3Mu.Unlock()
 		return
@@ -167,7 +173,11 @@ func (ss *StreamSession) enqueueUploader(ctx context.Context, f func(u liveRecor
 	ss.s3Mu.Unlock()
 
 	run := func() {
+		finished := false
 		defer func() {
+			if finished {
+				return
+			}
 			ss.s3Mu.Lock()
 			ss.s3Running = false
 			close(done)
@@ -175,17 +185,19 @@ func (ss *StreamSession) enqueueUploader(ctx context.Context, f func(u liveRecor
 		}()
 		for {
 			ss.s3Mu.Lock()
-			if len(ss.s3Queue) == 0 || ss.s3Uploader == nil {
+			if len(ss.s3Queue) == 0 {
 				ss.s3Queue = nil
+				ss.s3Running = false
+				finished = true
+				close(done)
 				ss.s3Mu.Unlock()
 				return
 			}
 			next := ss.s3Queue[0]
-			ss.s3Queue[0] = nil
+			ss.s3Queue[0] = s3WorkItem{}
 			ss.s3Queue = ss.s3Queue[1:]
-			u := ss.s3Uploader
 			ss.s3Mu.Unlock()
-			next(u)
+			next.fn(next.u)
 		}
 	}
 	if ss.g != nil {

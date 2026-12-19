@@ -187,6 +187,14 @@ export default async function () {
                 js: "./src/preload.ts",
               },
             },
+            {
+              html: "./src/capture.html",
+              js: "./src/capture-renderer.ts",
+              name: "capture_window",
+              preload: {
+                js: "./src/capture-preload.ts",
+              },
+            },
           ],
         },
       }),

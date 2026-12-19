@@ -17,6 +17,20 @@ import {
   setStartOnBoot,
   writeDesktopLaunchConfig,
 } from "./startup";
+import {
+  configureStreamWebsiteSwitches,
+  runStreamWebsite,
+} from "./stream-website";
+import {
+  DEFAULT_BITRATE_KBPS,
+  DEFAULT_FPS,
+  DEFAULT_HEIGHT,
+  DEFAULT_PARTITION,
+  DEFAULT_WHIP_ENDPOINT,
+  DEFAULT_WIDTH,
+  parseStreamWebsiteConfig,
+  redactArgsForLog,
+} from "./stream-website-config";
 import runTests, { allTestNames } from "./tests/test-runner";
 import { createTray, showWindow } from "./tray";
 import initUpdater from "./updater";
@@ -60,6 +74,40 @@ if (require("electron-squirrel-startup")) {
         type: "string",
         default: allTestNames.join(","),
       },
+      "stream-website": {
+        type: "string",
+      },
+      "whip-endpoint": {
+        type: "string",
+        default: DEFAULT_WHIP_ENDPOINT,
+      },
+      "stream-key": {
+        type: "string",
+      },
+      width: {
+        type: "string",
+        default: String(DEFAULT_WIDTH),
+      },
+      height: {
+        type: "string",
+        default: String(DEFAULT_HEIGHT),
+      },
+      fps: {
+        type: "string",
+        default: String(DEFAULT_FPS),
+      },
+      bitrate: {
+        type: "string",
+        default: String(DEFAULT_BITRATE_KBPS),
+      },
+      "show-window": {
+        type: "boolean",
+        default: false,
+      },
+      partition: {
+        type: "string",
+        default: DEFAULT_PARTITION,
+      },
     },
   });
   const path = args.path;
@@ -67,20 +115,42 @@ if (require("electron-squirrel-startup")) {
   const testsToRun = args["tests-to-run"];
   const testDuration = args["self-test-duration"];
   const selfTest = args["self-test"];
+  const streamWebsite = args["stream-website"];
+  const whipEndpoint = args["whip-endpoint"];
+  const streamKey = args["stream-key"];
+  const width = args.width;
+  const height = args.height;
+  const fps = args.fps;
+  const bitrate = args.bitrate;
+  const showWebsiteWindow = args["show-window"];
+  const partition = args.partition;
   if (
     typeof path !== "string" ||
     typeof hidden !== "boolean" ||
     typeof testsToRun !== "string" ||
     typeof testDuration !== "string" ||
-    (selfTest !== undefined && typeof selfTest !== "boolean")
+    (selfTest !== undefined && typeof selfTest !== "boolean") ||
+    (streamWebsite !== undefined && typeof streamWebsite !== "string") ||
+    typeof whipEndpoint !== "string" ||
+    (streamKey !== undefined && typeof streamKey !== "string") ||
+    typeof width !== "string" ||
+    typeof height !== "string" ||
+    typeof fps !== "string" ||
+    typeof bitrate !== "string" ||
+    typeof showWebsiteWindow !== "boolean" ||
+    typeof partition !== "string"
   ) {
     throw new TypeError("Invalid Streamplace Desktop command-line options");
   }
   const env = getEnv();
   console.log(
     "starting with: ",
-    JSON.stringify({ args, positionals, env }, null, 2),
+    JSON.stringify({ args: redactArgsForLog(args), positionals, env }, null, 2),
   );
+
+  if (streamWebsite) {
+    configureStreamWebsiteSwitches();
+  }
 
   let mainWindow: BrowserWindow | undefined;
   let tray: Tray | undefined;
@@ -93,7 +163,8 @@ if (require("electron-squirrel-startup")) {
     }
   };
 
-  const gotLock = selfTest ? true : app.requestSingleInstanceLock();
+  const gotLock =
+    selfTest || streamWebsite ? true : app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
   } else {
@@ -126,6 +197,31 @@ if (require("electron-squirrel-startup")) {
           app.exit(1);
         } else {
           app.exit(0);
+        }
+      } else if (streamWebsite) {
+        app.on("window-all-closed", () => {
+          // Exit is controlled explicitly by runStreamWebsite.
+        });
+        try {
+          const config = parseStreamWebsiteConfig({
+            url: streamWebsite,
+            whipEndpoint,
+            streamKey: streamKey ?? process.env.SP_STREAM_KEY,
+            width,
+            height,
+            fps,
+            bitrate,
+            showWindow: showWebsiteWindow,
+            partition,
+          });
+          const exitCode = await runStreamWebsite(config);
+          app.exit(exitCode);
+        } catch (e) {
+          console.error(
+            "[stream-website] failed:",
+            e instanceof Error ? e.message : String(e),
+          );
+          app.exit(1);
         }
       } else {
         try {

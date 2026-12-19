@@ -191,6 +191,13 @@ export function ClipModal() {
     if (!open) {
       cleanupTempFile();
       setPreviewSource(null);
+      setPreviewLoading(false);
+      setDuration(0);
+      setInTime(0);
+      setOutTime(0);
+      setPlayheadTime(0);
+      setLiveWindowStartMs(0);
+      setSegmentStartsMs([]);
       setPublishedClip(null);
       setActionError(null);
       setPreviewError(null);
@@ -308,6 +315,12 @@ export function ClipModal() {
     let cancelled = false;
     cleanupTempFile();
     boundsInitializedRef.current = false;
+    setDuration(0);
+    setInTime(0);
+    setOutTime(0);
+    setPlayheadTime(0);
+    setLiveWindowStartMs(0);
+    setSegmentStartsMs([]);
     setStoryboard(null);
     setPreviewError(null);
     setPreviewLoading(true);
@@ -453,7 +466,16 @@ export function ClipModal() {
 
   const handlePublish = useCallback(
     async (overrideTitle?: string) => {
-      if (!agent || !isLoggedIn || !callerDid || duration <= 0) return;
+      if (
+        !agent ||
+        !isLoggedIn ||
+        !callerDid ||
+        duration <= 0 ||
+        previewLoading ||
+        (mode === "live" && liveWindowStartMs <= 0)
+      ) {
+        return;
+      }
       Keyboard.dismiss();
       setIsPublishing(true);
       setActionError(null);
@@ -511,6 +533,7 @@ export function ClipModal() {
       isLoggedIn,
       callerDid,
       duration,
+      previewLoading,
       title,
       defaultTitle,
       mode,
@@ -527,7 +550,14 @@ export function ClipModal() {
   );
 
   const handleDownload = useCallback(async () => {
-    if (!oauthSession || duration <= 0) return;
+    if (
+      !oauthSession ||
+      duration <= 0 ||
+      previewLoading ||
+      (mode === "live" && liveWindowStartMs <= 0)
+    ) {
+      return;
+    }
     setIsDownloading(true);
     setActionError(null);
 
@@ -575,6 +605,7 @@ export function ClipModal() {
   }, [
     oauthSession,
     duration,
+    previewLoading,
     mode,
     videoAturi,
     src,
@@ -615,8 +646,14 @@ export function ClipModal() {
     ? `${sourceKindLabel} · ${formatHandleWithAt(sourceAuthor)}`
     : sourceKindLabel;
   const isMobileKeyboardOpen = Platform.OS !== "web" && keyboardHeight > 0;
-  const publishDisabled =
-    duration <= 0 || Boolean(previewError) || isPublishing || isDownloading;
+  const actionsBlocked =
+    duration <= 0 ||
+    previewLoading ||
+    (mode === "live" && liveWindowStartMs <= 0) ||
+    Boolean(previewError) ||
+    isPublishing ||
+    isDownloading;
+  const publishDisabled = actionsBlocked;
   const publishButton = (
     <Button
       testID="clip-publish-button"
@@ -1161,12 +1198,7 @@ export function ClipModal() {
               accessibilityLabel="Download clip MP4"
               variant="secondary"
               width="min"
-              disabled={
-                duration <= 0 ||
-                Boolean(previewError) ||
-                isDownloading ||
-                isPublishing
-              }
+              disabled={actionsBlocked}
               loading={isDownloading}
               onPress={handleDownload}
             >

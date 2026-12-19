@@ -262,13 +262,13 @@ func referenceMetafileTrack(meta *vod.Metafile) *vod.MetafileTrack {
 	if meta == nil {
 		return nil
 	}
-	for tid := range meta.Tracks {
+	for _, tid := range videoTrackIDs(meta) {
 		tr := meta.Tracks[tid]
-		if tr.Type == "video" && len(tr.Segments) > 0 {
+		if len(tr.Segments) > 0 {
 			return &tr
 		}
 	}
-	for tid := range meta.Tracks {
+	for _, tid := range tracksOfType(meta, "audio") {
 		tr := meta.Tracks[tid]
 		if len(tr.Segments) > 0 {
 			return &tr

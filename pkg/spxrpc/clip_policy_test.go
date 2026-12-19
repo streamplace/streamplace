@@ -517,3 +517,47 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(victimPlayReq, victimPlayRec)))
 	require.Equal(t, http.StatusOK, victimPlayRec.Code)
 }
+
+func TestMapClipPresentationAndReclipAlignment(t *testing.T) {
+	// 2-second segments at 90kHz: [0..2s), [2..4s), [4..6s), [6..8s).
+	meta := &vod.Metafile{
+		Tracks: map[string]vod.MetafileTrack{
+			"1": {
+				Type:      "video",
+				Timescale: 90_000,
+				Segments: []vod.MetafileSegment{
+					{Offset: 0, Size: 100, DurationTicks: 180_000},
+					{Offset: 100, Size: 100, DurationTicks: 180_000},
+					{Offset: 200, Size: 100, DurationTicks: 180_000},
+					{Offset: 300, Size: 100, DurationTicks: 180_000},
+				},
+			},
+		},
+	}
+
+	// Clip with parent.Start=1500, parent.End=5500 serves segments 0, 1, 2 ([0..6s)).
+	// Selecting preview 1s..2s must map to parent 1000..2000ms, not 2500..3500ms.
+	gotStart, gotEnd := mapClipPresentationToOriginalMS(meta, 1500, 5500, 1000, 2000)
+	require.Equal(t, int64(1000), gotStart)
+	require.Equal(t, int64(2000), gotEnd)
+
+	// Clip with parent.Start=3500, parent.End=7500 serves segments 1, 2, 3 ([2..8s)).
+	// Selecting preview 1s..3s must map to parent 3000..5000ms.
+	gotStart, gotEnd = mapClipPresentationToOriginalMS(meta, 3500, 7500, 1000, 3000)
+	require.Equal(t, int64(3000), gotStart)
+	require.Equal(t, int64(5000), gotEnd)
+
+	// Selection starting past the served preview duration returns an empty range.
+	gotStart, gotEnd = mapClipPresentationToOriginalMS(meta, 1500, 5500, 6500, 7500)
+	require.Equal(t, int64(0), gotStart)
+	require.Equal(t, int64(0), gotEnd)
+
+	// composePlaybackBounds uses the same served-segment mapping for getVideoClip/playlist queries.
+	clipEnd := int64(5500)
+	qStart, qEnd := int64(1000), int64(2000)
+	effStart, effEnd := composePlaybackBounds(meta, 1500, &clipEnd, &qStart, &qEnd)
+	require.NotNil(t, effStart)
+	require.NotNil(t, effEnd)
+	require.Equal(t, int64(1000), *effStart)
+	require.Equal(t, int64(2000), *effEnd)
+}

@@ -3,6 +3,7 @@ package spxrpc
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -119,8 +120,7 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if videoRec.Source.MediaDefs_SourceClip != nil {
 		parent := videoRec.Source.MediaDefs_SourceClip
 		rootURI = parent.Video
-		absStart = parent.Start + startMS
-		absEnd = min(parent.End, parent.Start+endMS)
+		absStart, absEnd = mapClipPresentationToOriginalMS(meta, parent.Start, parent.End, startMS, endMS)
 		if absEnd <= absStart {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
 		}
@@ -243,4 +243,92 @@ func (s *Server) activeSigningKey(repoDID string) string {
 		return bestAny.DID
 	}
 	return ""
+}
+
+type servedSegment struct {
+	origStartTicks int64
+	durationTicks  int64
+}
+
+// collectServedSegments returns the original start tick and duration of each segment
+// that filterSegments includes for [startMS, endMS).
+func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []servedSegment {
+	if ref == nil || ref.Timescale == 0 || len(ref.Segments) == 0 {
+		return nil
+	}
+	tsf := float64(ref.Timescale)
+	startTicks := int64(0)
+	endTicks := int64(1 << 62)
+	if startMS != nil {
+		startTicks = int64(float64(*startMS) / 1e3 * tsf)
+	}
+	if endMS != nil {
+		endTicks = int64(float64(*endMS) / 1e3 * tsf)
+	}
+	out := make([]servedSegment, 0, len(ref.Segments))
+	cursor := int64(0)
+	for _, seg := range ref.Segments {
+		segStart := cursor
+		segEnd := segStart + int64(seg.DurationTicks)
+		if (startMS == nil && endMS == nil) || (segEnd > startTicks && segStart < endTicks) {
+			out = append(out, servedSegment{
+				origStartTicks: segStart,
+				durationTicks:  int64(seg.DurationTicks),
+			})
+		}
+		cursor += int64(seg.DurationTicks)
+	}
+	return out
+}
+
+// mapClipPresentationToOriginalMS translates preview-relative [subStartMS, subEndMS]
+// on a #sourceClip back to parent VOD milliseconds using the clip's served segments.
+func mapClipPresentationToOriginalMS(meta *vod.Metafile, clipStartMS, clipEndMS, subStartMS, subEndMS int64) (int64, int64) {
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || ref.Timescale == 0 {
+		return clipStartMS + subStartMS, min(clipEndMS, clipStartMS+subEndMS)
+	}
+	s, e := clipStartMS, clipEndMS
+	served := collectServedSegments(ref, &s, &e)
+	if len(served) == 0 {
+		return 0, 0
+	}
+	return mapServedPresentationToOriginalMS(served, ref.Timescale, subStartMS, subEndMS)
+}
+
+func mapServedPresentationToOriginalMS(served []servedSegment, timescale uint32, presStartMS, presEndMS int64) (int64, int64) {
+	if len(served) == 0 || timescale == 0 || presEndMS <= presStartMS {
+		return 0, 0
+	}
+	ts := float64(timescale)
+	presStartTicks := int64(float64(presStartMS) / 1e3 * ts)
+	presEndTicks := int64(float64(presEndMS) / 1e3 * ts)
+
+	var presCursor int64
+	origStartTicks := int64(-1)
+	origEndTicks := int64(-1)
+	for _, seg := range served {
+		presSegEnd := presCursor + seg.durationTicks
+		if origStartTicks < 0 && presStartTicks < presSegEnd {
+			delta := max(int64(0), presStartTicks-presCursor)
+			origStartTicks = seg.origStartTicks + delta
+		}
+		if origEndTicks < 0 && presEndTicks <= presSegEnd {
+			delta := max(int64(0), presEndTicks-presCursor)
+			origEndTicks = seg.origStartTicks + delta
+			break
+		}
+		presCursor = presSegEnd
+	}
+	if origStartTicks < 0 {
+		return 0, 0
+	}
+	if origEndTicks < 0 {
+		last := served[len(served)-1]
+		origEndTicks = last.origStartTicks + last.durationTicks
+	}
+	if origEndTicks <= origStartTicks {
+		return 0, 0
+	}
+	return int64(math.Round(float64(origStartTicks) * 1e3 / ts)), int64(math.Round(float64(origEndTicks) * 1e3 / ts))
 }

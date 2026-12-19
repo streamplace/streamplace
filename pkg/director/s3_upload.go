@@ -148,20 +148,67 @@ func (ss *StreamSession) uploader() liveRecorder {
 	return ss.s3Uploader
 }
 
-func (ss *StreamSession) withUploader(ctx context.Context, f func(u liveRecorder) error) {
+// enqueueUploader runs live recording operations strictly in FIFO order so mode changes,
+// cutovers, and segment writes never overtake one another.
+func (ss *StreamSession) enqueueUploader(ctx context.Context, f func(u liveRecorder)) {
 	ss.s3Mu.Lock()
-	u := ss.s3Uploader
-	if u != nil {
-		ss.s3Pending.Add(1)
-	}
-	ss.s3Mu.Unlock()
-	if u == nil {
+	if ss.s3Uploader == nil {
+		ss.s3Mu.Unlock()
 		return
 	}
-	ss.Go(ctx, func() error {
-		defer ss.s3Pending.Done()
-		return f(u)
-	})
+	ss.s3Queue = append(ss.s3Queue, f)
+	if ss.s3Running {
+		ss.s3Mu.Unlock()
+		return
+	}
+	ss.s3Running = true
+	done := make(chan struct{})
+	ss.s3Drained = done
+	ss.s3Mu.Unlock()
+
+	run := func() {
+		defer func() {
+			ss.s3Mu.Lock()
+			ss.s3Running = false
+			close(done)
+			ss.s3Mu.Unlock()
+		}()
+		for {
+			ss.s3Mu.Lock()
+			if len(ss.s3Queue) == 0 || ss.s3Uploader == nil {
+				ss.s3Queue = nil
+				ss.s3Mu.Unlock()
+				return
+			}
+			next := ss.s3Queue[0]
+			ss.s3Queue[0] = nil
+			ss.s3Queue = ss.s3Queue[1:]
+			u := ss.s3Uploader
+			ss.s3Mu.Unlock()
+			next(u)
+		}
+	}
+	if ss.g != nil {
+		ss.Go(ctx, func() error {
+			run()
+			return nil
+		})
+	} else {
+		go run()
+	}
+}
+
+func (ss *StreamSession) waitS3Queue() {
+	for {
+		ss.s3Mu.Lock()
+		if !ss.s3Running {
+			ss.s3Mu.Unlock()
+			return
+		}
+		ch := ss.s3Drained
+		ss.s3Mu.Unlock()
+		<-ch
+	}
 }
 
 func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNotification) {
@@ -200,14 +247,23 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 	}
 
 	wantDVROnly := !vodRec
-	modeFlipped := ss.dvrOnly.Swap(wantDVROnly) != wantDVROnly
-	ss.mm.RetainSegments(notif.Segment.RepoDID, s3.MaxOpenObjectAge)
+	if ss.mm != nil {
+		ss.mm.RetainSegments(notif.Segment.RepoDID, s3.MaxOpenObjectAge)
+	}
+	segData := notif.Muxl
+	segStart := notif.Segment.StartTime
 
-	ss.withUploader(ctx, func(u liveRecorder) error {
-		if modeFlipped {
-			_ = u.Cutover(ctx)
+	ss.enqueueUploader(ctx, func(u liveRecorder) {
+		if ss.dvrOnly.Load() != wantDVROnly {
+			if err := u.CutoverStrict(ctx); err != nil {
+				log.Error(ctx, "live recording: cutover before mode change failed", "error", err)
+				return
+			}
+			ss.dvrOnly.Store(wantDVROnly)
 		}
-		return u.AddSegment(ctx, notif.Muxl, notif.Segment.StartTime)
+		if err := u.AddSegment(ctx, segData, segStart); err != nil {
+			log.Error(ctx, "live recording: AddSegment failed", "error", err)
+		}
 	})
 	if shouldReap && ss.vodStore != nil {
 		repoDID := notif.Segment.RepoDID
@@ -222,8 +278,8 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 }
 
 func (ss *StreamSession) s3Cutover(ctx context.Context) {
-	ss.withUploader(ctx, func(u liveRecorder) error {
-		return u.Cutover(ctx)
+	ss.enqueueUploader(ctx, func(u liveRecorder) {
+		_ = u.Cutover(ctx)
 	})
 }
 
@@ -234,7 +290,7 @@ func (ss *StreamSession) s3CutoverSync(ctx context.Context) error {
 	if u == nil {
 		return nil
 	}
-	ss.s3Pending.Wait()
+	ss.waitS3Queue()
 	return u.CutoverStrict(ctx)
 }
 
@@ -247,7 +303,7 @@ func (ss *StreamSession) s3Close(ctx context.Context) {
 	if u == nil {
 		return
 	}
-	ss.s3Pending.Wait()
+	ss.waitS3Queue()
 	if err := u.Close(context.Background()); err != nil {
 		log.Error(ctx, "error closing live recording", "error", err)
 	}
@@ -532,9 +588,17 @@ func (r *storeRecorder) Close(ctx context.Context) error {
 	return r.closeErr
 }
 
+type pendingStoreComplete struct {
+	key       string
+	recordID  string
+	totalSize int64
+	segments  []s3.RecordedSegment
+}
+
 func (r *storeRecorder) loop(ctx context.Context) {
 	ctx = log.WithLogValues(ctx, "func", "director.storeRecorder")
 	var current *activeStoreUpload
+	var pendingCompletes []pendingStoreComplete
 	objSeq := 0
 
 	abortCurrent := func() {
@@ -548,25 +612,55 @@ func (r *storeRecorder) loop(ctx context.Context) {
 		current = nil
 	}
 
-	completeCurrent := func() error {
-		if current == nil {
+	flushPendingCompletes := func() error {
+		if r.recorder == nil || len(pendingCompletes) == 0 {
 			return nil
+		}
+		var firstErr error
+		remaining := pendingCompletes[:0]
+		for _, p := range pendingCompletes {
+			if err := r.recorder.RecordComplete(ctx, p.recordID, 1, p.totalSize, p.segments); err != nil {
+				log.Error(ctx, "storeRecorder: RecordComplete retry failed", "key", p.key, "error", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+				remaining = append(remaining, p)
+			}
+		}
+		pendingCompletes = remaining
+		return firstErr
+	}
+
+	completeCurrent := func() error {
+		pendingErr := flushPendingCompletes()
+		if current == nil {
+			return pendingErr
 		}
 		if len(current.segments) == 0 {
 			abortCurrent()
-			return nil
+			return pendingErr
 		}
 		if err := current.writer.Complete(); err != nil {
 			abortCurrent()
 			return err
 		}
-		if r.recorder != nil && current.recordID != "" {
-			if err := r.recorder.RecordComplete(ctx, current.recordID, 1, current.totalSize, current.segments); err != nil {
-				log.Error(ctx, "storeRecorder: RecordComplete failed", "key", current.key, "error", err)
+		done := current
+		current = nil
+		if r.recorder != nil && done.recordID != "" {
+			if err := r.recorder.RecordComplete(ctx, done.recordID, 1, done.totalSize, done.segments); err != nil {
+				log.Error(ctx, "storeRecorder: RecordComplete failed; retaining for retry", "key", done.key, "error", err)
+				pendingCompletes = append(pendingCompletes, pendingStoreComplete{
+					key:       done.key,
+					recordID:  done.recordID,
+					totalSize: done.totalSize,
+					segments:  done.segments,
+				})
+				if pendingErr == nil {
+					return err
+				}
 			}
 		}
-		current = nil
-		return nil
+		return pendingErr
 	}
 
 	startCurrent := func(firstSegment time.Time) error {
@@ -582,7 +676,9 @@ func (r *storeRecorder) loop(ctx context.Context) {
 		if r.recorder != nil {
 			id, rerr := r.recorder.RecordStart(ctx, r.userDID, "local", key, uri, firstSegment)
 			if rerr != nil {
-				log.Error(ctx, "storeRecorder: RecordStart failed", "key", key, "error", rerr)
+				log.Error(ctx, "storeRecorder: RecordStart failed; aborting writer", "key", key, "error", rerr)
+				_ = w.Abort()
+				return rerr
 			}
 			recID = id
 		}
@@ -607,6 +703,7 @@ func (r *storeRecorder) loop(ctx context.Context) {
 			}
 			continue
 		}
+		_ = flushPendingCompletes()
 		now := time.Now()
 		if current != nil && (now.Sub(current.started) >= r.cutoverEvery || current.livestreamURI != r.getLivestreamURI()) {
 			if err := completeCurrent(); err != nil {

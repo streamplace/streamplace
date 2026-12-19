@@ -77,20 +77,69 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 	windowFromMs, windowToMs := fromMs, toMs-1
 	replInits := map[int64]map[string][]byte{}
 
-	// 1. Redact in-memory buffered segments + active livehls window.
+	var buffered []media.BufferedSegment
 	if mm != nil {
-		buffered := mm.BufferedSegments(streamerDID)
-		matchStarts := map[int64]bool{}
-		var minMatchMs, maxMatchMs int64
-		for i, seg := range buffered {
-			segStart := seg.Start.UnixMilli()
-			segEnd := segStart + 2500
-			if i+1 < len(buffered) {
-				if next := buffered[i+1].Start.UnixMilli(); next > segStart && next-segStart <= 15_000 {
-					segEnd = next
+		buffered = mm.BufferedSegments(streamerDID)
+	}
+	var objs []statedb.S3Segment
+	if state != nil && store != nil {
+		var err error
+		objs, err = state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
+		if err != nil {
+			return 0, nil, fmt.Errorf("list live recordings: %w", err)
+		}
+	}
+
+	// Build a global next-start index across RAM and all completed objects so boundary
+	// segments at the end of an object resolve accurately against the next object.
+	allStarts := make([]int64, 0, len(buffered))
+	for _, seg := range buffered {
+		allStarts = append(allStarts, seg.Start.UnixMilli())
+	}
+	for _, obj := range objs {
+		for _, seg := range obj.Segments {
+			allStarts = append(allStarts, seg.StartMs)
+		}
+	}
+	sort.Slice(allStarts, func(i, j int) bool { return allStarts[i] < allStarts[j] })
+	nextStart := map[int64]int64{}
+	for i := 0; i+1 < len(allStarts); i++ {
+		if allStarts[i+1] > allStarts[i] && allStarts[i+1]-allStarts[i] <= 15_000 {
+			nextStart[allStarts[i]] = allStarts[i+1]
+		}
+	}
+
+	segmentOverlaps := func(segStart int64, readRaw func() ([]byte, error)) bool {
+		if segStart >= toMs {
+			return false
+		}
+		if segStart >= fromMs {
+			return true
+		}
+		if ns, ok := nextStart[segStart]; ok {
+			return ns > fromMs
+		}
+		if fromMs-segStart > 15_000 {
+			return false
+		}
+		if readRaw != nil {
+			if raw, rerr := readRaw(); rerr == nil && len(raw) > 0 {
+				if durMs, derr := media.SegmentDurationMs(ctx, raw); derr == nil && durMs > 0 {
+					return segStart+durMs > fromMs
 				}
 			}
-			if segEnd > fromMs && segStart < toMs {
+		}
+		return segStart+2500 > fromMs
+	}
+
+	// 1. Redact in-memory buffered segments + active livehls window.
+	if mm != nil {
+		matchStarts := map[int64]bool{}
+		var minMatchMs, maxMatchMs int64
+		for _, seg := range buffered {
+			segStart := seg.Start.UnixMilli()
+			segData := seg.Data
+			if segmentOverlaps(segStart, func() ([]byte, error) { return segData, nil }) {
 				matchStarts[segStart] = true
 				if len(matchStarts) == 1 || segStart < minMatchMs {
 					minMatchMs = segStart
@@ -136,40 +185,47 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 
 	// 2. Redact completed live-rec/ objects in playbackStore + statedb.
 	if state != nil && store != nil {
-		objs, err := state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
-		if err != nil {
-			return 0, nil, fmt.Errorf("list live recordings: %w", err)
-		}
 		for _, obj := range objs {
 			if len(obj.Segments) == 0 {
 				continue
 			}
-			// Compute sorted next-start bounds so arrival-order objects still get accurate GOP durations.
-			sortedStarts := make([]int64, len(obj.Segments))
-			for i, s := range obj.Segments {
-				sortedStarts[i] = s.StartMs
-			}
-			sort.Slice(sortedStarts, func(i, j int) bool { return sortedStarts[i] < sortedStarts[j] })
-			nextStart := map[int64]int64{}
-			for i := 0; i+1 < len(sortedStarts); i++ {
-				if sortedStarts[i+1] > sortedStarts[i] && sortedStarts[i+1]-sortedStarts[i] <= 15_000 {
-					nextStart[sortedStarts[i]] = sortedStarts[i+1]
+
+			var r blob.Reader
+			openObj := func() (blob.Reader, error) {
+				if r != nil {
+					return r, nil
 				}
+				var oerr error
+				r, oerr = store.Open(ctx, obj.Key)
+				return r, oerr
 			}
 
 			objMatches := false
 			matchIdx := make([]bool, len(obj.Segments))
+			var scanOff int64
 			for i, seg := range obj.Segments {
-				segEnd := seg.StartMs + 2500
-				if ns, ok := nextStart[seg.StartMs]; ok {
-					segEnd = ns
-				}
-				if segEnd > fromMs && seg.StartMs < toMs {
+				segOff := scanOff
+				scanOff += seg.Size
+				segSize := seg.Size
+				if segmentOverlaps(seg.StartMs, func() ([]byte, error) {
+					rd, oerr := openObj()
+					if oerr != nil {
+						return nil, oerr
+					}
+					buf := make([]byte, segSize)
+					if _, rerr := rd.ReadAt(buf, segOff); rerr != nil && !errors.Is(rerr, io.EOF) {
+						return nil, rerr
+					}
+					return buf, nil
+				}) {
 					matchIdx[i] = true
 					objMatches = true
 				}
 			}
 			if !objMatches {
+				if r != nil {
+					_ = r.Close()
+				}
 				continue
 			}
 			if obj.LivestreamURI != "" && !seenLivestreams[obj.LivestreamURI] {
@@ -177,7 +233,8 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 				livestreamURIs = append(livestreamURIs, obj.LivestreamURI)
 			}
 
-			r, err := store.Open(ctx, obj.Key)
+			var err error
+			r, err = openObj()
 			if err != nil {
 				if errors.Is(err, blob.ErrNotFound) {
 					continue

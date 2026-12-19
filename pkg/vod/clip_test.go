@@ -260,6 +260,38 @@ func TestRedactLiveSegmentsExclusiveEndKeepsBoundarySegment(t *testing.T) {
 	}
 }
 
+func TestRedactLiveSegmentsCrossObjectBoundaryPreservesPriorSegment(t *testing.T) {
+	ctx := context.Background()
+	segs := liveSegments(t)
+	require.Len(t, segs, 2)
+
+	state, err := statedb.MakeDB(ctx, &config.CLI{DBURL: ":memory:"}, nil, nil)
+	require.NoError(t, err)
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	did := "did:plc:crossboundary"
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	t1 := t0.Add(2 * time.Second)
+	t2 := t0.Add(4 * time.Second)
+
+	// Two adjacent objects: rec-1 holds [t0, t0+2s) and rec-2 holds [t1, t2).
+	recordObject(t, state, store, did, "live-rec/"+did+"/rec-1.m4s", [][]byte{segs[0]}, []time.Time{t0})
+	recordObject(t, state, store, did, "live-rec/"+did+"/rec-2.m4s", [][]byte{segs[1]}, []time.Time{t1})
+
+	// Redacting [t1, t2) must remove only rec-2 and leave rec-1 (at t0) untouched.
+	count, _, err := RedactLiveSegmentsUnlocked(ctx, state, store, nil, did, t1, t2, constants.RedactModeBoth)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+
+	remaining, err := state.ListCompletedS3SegmentsForRepo(ctx, did)
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	require.Equal(t, "live-rec/"+did+"/rec-1.m4s", remaining[0].Key)
+	require.Len(t, remaining[0].Segments, 1)
+	require.Equal(t, t0.UnixMilli(), remaining[0].Segments[0].StartMs)
+}
+
 func TestMetafileBuilderMidStreamInitPreservesOffsetsAndTracks(t *testing.T) {
 	ctx := context.Background()
 	mb := newFragmentMetafileBuilder(ctx, nil)

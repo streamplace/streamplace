@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -609,6 +611,59 @@ func ExtractTrackInits(ctx context.Context, rawSeg []byte) (map[string][]byte, e
 		}
 	}
 	return out, nil
+}
+
+// SegmentDurationMs unwraps a bare canonical MUXL segment and returns its media
+// duration in milliseconds (preferring video tracks when present).
+func SegmentDurationMs(ctx context.Context, rawSeg []byte) (int64, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return 0, err
+	}
+	videoTS := map[string]uint32{}
+	audioTS := map[string]uint32{}
+	for _, ev := range events {
+		if ev.Catalog == nil {
+			continue
+		}
+		if ev.Catalog.Video != nil {
+			for _, vc := range ev.Catalog.Video.Renditions {
+				videoTS[strconv.FormatUint(uint64(vc.TrackID()), 10)] = vc.Timescale()
+			}
+		}
+		if ev.Catalog.Audio != nil {
+			for _, ac := range ev.Catalog.Audio.Renditions {
+				audioTS[strconv.FormatUint(uint64(ac.TrackID()), 10)] = ac.Timescale()
+			}
+		}
+	}
+	ticks := map[string]uint64{}
+	for _, ev := range events {
+		if ev.Type != "segment" && ev.Type != "signed-segment" {
+			continue
+		}
+		for tid, d := range ev.Durations {
+			ticks[tid] += d
+		}
+	}
+	var bestVideo, bestAudio int64
+	for tid, d := range ticks {
+		if ts := videoTS[tid]; ts > 0 {
+			ms := int64(math.Round(float64(d) * 1e3 / float64(ts)))
+			if ms > bestVideo {
+				bestVideo = ms
+			}
+		} else if ts := audioTS[tid]; ts > 0 {
+			ms := int64(math.Round(float64(d) * 1e3 / float64(ts)))
+			if ms > bestAudio {
+				bestAudio = ms
+			}
+		}
+	}
+	if bestVideo > 0 {
+		return bestVideo, nil
+	}
+	return bestAudio, nil
 }
 
 // extractMetadataConfiguration extracts the place.stream.metadata.configuration from the C2PA manifest

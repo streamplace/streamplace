@@ -3,6 +3,8 @@ package director
 import (
 	"bytes"
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/localdb"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/s3"
@@ -178,4 +182,134 @@ func TestReapExpiredDVRSegmentsWithClipPinning(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, afterSweep, 1)
 	require.Equal(t, vodID, afterSweep[0].ID, "idle DVR sweep must reap expired DVR-only object and preserve VOD object")
+}
+
+type flakyRecorder struct {
+	mu           sync.Mutex
+	failStarts   int
+	failComplete int
+	started      []string
+	completed    []string
+}
+
+func (f *flakyRecorder) RecordStart(_ context.Context, _, _, key, _ string, _ time.Time) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failStarts > 0 {
+		f.failStarts--
+		return "", errors.New("temporary db start failure")
+	}
+	id := "rec-" + key
+	f.started = append(f.started, id)
+	return id, nil
+}
+
+func (f *flakyRecorder) RecordComplete(_ context.Context, id string, _ int32, _ int64, _ []s3.RecordedSegment) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failComplete > 0 {
+		f.failComplete--
+		return errors.New("temporary db complete failure")
+	}
+	f.completed = append(f.completed, id)
+	return nil
+}
+
+func (f *flakyRecorder) RecordAbort(_ context.Context, _ string) error { return nil }
+
+func TestStoreRecorderHandlesDatabaseErrorsWithoutDroppingObjects(t *testing.T) {
+	ctx := context.Background()
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	rec := &flakyRecorder{failStarts: 1, failComplete: 1}
+	sr := newStoreRecorder(store, "did:plc:dbtest", "live-rec/did:plc:dbtest/", time.Hour, rec)
+	t0 := time.Now().UTC()
+
+	// First AddSegment hits RecordStart error and must abort without writing an unindexed object.
+	require.NoError(t, sr.AddSegment(ctx, []byte("seg-0"), t0))
+	require.NoError(t, sr.CutoverStrict(ctx))
+	require.Empty(t, rec.started)
+
+	// Second AddSegment opens cleanly; first CutoverStrict fails on RecordComplete and preserves pending entry.
+	require.NoError(t, sr.AddSegment(ctx, []byte("seg-1"), t0.Add(2*time.Second)))
+	err = sr.CutoverStrict(ctx)
+	require.Error(t, err, "CutoverStrict must surface RecordComplete failure")
+	require.Empty(t, rec.completed)
+
+	// Retrying CutoverStrict flushes the retained pending RecordComplete and succeeds.
+	require.NoError(t, sr.CutoverStrict(ctx))
+	require.Len(t, rec.completed, 1)
+	require.NoError(t, sr.Close(ctx))
+}
+
+type orderedMockRecorder struct {
+	mu     sync.Mutex
+	dvr    func() bool
+	events []string
+}
+
+func (o *orderedMockRecorder) AddSegment(_ context.Context, _ []byte, start time.Time) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	mode := "vod"
+	if o.dvr() {
+		mode = "dvr"
+	}
+	o.events = append(o.events, "add:"+mode+":"+start.Format("15:04:05"))
+	return nil
+}
+
+func (o *orderedMockRecorder) Cutover(ctx context.Context) error {
+	return o.CutoverStrict(ctx)
+}
+
+func (o *orderedMockRecorder) CutoverStrict(_ context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	mode := "vod"
+	if o.dvr() {
+		mode = "dvr"
+	}
+	o.events = append(o.events, "cutover:"+mode)
+	return nil
+}
+
+func (o *orderedMockRecorder) Close(_ context.Context) error { return nil }
+func (o *orderedMockRecorder) SetLivestreamURI(_ string)     {}
+
+func TestS3UploadSerializesModeChangeAndCutover(t *testing.T) {
+	ctx := context.Background()
+	ss := &StreamSession{
+		vodRecording: true,
+		lastVODCheck: time.Now(),
+	}
+	mock := &orderedMockRecorder{dvr: ss.dvrOnly.Load}
+	ss.s3Uploader = mock
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	// First segment with VOD recording enabled (dvrOnly=false).
+	ss.s3Upload(ctx, &media.NewSegmentNotification{
+		Segment: &localdb.Segment{RepoDID: "did:plc:ordtest", StartTime: t0},
+		Muxl:    []byte("seg0"),
+	})
+	// Flip VOD recording off; next segment must cutover while dvrOnly is still false, then flip to true.
+	ss.s3Mu.Lock()
+	ss.vodRecording = false
+	ss.lastVODCheck = time.Now()
+	ss.s3Mu.Unlock()
+	ss.s3Upload(ctx, &media.NewSegmentNotification{
+		Segment: &localdb.Segment{RepoDID: "did:plc:ordtest", StartTime: t0.Add(2 * time.Second)},
+		Muxl:    []byte("seg1"),
+	})
+
+	require.NoError(t, ss.s3CutoverSync(ctx))
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	require.Equal(t, []string{
+		"add:vod:12:00:00",
+		"cutover:vod",
+		"add:dvr:12:00:02",
+		"cutover:dvr",
+	}, mock.events)
 }

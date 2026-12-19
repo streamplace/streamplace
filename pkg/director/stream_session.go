@@ -84,8 +84,10 @@ type StreamSession struct {
 	dvrOnly            atomic.Bool
 	lastVODCheck       time.Time
 	lastDVRReap        time.Time
-	// s3Pending counts the s3Uploader's queued segment workers.
-	s3Pending sync.WaitGroup
+	// s3Queue serializes live recording mode changes, cutovers, and segment writes in FIFO order.
+	s3Queue   []func(liveRecorder)
+	s3Running bool
+	s3Drained chan struct{}
 	// roles enters the session into the stream's jobs once; see startRoles.
 	// originRoles is separate: it starts on the first segment that makes
 	// this node an origin for the stream (see startOriginRoles).

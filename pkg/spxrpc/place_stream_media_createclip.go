@@ -201,6 +201,16 @@ func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerAr
 		return nil, echo.NewHTTPError(http.StatusForbidden, "StreamUnavailable")
 	}
 
+	// Serialize against DVR expiry (media-redact:<streamerDID>) from segment lookup through local indexing
+	// so newly published #sourceLivestream clips are pinned before any reaping pass can delete their segments.
+	if s.statefulDB != nil {
+		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
+		if lerr != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to lock clip range")
+		}
+		defer unlock()
+	}
+
 	clip, err := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
 	switch {
 	case errors.Is(err, vod.ErrClipNotFound):
@@ -280,6 +290,14 @@ func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerAr
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
 		}
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	// Index the published clip before releasing media-redact:<streamerDID> so the DVR reaper sees its pin immediately.
+	if s.model != nil && res.Record != nil {
+		if vURI, uerr := syntax.ParseATURI(res.URI); uerr == nil {
+			if ierr := s.model.UpsertClipVideo(ctx, *res.Record, vURI, res.SourceStreamerDID); ierr != nil {
+				log.Warn(ctx, "publishLiveClipRange: failed to index video locally", "uri", res.URI, "error", ierr)
+			}
+		}
 	}
 	return res, nil
 }

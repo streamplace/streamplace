@@ -337,29 +337,37 @@ export function ClipModal() {
 
     const nowDate = getSyncedDate();
     const liveSeg = liveSegmentRef.current;
-    const dvrCapSec =
+    const finiteDvrWindowSec =
       liveSeg?.distributionPolicy?.dvrWindowSeconds &&
       liveSeg.distributionPolicy.dvrWindowSeconds > 0
         ? liveSeg.distributionPolicy.dvrWindowSeconds
-        : 3600;
+        : null;
     const playerSnapshot = playerStore.getState();
     const behindLiveSec =
       playerSnapshot.protocol === "hls" && playerSnapshot.duration > 0
         ? Math.max(0, playerSnapshot.duration - openSnapshotPlayTimeRef.current)
         : 0;
-    const bufferSpanSec = Math.min(LIVE_BUFFER_SECONDS, dvrCapSec);
+    const bufferSpanSec =
+      finiteDvrWindowSec !== null
+        ? Math.min(LIVE_BUFFER_SECONDS, finiteDvrWindowSec)
+        : LIVE_BUFFER_SECONDS;
     const centerBehindSec =
-      behindLiveSec > 10 ? Math.min(behindLiveSec, dvrCapSec) : 0;
+      behindLiveSec > 10
+        ? finiteDvrWindowSec !== null
+          ? Math.min(behindLiveSec, finiteDvrWindowSec)
+          : behindLiveSec
+        : 0;
     const endOffsetSec =
       centerBehindSec > 0
         ? Math.max(0, centerBehindSec - bufferSpanSec / 2)
         : 0;
     const endNow = new Date(nowDate.getTime() - endOffsetSec * 1000);
+    const earliestStartMs =
+      finiteDvrWindowSec !== null
+        ? nowDate.getTime() - finiteDvrWindowSec * 1000
+        : -Infinity;
     const startWindow = new Date(
-      Math.max(
-        nowDate.getTime() - dvrCapSec * 1000,
-        endNow.getTime() - bufferSpanSec * 1000,
-      ),
+      Math.max(earliestStartMs, endNow.getTime() - bufferSpanSec * 1000),
     );
 
     const loadLiveBuffer = async () => {

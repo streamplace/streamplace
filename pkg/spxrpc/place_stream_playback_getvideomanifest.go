@@ -3,6 +3,7 @@ package spxrpc
 import (
 	"context"
 	"encoding/base64"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -54,7 +55,7 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 	for _, id := range ids {
 		track := meta.Tracks[id]
 		segments, _ := filterSegments(track.Segments, track.Timescale, playback.start, playback.end)
-		bandwidth, _ := computeBandwidth(track)
+		bandwidth, frameRate := computeBandwidth(track)
 		var totalTicks uint64
 		for _, segment := range track.Segments {
 			totalTicks += segment.DurationTicks
@@ -64,6 +65,9 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 		if track.Type == "video" {
 			width, height := int64(track.Width), int64(track.Height)
 			t.Width, t.Height = &width, &height
+			if roundedFPS := int64(math.Round(frameRate)); roundedFPS > 0 {
+				t.FrameRate = &roundedFPS
+			}
 		} else {
 			channels, rate := int64(channelsOrDefault(track.Channels)), int64(track.SampleRate)
 			t.Channels, t.SampleRate = &channels, &rate

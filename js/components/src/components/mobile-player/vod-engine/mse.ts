@@ -6,6 +6,7 @@ export type Track = {
   codec: string;
   width?: number;
   height?: number;
+  frameRate?: number;
   bandwidth: number;
   timescale: number;
   init: string;

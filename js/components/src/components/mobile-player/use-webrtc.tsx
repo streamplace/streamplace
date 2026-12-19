@@ -17,6 +17,7 @@ import {
   type PlayerState,
 } from "../..";
 import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import { resolveWebRTCRendition } from "../../player-store/abr";
 import {
   RTCPeerConnection,
   RTCRtpReceiver,
@@ -88,13 +89,21 @@ export default function useWebRTC(
   // The streamer's owner session opens their pre-live stream; a new one
   // means a new connection.
   const sid = isOwnStream ? playbackSession : undefined;
+  const videos = useLivestreamStoreOptional((x) => x.segment?.video);
+  const liveRenditions = useLivestreamStoreOptional((x) => x.renditions);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
   // The stream's video tracks, the source first: the node sends the source
   // when the offer lists its codec, else the H.264 fallback. A connection is
-  // made again if this device turns out not to take the AV1 source.
-  const smoothAV1 = useSmoothAV1(
-    useLivestreamStoreOptional((x) => x.segment?.video),
-  );
-
+  // made again if this device turns out not to take the AV1 source, or if
+  // auto playback caps a >1080p60 source to a lower/fallback rendition.
+  const smoothAV1 = useSmoothAV1(videos);
+  const { rendition: targetRendition, allowAV1 } = resolveWebRTCRendition({
+    selectedRendition: rendition,
+    allowHighQuality,
+    smoothAV1,
+    videos,
+    liveRenditions,
+  });
   const lastChange = useRef<number>(0);
 
   useEffect(() => {
@@ -108,7 +117,7 @@ export default function useWebRTC(
     const videoTransceiver = peerConnection.addTransceiver("video", {
       direction: "recvonly",
     });
-    if (!smoothAV1) {
+    if (!allowAV1) {
       offerWithoutAV1(videoTransceiver, RTCRtpReceiver);
     }
     // The node sends the full mix on the first audio transceiver and up to
@@ -179,7 +188,7 @@ export default function useWebRTC(
         agent,
         isOwnStream,
         playbackWorkerUrl,
-        rendition,
+        targetRendition,
         sid,
       ).catch((e) => {
         if (peerConnection.connectionState === "closed") return;
@@ -236,8 +245,8 @@ export default function useWebRTC(
     agent,
     isOwnStream,
     playbackWorkerUrl,
-    rendition,
-    smoothAV1,
+    targetRendition,
+    allowAV1,
     sid,
   ]);
   return [mediaStream, stuck, audioTracks, audioGroups, videoFrames];

@@ -1,6 +1,8 @@
+import { levelDisplayName } from "../../player-store/abr";
 import type { PlayerMode, VodLevel } from "../../player-store/player-state";
 
 type HlsLevelDetails = {
+  width?: number;
   height: number;
   bitrate: number;
   frameRate?: number;
@@ -12,10 +14,7 @@ export function vodLevelsFromHls(
 ): VodLevel[] {
   if (mode !== "vod") return [];
   return levels.map((level) => ({
-    name:
-      level.height > 0
-        ? `${level.height}p`
-        : `${Math.round(level.bitrate / 1000)}k`,
+    name: levelDisplayName(level),
     frameRate: level.frameRate,
   }));
 }
@@ -29,7 +28,8 @@ export function vodFrameRateForQuality(
   quality: string,
   playingRendition: string | null,
 ): number {
-  const rendition = quality === "source" ? playingRendition : quality;
+  const rendition =
+    quality === "auto" || quality === "source" ? playingRendition : quality;
   const frameRate = levels.find((level) => level.name === rendition)?.frameRate;
   return frameRate && Number.isFinite(frameRate) && frameRate > 0
     ? frameRate

@@ -49,23 +49,24 @@ Get a session-bound VOD manifest with embedded track initialization segments and
 
 **Properties:**
 
-| Name         | Type               | Req'd | Description                    | Constraints                    |
-| ------------ | ------------------ | ----- | ------------------------------ | ------------------------------ |
-| `id`         | `string`           | ✅    |                                |                                |
-| `type`       | `string`           | ✅    |                                | Known Values: `video`, `audio` |
-| `codec`      | `string`           | ✅    |                                |                                |
-| `width`      | `integer`          | ❌    |                                |                                |
-| `height`     | `integer`          | ❌    |                                |                                |
-| `channels`   | `integer`          | ❌    |                                |                                |
-| `sampleRate` | `integer`          | ❌    |                                |                                |
-| `bandwidth`  | `integer`          | ✅    |                                |                                |
-| `timescale`  | `integer`          | ✅    |                                |                                |
-| `init`       | `string`           | ✅    | Base64 initialization segment. |                                |
-| `url`        | `string`           | ✅    |                                |                                |
-| `first`      | `integer`          | ✅    |                                | Min: 0                         |
-| `offsets`    | Array of `integer` | ✅    |                                |                                |
-| `sizes`      | Array of `integer` | ✅    |                                |                                |
-| `durations`  | Array of `integer` | ✅    |                                |                                |
+| Name         | Type               | Req'd | Description                                   | Constraints                    |
+| ------------ | ------------------ | ----- | --------------------------------------------- | ------------------------------ |
+| `id`         | `string`           | ✅    |                                               |                                |
+| `type`       | `string`           | ✅    |                                               | Known Values: `video`, `audio` |
+| `codec`      | `string`           | ✅    |                                               |                                |
+| `width`      | `integer`          | ❌    |                                               |                                |
+| `height`     | `integer`          | ❌    |                                               |                                |
+| `frameRate`  | `integer`          | ❌    | Approximate frames per second (video tracks). |                                |
+| `channels`   | `integer`          | ❌    |                                               |                                |
+| `sampleRate` | `integer`          | ❌    |                                               |                                |
+| `bandwidth`  | `integer`          | ✅    |                                               |                                |
+| `timescale`  | `integer`          | ✅    |                                               |                                |
+| `init`       | `string`           | ✅    | Base64 initialization segment.                |                                |
+| `url`        | `string`           | ✅    |                                               |                                |
+| `first`      | `integer`          | ✅    |                                               | Min: 0                         |
+| `offsets`    | Array of `integer` | ✅    |                                               |                                |
+| `sizes`      | Array of `integer` | ✅    |                                               |                                |
+| `durations`  | Array of `integer` | ✅    |                                               |                                |
 
 ---
 
@@ -183,6 +184,10 @@ Get a session-bound VOD manifest with embedded track initialization segments and
         },
         "height": {
           "type": "integer"
+        },
+        "frameRate": {
+          "type": "integer",
+          "description": "Approximate frames per second (video tracks)."
         },
         "channels": {
           "type": "integer"

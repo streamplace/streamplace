@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { makePlayerStore } from "../src/player-store/player-store";
 
 vi.mock("../src/livestream-store", () => ({
   useLivestreamStore: () => ({}),
@@ -6,11 +7,16 @@ vi.mock("../src/livestream-store", () => ({
 vi.mock("../src/streamplace-store", () => ({
   useStreamplaceStore: () => ({}),
 }));
-vi.mock("../src/storage", () => ({
-  default: { getItem: async () => null, setItem: async () => {} },
+const mockStorage = vi.hoisted(() => ({
+  map: new Map<string, string>(),
+  getItem: vi.fn(async (key: string) => mockStorage.map.get(key) ?? null),
+  setItem: vi.fn(async (key: string, value: string) => {
+    mockStorage.map.set(key, value);
+  }),
 }));
-
-import { makePlayerStore } from "../src/player-store/player-store";
+vi.mock("../src/storage", () => ({
+  default: mockStorage,
+}));
 
 describe("VOD playback controls", () => {
   it("clamps playback speed and resets it when switching to live", () => {
@@ -42,5 +48,42 @@ describe("VOD playback controls", () => {
       type: "frame",
       direction: "forward",
     });
+  });
+});
+
+describe("ABR high-quality preference", () => {
+  it("defaults to auto rendition with high quality capped, persists updates, and hydrates from storage", async () => {
+    mockStorage.map.clear();
+    mockStorage.getItem.mockClear();
+    mockStorage.setItem.mockClear();
+
+    const store = makePlayerStore();
+    expect(store.getState().selectedRendition).toBe("auto");
+    expect(store.getState().allowHighQuality).toBe(false);
+
+    store.getState().setAllowHighQuality(true);
+    expect(store.getState().allowHighQuality).toBe(true);
+    expect(mockStorage.setItem).toHaveBeenCalledWith(
+      "player-allow-high-quality",
+      "true",
+    );
+
+    // A new player instance hydrates the saved preference from storage.
+    const nextStore = makePlayerStore();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(nextStore.getState().allowHighQuality).toBe(true);
+  });
+
+  it("does not overwrite a user change with a slower storage hydration read", async () => {
+    mockStorage.map.set("player-allow-high-quality", "false");
+    const pending = Promise.withResolvers<string | null>();
+    mockStorage.getItem.mockImplementationOnce(async () => null); // protocol
+    mockStorage.getItem.mockImplementationOnce(() => pending.promise);
+
+    const store = makePlayerStore();
+    store.getState().setAllowHighQuality(true);
+    pending.resolve("false");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.getState().allowHighQuality).toBe(true);
   });
 });

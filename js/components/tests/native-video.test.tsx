@@ -72,7 +72,9 @@ vi.mock("../src/components/mobile-player/shared", () => ({
 }));
 vi.mock("../src/livestream-store", () => ({}));
 vi.mock("../src/streamplace-store", () => ({}));
-vi.mock("../src/storage", () => ({ default: { getItem: async () => null } }));
+vi.mock("../src/storage", () => ({
+  default: { getItem: async () => null, setItem: async () => {} },
+}));
 vi.mock("../src", async () => ({
   ...(await import("../src/player-store/player-state")),
   ...(await import("../src/player-store/player-store")),
@@ -260,4 +262,43 @@ it("resumes a live stream at its current position", async () => {
   await act(async () => store.getState().togglePlayPause());
   expect(native.player.currentTime).toBe(60);
   expect(native.player.playing).toBe(true);
+});
+
+it("caps native HLS maxResolution to 1080p by default and clears it when high quality is allowed or source is picked", async () => {
+  store.setState({ mode: "live", selectedRendition: "auto" });
+  await render();
+  expect(native.player.maxResolution).toEqual({ width: 1920, height: 1920 });
+
+  await act(async () => store.getState().setAllowHighQuality(true));
+  expect(native.player.maxResolution).toBeNull();
+
+  await act(async () => store.getState().setAllowHighQuality(false));
+  expect(native.player.maxResolution).toEqual({ width: 1920, height: 1920 });
+
+  await act(async () => store.getState().setSelectedRendition("source"));
+  expect(native.player.maxResolution).toBeNull();
+});
+
+it("respects native track frame rates in auto mode and caps named >1080p selections", async () => {
+  store.setState({ mode: "vod", selectedRendition: "auto" });
+  await render();
+  await act(async () => {
+    native.player.emit("sourceLoad", {
+      availableVideoTracks: [
+        { size: { width: 1280, height: 720 }, frameRate: 60 },
+        { size: { width: 1920, height: 1080 }, frameRate: 120 },
+        { size: { width: 2560, height: 1440 }, frameRate: 60 },
+        { size: { width: 3840, height: 2160 }, frameRate: 120 },
+      ],
+    });
+  });
+  // Auto avoids 1080p120 and caps to 720p60.
+  expect(native.player.maxResolution).toEqual({ width: 1280, height: 720 });
+
+  // Manually picking 1440p caps to 1440p instead of allowing 2160p.
+  await act(async () => {
+    store.getState().setAllowHighQuality(true);
+    store.getState().setSelectedRendition("1440p");
+  });
+  expect(native.player.maxResolution).toEqual({ width: 2560, height: 1440 });
 });

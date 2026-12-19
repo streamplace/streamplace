@@ -15,6 +15,14 @@ import {
   usePlayerStore,
 } from "../../../player-store/";
 import {
+  DEFAULT_ABR_MAX_EDGE,
+  exceedsDefaultAbrCap,
+  renditionHeight,
+  resolveWebRTCRendition,
+  shortEdge,
+  trackFrameRate,
+} from "../../../player-store/abr";
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuGroup,
@@ -52,6 +60,9 @@ export function ContextMenu({
   const th = useTheme();
   const quality = usePlayerStore((x) => x.selectedRendition);
   const setQuality = usePlayerStore((x) => x.setSelectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const setAllowHighQuality = usePlayerStore((x) => x.setAllowHighQuality);
+  const hasHighQualityVariant = usePlayerStore((x) => x.hasHighQualityVariant);
   const mode = usePlayerStore((x) => x.mode);
   const status = usePlayerStore((x) => x.status);
   const playbackRate = usePlayerStore((x) => x.playbackRate);
@@ -90,27 +101,76 @@ export function ContextMenu({
     const currentPixels = current.width * current.height;
     return currentPixels > prevPixels ? current : prev;
   }, latestSegment?.video?.[0]);
-  const highestLength = videoRendition
-    ? videoRendition.height < videoRendition.width
-      ? videoRendition.height
-      : videoRendition?.width
-    : 0;
+  const formatVideoDisplay = (video?: {
+    width?: number;
+    height?: number;
+    framerate?: { num: number; den: number };
+  }) => {
+    const edge = shortEdge(video?.width, video?.height);
+    if (!edge) return "";
+    let rate = trackFrameRate(video ?? {});
+    if (rate > 0) {
+      rate = isDevModeOn ? Math.round(rate * 100) / 100 : Math.round(rate);
+    }
+    return `(${edge}p${rate > 0 ? rate : ""})`;
+  };
 
-  // ugh i hate this
-  const frames = videoRendition?.framerate as
-    { num: number; den: number } | undefined;
-  let fps =
-    frames?.num && frames?.den
-      ? Math.round((frames.num / frames.den) * 100) / 100
-      : 0;
+  const formattedSource = formatVideoDisplay(videoRendition);
+  const resolutionDisplay = formattedSource || "(Original Quality)";
 
-  if (!isDevModeOn && latestSegment?.video?.length) {
-    fps = Math.round(fps);
-  }
+  const sourceVideo = latestSegment?.video?.[0];
+  const sourceExceedsCap =
+    (!!sourceVideo && exceedsDefaultAbrCap(sourceVideo)) ||
+    hasHighQualityVariant;
+  const hasHigherRendition =
+    mode === "vod"
+      ? vodLevels.some(
+          (l) =>
+            exceedsDefaultAbrCap({ frameRate: l.frameRate }) ||
+            (renditionHeight(l.name) ?? 0) > DEFAULT_ABR_MAX_EDGE,
+        )
+      : sourceExceedsCap ||
+        liveRenditions.some(
+          (r) => (renditionHeight(r.name) ?? 0) > DEFAULT_ABR_MAX_EDGE,
+        );
 
-  const resolutionDisplay = highestLength
-    ? `(${highestLength}p${fps > 0 ? fps : ""})`
-    : "(Original Quality)";
+  const handleSelectQuality = (value: string) => {
+    setQuality(value);
+    if (value === "audio" || value === "auto") {
+      return;
+    }
+    if (value === "source") {
+      if (sourceExceedsCap) {
+        setAllowHighQuality(true);
+      }
+      return;
+    }
+    const vodLevel =
+      mode === "vod" ? vodLevels.find((l) => l.name === value) : undefined;
+    const height = renditionHeight(value);
+    const pickedHigh =
+      (vodLevel
+        ? exceedsDefaultAbrCap({ frameRate: vodLevel.frameRate })
+        : false) ||
+      (height !== null && height > DEFAULT_ABR_MAX_EDGE);
+    if (pickedHigh) {
+      setAllowHighQuality(true);
+    } else if (hasHigherRendition && allowHighQuality) {
+      setAllowHighQuality(false);
+    }
+  };
+
+  const webrtcPlan = resolveWebRTCRendition({
+    selectedRendition: quality,
+    allowHighQuality,
+    smoothAV1: true,
+    videos: latestSegment?.video,
+    liveRenditions,
+  });
+  const h264Fallback = latestSegment?.video
+    ?.slice(1)
+    .find((v) => v.codec === "h264" && !exceedsDefaultAbrCap(v));
+  const h264FallbackDisplay = formatVideoDisplay(h264Fallback);
 
   const frameRate = vodFrameRateForQuality(
     vodLevels,
@@ -242,13 +302,21 @@ export function ContextMenu({
               >
                 <Text>Quality</Text>
                 <Text muted size={isMobile ? "base" : "sm"}>
-                  {quality === "source"
-                    ? mode === "vod"
+                  {quality === "auto"
+                    ? mode === "vod" || !lowLatency
                       ? `Auto${playingVODRendition ? ` (${playingVODRendition})` : ""}\n`
-                      : `Source${resolutionDisplay ? " " + resolutionDisplay + "\n" : ", "}`
-                    : quality === "audio"
-                      ? `Audio Only\n`
-                      : quality}
+                      : webrtcPlan.rendition !== "source"
+                        ? `Auto (${webrtcPlan.rendition})\n`
+                        : !webrtcPlan.allowAV1 && h264FallbackDisplay
+                          ? `Auto ${h264FallbackDisplay}\n`
+                          : formattedSource
+                            ? `Auto ${formattedSource}\n`
+                            : "Auto\n"
+                    : quality === "source"
+                      ? `Source${resolutionDisplay ? " " + resolutionDisplay + "\n" : ", "}`
+                      : quality === "audio"
+                        ? `Audio Only\n`
+                        : `${quality}\n`}
                   {mode !== "vod" && lowLatency ? "Low Latency" : ""}
                 </Text>
               </View>
@@ -257,11 +325,16 @@ export function ContextMenu({
               <DropdownMenuGroup title="Resolution">
                 <DropdownMenuRadioGroup
                   value={quality}
-                  onValueChange={setQuality}
+                  onValueChange={handleSelectQuality}
                 >
-                  <DropdownMenuRadioItem value="source">
-                    <Text>Source {resolutionDisplay}</Text>
+                  <DropdownMenuRadioItem value="auto">
+                    <Text>Auto</Text>
                   </DropdownMenuRadioItem>
+                  {mode !== "vod" && (
+                    <DropdownMenuRadioItem value="source">
+                      <Text>Source {resolutionDisplay}</Text>
+                    </DropdownMenuRadioItem>
+                  )}
                   {qualities
                     .filter((r) => r.name !== "audio")
                     .map((r) => (
@@ -272,11 +345,11 @@ export function ContextMenu({
                 </DropdownMenuRadioGroup>
                 {qualities.some((r) => r.name === "audio") && (
                   // A checkbox rather than a radio entry: choosing it again
-                  // turns audio-only back off and returns to the source.
+                  // turns audio-only back off and returns to auto.
                   <DropdownMenuCheckboxItem
                     checked={quality === "audio"}
                     onCheckedChange={() =>
-                      setQuality(quality === "audio" ? "source" : "audio")
+                      setQuality(quality === "audio" ? "auto" : "audio")
                     }
                   >
                     <Text>Audio Only</Text>

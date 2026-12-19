@@ -6,6 +6,7 @@ import { createStore, StoreApi, useStore } from "zustand";
 import { useAudioStems, useLivestreamStore } from "../livestream-store";
 import storage from "../storage";
 import { useStreamplaceStore } from "../streamplace-store";
+import { HIGH_QUALITY_STORAGE_KEY, readAllowHighQualitySync } from "./abr";
 import { PlayerContext } from "./context";
 import {
   IngestMediaSource,
@@ -20,6 +21,7 @@ const PROTOCOL_STORAGE_KEY = "player-protocol";
 export type PlayerStore = StoreApi<PlayerState>;
 
 export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
+  let highQualitySetByUser = false;
   const store = createStore<PlayerState>()((set) => ({
     id: id || Math.random().toString(36).slice(8),
     mode: "live",
@@ -48,7 +50,7 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     setPlayingVODRendition: (playingVODRendition) =>
       set(() => ({ playingVODRendition })),
 
-    selectedRendition: "source",
+    selectedRendition: "auto",
     setSelectedRendition: (rendition: string) =>
       set((state) => {
         if (rendition === "audio" && state.controlsTimeout) {
@@ -62,6 +64,17 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         }
         return { ...state, selectedRendition: rendition };
       }),
+    allowHighQuality: readAllowHighQualitySync(),
+    setAllowHighQuality: (allow: boolean) => {
+      highQualitySetByUser = true;
+      storage
+        .setItem(HIGH_QUALITY_STORAGE_KEY, allow ? "true" : "false")
+        .catch(console.error);
+      set(() => ({ allowHighQuality: allow }));
+    },
+    hasHighQualityVariant: false,
+    setHasHighQualityVariant: (hasHighQualityVariant: boolean) =>
+      set(() => ({ hasHighQualityVariant })),
     protocol: PlayerProtocol.WEBRTC,
     setProtocol: (protocol: PlayerProtocol) => {
       storage.setItem(PROTOCOL_STORAGE_KEY, protocol).catch(console.error);
@@ -321,6 +334,20 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
       }
     } catch (error) {
       console.error("Failed to load player protocol from storage:", error);
+    }
+    try {
+      const storedHighQuality = await storage.getItem(HIGH_QUALITY_STORAGE_KEY);
+      if (
+        !highQualitySetByUser &&
+        (storedHighQuality === "true" || storedHighQuality === "false")
+      ) {
+        store.setState({ allowHighQuality: storedHighQuality === "true" });
+      }
+    } catch (error) {
+      console.error(
+        "Failed to load high-quality preference from storage:",
+        error,
+      );
     }
   })();
 

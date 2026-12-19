@@ -9,6 +9,7 @@ import {
   useToast,
   View,
 } from "@streamplace/components";
+import { SettingToggle } from "components/settings/components/setting-toggle";
 import { useCallback, useEffect, useState } from "react";
 
 interface ObsStatus {
@@ -30,6 +31,7 @@ interface ObsBridge {
   status(): Promise<ObsStatus>;
   installPlugin(): Promise<Result & { restartObs: boolean }>;
   configureStream(): Promise<Result>;
+  stopOnTeleport?(enabled?: boolean): Promise<boolean | undefined>;
 }
 
 const obsBridge = (): ObsBridge | undefined =>
@@ -53,6 +55,31 @@ export function ObsCard() {
   const bridge = obsBridge();
   const [status, setStatus] = useState<ObsStatus | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stopOnTeleport, setStopOnTeleport] = useState<boolean>();
+  const [savingStopOnTeleport, setSavingStopOnTeleport] = useState(false);
+
+  useEffect(() => {
+    bridge
+      ?.stopOnTeleport?.()
+      .then(setStopOnTeleport)
+      .catch((error) =>
+        console.error("Couldn't read OBS teleport setting", error),
+      );
+  }, [bridge]);
+
+  const toggleStopOnTeleport = async (enabled: boolean) => {
+    if (!bridge?.stopOnTeleport) return;
+    setSavingStopOnTeleport(true);
+    try {
+      setStopOnTeleport(await bridge.stopOnTeleport(enabled));
+    } catch (error) {
+      toast.show("OBS", "Couldn't save the teleport setting.", {
+        variant: "error",
+      });
+    } finally {
+      setSavingStopOnTeleport(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     if (!bridge) return;
@@ -146,6 +173,15 @@ export function ObsCard() {
             )}
           </View>
         </MenuItem>
+        {stopOnTeleport !== undefined && (
+          <SettingToggle
+            title="Stop OBS after a teleport"
+            description="Stop streaming in OBS when a teleport ends your livestream. OBS follows its own recording settings."
+            value={stopOnTeleport}
+            onValueChange={toggleStopOnTeleport}
+            disabled={savingStopOnTeleport}
+          />
+        )}
       </MenuGroup>
     </MenuContainer>
   );

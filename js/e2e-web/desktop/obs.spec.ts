@@ -1,5 +1,5 @@
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "./fixture";
 import { loginThroughSystemBrowser } from "./login";
 
@@ -12,17 +12,6 @@ test("OBS connects to Desktop's internal ingest and stays connected after restar
   const app = desktop.electronApp();
   const configHome = await app.evaluate(() => process.env.XDG_CONFIG_HOME!);
   const config = join(configHome, "obs-studio");
-  const plugin = join(config, "plugins", "obs-streamplace", "data");
-  await mkdir(plugin, { recursive: true });
-  await cp(
-    resolve(
-      __dirname,
-      "../../desktop/out/obs-plugin",
-      `linux-${process.arch === "x64" ? "amd64" : process.arch}`,
-      "obs-streamplace/data/manifest.json",
-    ),
-    join(plugin, "manifest.json"),
-  );
   const profile = join(config, "basic", "profiles", "Desktop");
   await mkdir(profile, { recursive: true });
   await writeFile(join(config, "user.ini"), "[Basic]\nProfileDir=Desktop\n");

@@ -92,6 +92,8 @@ type VODProcessTask struct {
 	Size     int64  `json:"size"`
 	Backend  string `json:"backend"`
 	Location string `json:"location"`
+	// BskyVideo: publish the result to the user's repo (see Upload.BskyVideo).
+	BskyVideo bool `json:"bskyVideo,omitempty"`
 }
 
 // FinalizeLivestreamVODTask is enqueued by the place.stream.media.finalizeLivestream

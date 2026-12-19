@@ -4,9 +4,14 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/caddyserver/certmagic"
 	acmezacme "github.com/mholt/acmez/v3/acme"
@@ -41,6 +46,38 @@ func TestManagerUsesP384AndPQTLSDefaults(t *testing.T) {
 	require.Equal(t, sptls.CurvePreferences, tlsCfg.CurvePreferences)
 	require.Contains(t, tlsCfg.NextProtos, "acme-tls/1")
 	require.NotNil(t, tlsCfg.GetCertificate)
+}
+
+// A fresh node's MoQ listener asks for its certificate before ACME has one;
+// that must be an error to retry on, not the panic GetCertificate gives a
+// synthetic ClientHelloInfo.
+func TestManagerCertificateBeforeAndAfterIssuance(t *testing.T) {
+	ctx := context.Background()
+	mgr, err := New(ctx, &config.CLI{BroadcasterHost: "stream.example.com"}, newStorage(t).state)
+	require.NoError(t, err)
+
+	_, err = mgr.Certificate("stream.example.com")
+	require.Error(t, err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "stream.example.com"},
+		DNSNames:     []string{"stream.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	_, err = mgr.cfg.CacheUnmanagedTLSCertificate(ctx, tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil)
+	require.NoError(t, err)
+
+	cert, err := mgr.Certificate("stream.example.com")
+	require.NoError(t, err)
+	require.Equal(t, der, cert.Certificate[0])
+	_, err = mgr.Certificate("other.example.com")
+	require.Error(t, err)
 }
 
 func TestManagerSupportsRSA4096AndRejectsUnknownKeyType(t *testing.T) {

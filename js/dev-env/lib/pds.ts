@@ -59,6 +59,8 @@ export class TestPdsServer {
       plcRotationKeyK256PrivateKeyHex: plcRotationPriv,
       inviteRequired: false,
       disableSsrfProtection: true,
+      // Bluesky's PDSes take video blobs up to app.bsky.embed.video's maxSize.
+      blobUploadLimit: 100_000_000,
       serviceName: "Development PDS",
       // brandColor: "#ffcb1e",
       errorColor: undefined,

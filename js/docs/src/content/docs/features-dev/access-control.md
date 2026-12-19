@@ -11,7 +11,7 @@ Station admins control, per account, who may use each feature of a Streamplace n
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `admin`     | Managing access grants, policy, branding, and syndication. Always `allowlist`. Implies every other role (except when `--disable-syndication` is set). |
 | `streamer`  | Going live: creating `place.stream.key` records through the node, calling `place.stream.live.startLivestream`, and ingesting media.                   |
-| `vod`       | Uploading VODs (`place.stream.media.createUpload`) and live-to-VOD livestream recording.                                                              |
+| `vod`       | Uploading VODs (`place.stream.media.createUpload`, `app.bsky.video.uploadVideo`) and live-to-VOD livestream recording.                                |
 | `syndicate` | Carrying an account's media from peer nodes.                                                                                                          |
 
 ## Modes

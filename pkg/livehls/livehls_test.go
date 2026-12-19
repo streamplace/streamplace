@@ -614,3 +614,37 @@ func TestRedactRangeRejectsLateCanonicalAndRenditionFeeds(t *testing.T) {
 	require.NoError(t, next.ObserveAt(segEvent([]byte{9}, []byte{8}), t1))
 	require.Empty(t, next.Track("1").Segments)
 }
+
+func TestRedactRangeWithInitsServesReplacementMapForRedactedSegments(t *testing.T) {
+	w := NewWriter(WithWindow(6), WithMinFragment(500*time.Millisecond))
+	w.SetDVR(true, 0)
+	require.NoError(t, w.Observe(initEvent()))
+
+	t0 := time.UnixMilli(10000)
+	t1 := time.UnixMilli(12000)
+	t2 := time.UnixMilli(14000)
+	require.NoError(t, w.ObserveAt(segEvent([]byte{1}, []byte{2}), t0))
+	require.NoError(t, w.ObserveAt(segEvent([]byte{3}, []byte{4}), t1))
+	require.NoError(t, w.ObserveAt(segEvent([]byte{5}, []byte{6}), t2))
+
+	replVideoInit := []byte("REDACTED-VIDEO-INIT")
+	w.RedactRangeWithInits(12000, 12000, false, map[int64]map[string][]byte{
+		12000: {
+			"1": replVideoInit,
+			"2": []byte("AINIT"), // unchanged audio track deduplicates onto init-0
+		},
+	})
+
+	segURI := func(seq uint64) string { return fmt.Sprintf("/live?seg=%d.m4s", seq) }
+	videoPL := w.MediaPlaylist("1", "/live?seg=init&track=1", segURI)
+	require.Contains(t, videoPL, `#EXT-X-MAP:URI="/live?seg=init-0&track=1"`)
+	require.Contains(t, videoPL, `#EXT-X-MAP:URI="/live?seg=init-1&track=1"`)
+	require.Equal(t, []byte("VINIT"), w.InitSegmentRev("1", 0))
+	require.Equal(t, replVideoInit, w.InitSegmentRev("1", 1))
+	require.Equal(t, []byte("VINIT"), w.InitSegment("1"), "live curInit must stay on original encoder setup")
+
+	// Unchanged audio track keeps single init without switching maps.
+	audioPL := w.MediaPlaylist("2", "/live?seg=init&track=2", segURI)
+	require.Contains(t, audioPL, `#EXT-X-MAP:URI="/live?seg=init&track=2"`)
+	require.NotContains(t, audioPL, "init-1")
+}

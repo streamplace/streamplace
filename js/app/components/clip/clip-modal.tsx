@@ -205,6 +205,7 @@ export function ClipModal() {
       setPlayheadTime(0);
       setLiveWindowStartMs(0);
       setSegmentStartsMs([]);
+      setClipSegments([]);
       setPublishedClip(null);
       setActionError(null);
       setPreviewError(null);
@@ -328,6 +329,7 @@ export function ClipModal() {
     setPlayheadTime(0);
     setLiveWindowStartMs(0);
     setSegmentStartsMs([]);
+    setClipSegments([]);
     setStoryboard(null);
     setPreviewError(null);
     setPreviewLoading(true);

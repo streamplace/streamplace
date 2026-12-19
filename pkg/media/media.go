@@ -587,6 +587,30 @@ func ExtractTrackChunk(ctx context.Context, rawSeg []byte, trackID string) ([]by
 	return out, nil
 }
 
+// ExtractTrackInits unwraps a bare canonical MUXL segment and returns a copy of its
+// per-track init (ftyp+moov) bytes keyed by trackID.
+func ExtractTrackInits(ctx context.Context, rawSeg []byte) (map[string][]byte, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string][]byte
+	for _, ev := range events {
+		if ev.Type != "init" || len(ev.TrackInits) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]byte, len(ev.TrackInits))
+		}
+		for tid, initBytes := range ev.TrackInits {
+			if len(initBytes) > 0 {
+				out[tid] = append([]byte(nil), initBytes...)
+			}
+		}
+	}
+	return out, nil
+}
+
 // extractMetadataConfiguration extracts the place.stream.metadata.configuration from the C2PA manifest
 func extractMetadataConfiguration(mani *c2patypes.Manifest) *placestream.MetadataConfiguration {
 	ass := findAssertion(mani, "place.stream.metadata.configuration")

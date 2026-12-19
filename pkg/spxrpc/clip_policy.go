@@ -301,6 +301,7 @@ func referenceMetafileTrack(meta *vod.Metafile) *vod.MetafileTrack {
 	}
 	return nil
 }
+
 // populateVideoClippingView enriches a hydrated VideoView with its effective clippingPolicy
 // and any metafile-backed sourceStreamerDid.
 func (s *Server) populateVideoClippingView(ctx context.Context, view *placestream.MediaGetVideo_VideoView) {

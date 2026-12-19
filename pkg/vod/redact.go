@@ -75,6 +75,7 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 
 	// RedactLiveWindow uses an inclusive [fromMs, toMs] end while redaction matches [fromMs, toMs).
 	windowFromMs, windowToMs := fromMs, toMs-1
+	replInits := map[int64]map[string][]byte{}
 
 	// 1. Redact in-memory buffered segments + active livehls window.
 	if mm != nil {
@@ -112,6 +113,9 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 						return 0, nil, rerr
 					}
 					redactedCache[ms] = repl
+					if inits, ierr := media.ExtractTrackInits(ctx, repl); ierr == nil && len(inits) > 0 {
+						replInits[ms] = inits
+					}
 				}
 			}
 			mm.MutateBufferedSegments(streamerDID, minMatchMs, maxMatchMs, func(startMs int64, data []byte) ([]byte, bool) {
@@ -126,7 +130,7 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 			})
 			windowFromMs = min(windowFromMs, minMatchMs)
 			windowToMs = max(windowToMs, maxMatchMs)
-			mm.RedactLiveWindow(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth)
+			mm.RedactLiveWindowWithInits(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth, replInits)
 		}
 	}
 
@@ -220,6 +224,9 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 					redactErr = rerr
 					break
 				}
+				if inits, ierr := media.ExtractTrackInits(ctx, repl); ierr == nil && len(inits) > 0 {
+					replInits[seg.StartMs] = inits
+				}
 				if _, werr := w.Write(repl); werr != nil {
 					redactErr = werr
 					break
@@ -262,7 +269,7 @@ func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, 
 	}
 
 	if mm != nil && len(redactedStarts) > 0 {
-		mm.RedactLiveWindow(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth)
+		mm.RedactLiveWindowWithInits(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth, replInits)
 	}
 	if len(redactedStarts) == 0 {
 		return 0, nil, ErrClipNotFound

@@ -164,9 +164,10 @@ type Writer struct {
 }
 
 type redactedRange struct {
-	fromMs int64
-	toMs   int64
-	excise bool
+	fromMs     int64
+	toMs       int64
+	excise     bool
+	trackInits map[string][]byte
 }
 
 type writerConfig struct {
@@ -249,6 +250,15 @@ func (w *Writer) Cutover() *Writer {
 	for _, t := range w.tracks {
 		firstSeq = max(firstSeq, t.nextSeq)
 	}
+	copiedRedacted := make([]redactedRange, len(w.redacted))
+	for i, r := range w.redacted {
+		copiedRedacted[i] = redactedRange{
+			fromMs:     r.fromMs,
+			toMs:       r.toMs,
+			excise:     r.excise,
+			trackInits: cloneTrackInits(r.trackInits),
+		}
+	}
 	return &Writer{
 		tracks:       map[string]*Track{},
 		firstSeq:     firstSeq,
@@ -256,7 +266,7 @@ func (w *Writer) Cutover() *Writer {
 		dvrActive:    w.dvrActive,
 		dvrEnabled:   w.dvrEnabled,
 		dvrWindow:    w.dvrWindow,
-		redacted:     append([]redactedRange(nil), w.redacted...),
+		redacted:     copiedRedacted,
 		writerConfig: w.writerConfig,
 	}
 }
@@ -318,17 +328,7 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 			t := w.track(tid)
 			cp := append([]byte(nil), initBytes...)
 			t.init = cp
-			idx := -1
-			for i, prev := range t.inits {
-				if bytes.Equal(prev, cp) {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				idx = len(t.inits)
-				t.inits = append(t.inits, cp)
-			}
+			idx := t.ensureInit(cp)
 			if n := len(t.Segments); n > 0 && idx != t.curInit && t.Segments[n-1].open {
 				t.Segments[n-1].open = false
 			}
@@ -347,8 +347,9 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 		hasStart := !sourceStart.IsZero()
 		startMs := sourceStart.UnixMilli()
 		var isRedacted, isExcised bool
+		var replInits map[string][]byte
 		if hasStart {
-			isRedacted, isExcised = w.redactionFor(startMs)
+			isRedacted, isExcised, replInits = w.redactionFor(startMs)
 		}
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
@@ -365,6 +366,10 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 					t.pendingDiscontinuity = true
 				}
 				continue
+			}
+			segInitIdx := t.curInit
+			if isRedacted && len(replInits[tid]) > 0 {
+				segInitIdx = t.ensureInit(replInits[tid])
 			}
 			chunk := ev.Tracks[tid]
 			disc := t.pendingDiscontinuity
@@ -384,7 +389,7 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 				t.lastDur = ev.Durations[tid]
 				t.tfdtSeen = true
 			}
-			if n := len(t.Segments); n > 0 && t.Segments[n-1].open && (disc || t.Segments[n-1].initIdx != t.curInit) {
+			if n := len(t.Segments); n > 0 && t.Segments[n-1].open && (disc || t.Segments[n-1].initIdx != segInitIdx) {
 				t.Segments[n-1].open = false
 			}
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
@@ -425,7 +430,7 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 				SourceStarts:  starts,
 				Discontinuity: disc && len(t.Segments) > 0,
 				Rev:           segRev,
-				initIdx:       t.curInit,
+				initIdx:       segInitIdx,
 				addedAt:       now,
 				pieces:        1,
 			}
@@ -723,16 +728,27 @@ func (w *Writer) SegmentSources(trackID string, seq uint64) []int64 {
 // RedactRange excises (when excise is true or on unarchived rendition tracks) or cache-busts
 // in-memory bytes (when excise is false on archived tracks) for fragments overlapping [fromMs, toMs].
 func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
+	return w.RedactRangeWithInits(fromMs, toMs, excise, nil)
+}
+
+// RedactRangeWithInits behaves like RedactRange and, for non-excise track redactions,
+// attaches any replacement per-track init segments (keyed by sourceStartMs -> trackID -> init)
+// so rewritten fragments serve their matching EXT-X-MAP decoder setup.
+func (w *Writer) RedactRangeWithInits(fromMs, toMs int64, excise bool, replInits map[int64]map[string][]byte) int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.recordRedaction(fromMs, toMs, excise)
+	fallbackInits := latestReplacementInits(replInits)
+	w.recordRedaction(fromMs, toMs, excise, fallbackInits)
 	touched := 0
-	for _, t := range w.tracks {
+	for tid, t := range w.tracks {
 		if !excise && t.archived {
 			for i := range t.Segments {
 				if overlapsRange(t.Segments[i].SourceStarts, fromMs, toMs) {
 					t.Segments[i].data = nil
 					t.Segments[i].Rev++
+					if replInit := replacementInitForSegment(t.Segments[i].SourceStarts, tid, replInits, fallbackInits); len(replInit) > 0 {
+						t.Segments[i].initIdx = t.ensureInit(replInit)
+					}
 					touched++
 				}
 			}
@@ -782,25 +798,90 @@ func (w *Writer) RedactRange(fromMs, toMs int64, excise bool) int {
 	return touched
 }
 
-func (w *Writer) recordRedaction(fromMs, toMs int64, excise bool) {
-	for _, r := range w.redacted {
+func (t *Track) ensureInit(initBytes []byte) int {
+	for i, prev := range t.inits {
+		if bytes.Equal(prev, initBytes) {
+			return i
+		}
+	}
+	idx := len(t.inits)
+	t.inits = append(t.inits, append([]byte(nil), initBytes...))
+	return idx
+}
+
+func cloneTrackInits(in map[string][]byte) map[string][]byte {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string][]byte, len(in))
+	for k, v := range in {
+		if len(v) > 0 {
+			out[k] = append([]byte(nil), v...)
+		}
+	}
+	return out
+}
+
+func latestReplacementInits(byStart map[int64]map[string][]byte) map[string][]byte {
+	if len(byStart) == 0 {
+		return nil
+	}
+	var bestKey int64
+	first := true
+	for k, m := range byStart {
+		if len(m) == 0 {
+			continue
+		}
+		if first || k > bestKey {
+			bestKey = k
+			first = false
+		}
+	}
+	if first {
+		return nil
+	}
+	return cloneTrackInits(byStart[bestKey])
+}
+
+func replacementInitForSegment(starts []int64, tid string, byStart map[int64]map[string][]byte, fallback map[string][]byte) []byte {
+	for _, ms := range starts {
+		if m := byStart[ms]; len(m[tid]) > 0 {
+			return m[tid]
+		}
+	}
+	return fallback[tid]
+}
+
+func (w *Writer) recordRedaction(fromMs, toMs int64, excise bool, trackInits map[string][]byte) {
+	for i, r := range w.redacted {
 		if r.fromMs == fromMs && r.toMs == toMs && r.excise == excise {
+			if len(trackInits) > 0 {
+				w.redacted[i].trackInits = cloneTrackInits(trackInits)
+			}
 			return
 		}
 	}
-	w.redacted = append(w.redacted, redactedRange{fromMs: fromMs, toMs: toMs, excise: excise})
+	w.redacted = append(w.redacted, redactedRange{
+		fromMs:     fromMs,
+		toMs:       toMs,
+		excise:     excise,
+		trackInits: cloneTrackInits(trackInits),
+	})
 }
 
-func (w *Writer) redactionFor(startMs int64) (redacted, excise bool) {
+func (w *Writer) redactionFor(startMs int64) (redacted, excise bool, trackInits map[string][]byte) {
 	for _, r := range w.redacted {
 		if startMs >= r.fromMs && startMs <= r.toMs {
 			redacted = true
 			if r.excise {
-				return true, true
+				return true, true, nil
+			}
+			if len(r.trackInits) > 0 {
+				trackInits = r.trackInits
 			}
 		}
 	}
-	return redacted, false
+	return redacted, false, trackInits
 }
 
 func overlapsRange(starts []int64, fromMs, toMs int64) bool {

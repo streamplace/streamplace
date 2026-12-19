@@ -145,9 +145,10 @@ type liveWindowFeedQueue struct {
 }
 
 type liveWindowRedaction struct {
-	fromMs int64
-	toMs   int64
-	excise bool
+	fromMs    int64
+	toMs      int64
+	excise    bool
+	replInits map[int64]map[string][]byte
 }
 
 // enqueueLiveWindowFeed serializes live-HLS window feeds per streamer off the
@@ -227,7 +228,7 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 			w = w.Cutover()
 		}
 		for _, r := range mm.liveWindowRedactions[did] {
-			w.RedactRange(r.fromMs, r.toMs, r.excise)
+			w.RedactRangeWithInits(r.fromMs, r.toMs, r.excise, r.replInits)
 		}
 		mm.liveWindows[did] = w
 	}
@@ -269,6 +270,13 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 // RedactLiveWindow excises or cache-busts segments in streamer's active live-HLS window
 // and remembers the range so queued or transcoded feeds cannot re-insert redacted media.
 func (mm *MediaManager) RedactLiveWindow(did string, fromMs, toMs int64, excise bool) int {
+	return mm.RedactLiveWindowWithInits(did, fromMs, toMs, excise, nil)
+}
+
+// RedactLiveWindowWithInits behaves like RedactLiveWindow and attaches replacement per-track
+// init segments for non-excise track redactions so DVR HLS pairs rewritten fragments with
+// their new decoder setup.
+func (mm *MediaManager) RedactLiveWindowWithInits(did string, fromMs, toMs int64, excise bool, replInits map[int64]map[string][]byte) int {
 	mm.liveWindowsMut.Lock()
 	if mm.liveWindowRedactions == nil {
 		mm.liveWindowRedactions = map[string][]liveWindowRedaction{}
@@ -281,16 +289,17 @@ func (mm *MediaManager) RedactLiveWindow(did string, fromMs, toMs int64, excise 
 		}
 	}
 	mm.liveWindowRedactions[did] = append(kept, liveWindowRedaction{
-		fromMs: fromMs,
-		toMs:   toMs,
-		excise: excise,
+		fromMs:    fromMs,
+		toMs:      toMs,
+		excise:    excise,
+		replInits: replInits,
 	})
 	w := mm.liveWindows[did]
 	mm.liveWindowsMut.Unlock()
 	if w == nil {
 		return 0
 	}
-	return w.RedactRange(fromMs, toMs, excise)
+	return w.RedactRangeWithInits(fromMs, toMs, excise, replInits)
 }
 
 // FeedLiveRenditions folds an addendum of signed rendition tracks (see

@@ -152,6 +152,14 @@ export function RedactModal() {
     if (!open) {
       cleanupTempFile();
       setPreviewSource(null);
+      setPreviewLoading(false);
+      setDuration(0);
+      setInTime(0);
+      setOutTime(0);
+      setPlayheadTime(0);
+      setLiveWindowStartMs(0);
+      setSegmentStartsMs([]);
+      setClipSegments([]);
       setActionError(null);
       setPreviewError(null);
       setConfirming(false);
@@ -256,6 +264,14 @@ export function RedactModal() {
     let cancelled = false;
     cleanupTempFile();
     boundsInitializedRef.current = false;
+    setDuration(0);
+    setInTime(0);
+    setOutTime(0);
+    setPlayheadTime(0);
+    setLiveWindowStartMs(0);
+    setSegmentStartsMs([]);
+    setClipSegments([]);
+    setConfirming(false);
     setStoryboard(null);
     setPreviewError(null);
     setPreviewLoading(true);
@@ -412,7 +428,15 @@ export function RedactModal() {
   );
 
   const handleConfirmRedact = useCallback(async () => {
-    if (!agent || isRedacting || duration <= 0) return;
+    if (
+      !agent ||
+      isRedacting ||
+      duration <= 0 ||
+      previewLoading ||
+      (mode === "live" && liveWindowStartMs <= 0)
+    ) {
+      return;
+    }
     setIsRedacting(true);
     setActionError(null);
     try {
@@ -488,6 +512,7 @@ export function RedactModal() {
     isRedacting,
     liveWindowStartMs,
     mode,
+    previewLoading,
     outTime,
     redactMode,
     segmentStartsMs,
@@ -920,7 +945,12 @@ export function RedactModal() {
                   testID="redact-submit-button"
                   width="min"
                   variant="danger"
-                  disabled={duration <= 0 || !!previewError || previewLoading}
+                  disabled={
+                    duration <= 0 ||
+                    !!previewError ||
+                    previewLoading ||
+                    (mode === "live" && liveWindowStartMs <= 0)
+                  }
                   onPress={() => setConfirming(true)}
                 >
                   <Eraser

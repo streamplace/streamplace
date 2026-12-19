@@ -133,6 +133,7 @@ export function NativeVideo(props?: {
   const status = usePlayerStore((x) => x.status);
   const statusRef = useRef(status);
   const endedRef = useRef(false);
+  const userPausedRef = useRef(false);
   // Source+time already seeked to, so a status change never re-seeks.
   const appliedStartRef = useRef<string | null>(null);
 
@@ -196,8 +197,10 @@ export function NativeVideo(props?: {
   useEffect(() => {
     setTogglePlayPause(() => {
       if (statusRef.current === PlayerStatus.PLAYING) {
+        userPausedRef.current = true;
         player.pause();
       } else {
+        userPausedRef.current = false;
         if (
           mode === "vod" &&
           (endedRef.current ||
@@ -325,6 +328,7 @@ export function NativeVideo(props?: {
         console.log("video native event", evType);
         if (evType === "sourceChange") {
           endedRef.current = false;
+          userPausedRef.current = false;
           setAvailableVideoTracks([]);
         }
         if (
@@ -347,6 +351,7 @@ export function NativeVideo(props?: {
     subs.push(
       player.addListener("playingChange", ({ isPlaying }) => {
         if (isPlaying) {
+          userPausedRef.current = false;
           if (mode === "vod") {
             const duration = player.duration;
             if (Number.isFinite(duration) && duration > 0)
@@ -357,12 +362,11 @@ export function NativeVideo(props?: {
           if (mode === "vod" && !endedRef.current) {
             setPlayTime(player.currentTime);
           }
-          setStatus(
-            mode === "vod" &&
-              (endedRef.current || player.status === "readyToPlay")
-              ? PlayerStatus.PAUSE
-              : PlayerStatus.WAITING,
-          );
+          const isPaused =
+            userPausedRef.current ||
+            (mode === "vod" &&
+              (endedRef.current || player.status === "readyToPlay"));
+          setStatus(isPaused ? PlayerStatus.PAUSE : PlayerStatus.WAITING);
         }
       }),
       // Tells usePlaybackSession its sid may have been rejected.

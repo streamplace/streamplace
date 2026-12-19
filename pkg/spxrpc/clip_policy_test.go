@@ -555,7 +555,7 @@ func TestMapClipPresentationAndReclipAlignment(t *testing.T) {
 	// composePlaybackBounds uses the same served-segment mapping for getVideoClip/playlist queries.
 	clipEnd := int64(5500)
 	qStart, qEnd := int64(1000), int64(2000)
-	effStart, effEnd := composePlaybackBounds(meta, 1500, &clipEnd, &qStart, &qEnd)
+	effStart, effEnd := composePlaybackBounds(meta, false, 1500, &clipEnd, &qStart, &qEnd)
 	require.NotNil(t, effStart)
 	require.NotNil(t, effEnd)
 	require.Equal(t, int64(1000), *effStart)

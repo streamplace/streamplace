@@ -302,99 +302,11 @@ func mapPresentationToOriginalMS(meta *vod.Metafile, presStartMS, presEndMS int6
 	if !hasStartTicks {
 		return presStartMS, presEndMS
 	}
-	return mapSegmentsPresentationToOriginalMS(ref.Segments, ref.Timescale, presStartMS, presEndMS)
-}
-
-func mapClipPresentationToOriginalMS(meta *vod.Metafile, clipStartMS, clipEndMS, subStartMS, subEndMS int64) (int64, int64) {
-	ref := referenceMetafileTrack(meta)
-	if ref == nil || ref.Timescale == 0 {
-		return clipStartMS + subStartMS, min(clipEndMS, clipStartMS+subEndMS)
-	}
-	hasStartTicks := false
-	for _, seg := range ref.Segments {
-		if seg.StartTicks != nil {
-			hasStartTicks = true
-			break
-		}
-	}
-	if !hasStartTicks {
-		return clipStartMS + subStartMS, min(clipEndMS, clipStartMS+subEndMS)
-	}
-	s, e := clipStartMS, clipEndMS
-	served, _ := filterSegments(ref.Segments, ref.Timescale, &s, &e)
-	if len(served) == 0 {
-		return 0, 0
-	}
-	return mapSegmentsPresentationToOriginalMS(served, ref.Timescale, subStartMS, subEndMS)
-}
-
-func mapSegmentsPresentationToOriginalMS(segments []vod.MetafileSegment, timescale uint32, presStartMS, presEndMS int64) (int64, int64) {
-	ts := float64(timescale)
-	presStartTicks := int64(float64(presStartMS) / 1e3 * ts)
-	presEndTicks := int64(float64(presEndMS) / 1e3 * ts)
-
-	var presCursor int64
-	var origCursor int64
-	origStartTicks := int64(-1)
-	origEndTicks := int64(-1)
-
-	for _, seg := range segments {
-		origSegStart := origCursor
-		if seg.StartTicks != nil {
-			origSegStart = int64(*seg.StartTicks)
-		}
-		dur := int64(seg.DurationTicks)
-		presSegEnd := presCursor + dur
-
-		if origStartTicks < 0 && presStartTicks < presSegEnd {
-			delta := max(int64(0), presStartTicks-presCursor)
-			origStartTicks = origSegStart + delta
-		}
-		if origEndTicks < 0 && presEndTicks <= presSegEnd {
-			delta := max(int64(0), presEndTicks-presCursor)
-			origEndTicks = origSegStart + delta
-			break
-		}
-		presCursor = presSegEnd
-		origCursor = origSegStart + dur
-	}
-	if len(segments) > 0 {
-		last := segments[len(segments)-1]
-		lastOrigStart := origCursor - int64(last.DurationTicks)
-		if last.StartTicks != nil {
-			lastOrigStart = int64(*last.StartTicks)
-		}
-		lastOrigEnd := lastOrigStart + int64(last.DurationTicks)
-		if origStartTicks < 0 {
-			origStartTicks = lastOrigStart
-		}
-		if origEndTicks < 0 {
-			origEndTicks = lastOrigEnd
-		}
-	}
-	if origStartTicks < 0 || origEndTicks <= origStartTicks {
+	origStart, origEnd := mapServedPresentationToOriginalMS(collectServedSegments(ref, nil, nil), ref.Timescale, presStartMS, presEndMS)
+	if origEnd <= origStart {
 		return presStartMS, presEndMS
 	}
-	return int64(float64(origStartTicks) * 1e3 / ts), int64(float64(origEndTicks) * 1e3 / ts)
-}
-
-func referenceMetafileTrack(meta *vod.Metafile) *vod.MetafileTrack {
-	if meta == nil {
-		return nil
-	}
-	for tid := range meta.Tracks {
-		tr := meta.Tracks[tid]
-		if tr.Type == "video" && len(tr.Segments) > 0 {
-			return &tr
-		}
-	}
-	for tid := range meta.Tracks {
-		tr := meta.Tracks[tid]
-		if len(tr.Segments) > 0 {
-			return &tr
-		}
-	}
-	return nil
+	return origStart, origEnd
 }
 
 type servedSegment struct {
@@ -403,7 +315,7 @@ type servedSegment struct {
 }
 
 // collectServedSegments returns the original start tick and duration of each segment
-// that filterSegments includes for [startMS, endMS).
+// that filterSegments includes for [startMS, endMS), honoring StartTicks on jump-cut VODs.
 func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []servedSegment {
 	if ref == nil || ref.Timescale == 0 || len(ref.Segments) == 0 {
 		return nil
@@ -421,6 +333,9 @@ func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []serv
 	cursor := int64(0)
 	for _, seg := range ref.Segments {
 		segStart := cursor
+		if seg.StartTicks != nil {
+			segStart = int64(*seg.StartTicks)
+		}
 		segEnd := segStart + int64(seg.DurationTicks)
 		if (startMS == nil && endMS == nil) || (segEnd > startTicks && segStart < endTicks) {
 			out = append(out, servedSegment{

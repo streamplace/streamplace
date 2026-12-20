@@ -27,6 +27,22 @@ OBS. OBS handles recording just as if you clicked **Stop Streaming**. To leave
 OBS streaming, turn off **Stop OBS after a teleport** in Desktop's **OBS** card.
 The setting requires the updated bundled plugin.
 
+## Streaming a website (`--stream-website`)
+
+`streamplace-desktop --stream-website <url> --stream-key <key>` renders the page
+offscreen and streams it until interrupted. By default (`--transport fmp4`) it
+encodes with WebCodecs (`--codec h264|av1`, `--bitrate` kbps CBR, 1s keyframes,
+`latencyMode: "quality"`, no B-frames) plus both AAC and Opus audio, so no node
+has to transcode audio. The fragmented MP4 goes to a node's internal
+`/api/ingest/fmp4/<key>`: a bundled node started for the run (`SP_*`
+variables configure it as they do Desktop's), or the running node at
+`--fmp4-endpoint <internal listener origin>`, which lets one node carry several
+captures. The node forwards the stream to its station over MoQ. Any account's
+stream key works; the account need not be logged in to the node.
+`--transport whip` instead sends WebRTC to `--whip-endpoint`
+(default `https://stream.place`). Without hardware encoders, Linux falls back to
+software H.264/AV1 and a WASM AAC encoder.
+
 ## `pnpm run start`
 
 Boot up Streamplace Desktop for development. It loads the node at

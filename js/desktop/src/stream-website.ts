@@ -1,6 +1,9 @@
 import { app, BrowserWindow, ipcMain, session } from "electron";
+import { once } from "events";
+import { request, type ClientRequest } from "http";
 import type { CaptureConfig, CaptureLogLevel } from "./capture-bridge";
 import getEnv from "./env";
+import makeNode from "./node";
 import {
   resolveAtprotoIdentity,
   simulateAtprotoOAuth,
@@ -37,8 +40,43 @@ async function deleteWhipResource(
   }
 }
 
+/**
+ * Streams the website. The fMP4 transport pushes to `--fmp4-endpoint`, or else
+ * to a bundled node started for this run, which forwards to its station.
+ */
 export async function runStreamWebsite(
   config: StreamWebsiteConfig,
+): Promise<number> {
+  const ingestPath = `/api/ingest/fmp4/${encodeURIComponent(config.streamKey)}`;
+  if (config.transport === "whip") return captureWebsite(config);
+  if (config.fmp4Endpoint) {
+    return captureWebsite(config, config.fmp4Endpoint + ingestPath);
+  }
+  const node = await makeNode({
+    env: {},
+    autoQuit: false,
+    logName: "stream-website-node",
+  });
+  const exited = once(node.proc, "exit");
+  try {
+    return await Promise.race([
+      captureWebsite(config, node.internalAddr + ingestPath),
+      exited.then(() => {
+        console.error("[stream-website] node exited, stopping stream");
+        return 1;
+      }),
+    ]);
+  } finally {
+    if (node.proc.exitCode === null && node.proc.signalCode === null) {
+      node.proc.kill("SIGTERM");
+      await exited;
+    }
+  }
+}
+
+async function captureWebsite(
+  config: StreamWebsiteConfig,
+  fmp4Url?: string,
 ): Promise<number> {
   const { isDev } = getEnv();
   const targetSession = session.fromPartition(config.partition);
@@ -94,8 +132,12 @@ export async function runStreamWebsite(
     );
   });
 
+  // The fMP4 URL carries the stream key; log only its origin.
+  const destination = fmp4Url
+    ? `fMP4 ${config.codec} ${new URL(fmp4Url).origin}`
+    : config.whipUrl;
   console.log(
-    `[stream-website] preparing ${config.url} (${config.width}x${config.height}@${config.fps}fps -> ${config.whipUrl})`,
+    `[stream-website] preparing ${config.url} (${config.width}x${config.height}@${config.fps}fps -> ${destination})`,
   );
   try {
     if (config.atproto) {
@@ -129,6 +171,11 @@ export async function runStreamWebsite(
   const capturerSession = session.fromPartition(CAPTURER_PARTITION);
   let captureWindow: BrowserWindow | null = null;
   let whipResourceUrl: string | undefined;
+  let push: { req: ClientRequest; error?: Error } | undefined;
+  const endPush = () => {
+    push?.req.destroy();
+    push = undefined;
+  };
 
   // Electron 45 gates getDisplayMedia behind both setPermissionRequestHandler
   // ("display-capture") and setDisplayMediaRequestHandler.
@@ -185,6 +232,9 @@ export async function runStreamWebsite(
       process.off("SIGTERM", onSignal);
       ipcMain.removeHandler("stream-website:get-config");
       ipcMain.removeHandler("stream-website:whip-offer");
+      ipcMain.removeHandler("stream-website:push-start");
+      ipcMain.removeHandler("stream-website:push-chunk");
+      endPush();
       ipcMain.removeListener("stream-website:log", onLog);
       ipcMain.removeListener("stream-website:fatal", onFatal);
 
@@ -238,8 +288,65 @@ export async function runStreamWebsite(
         height: config.height,
         fps: config.fps,
         bitrateKbps: config.bitrateKbps,
+        transport: config.transport,
+        codec: config.codec,
       };
     });
+
+    ipcMain.handle("stream-website:push-start", (event) => {
+      if (!isCapturerFrame(event.senderFrame) || !fmp4Url) {
+        throw new Error("Unauthorized stream-website:push-start caller");
+      }
+      endPush();
+      const current: { req: ClientRequest; error?: Error } = {
+        req: request(fmp4Url, {
+          method: "POST",
+          headers: { "Content-Type": "video/mp4" },
+        }),
+      };
+      current.req.on("error", (err) => {
+        current.error ??= err;
+      });
+      // The node answers only when the stream ends or is refused.
+      current.req.on("response", (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (data: string) => (body += data));
+        res.on("end", () => {
+          current.error ??= new Error(
+            `fMP4 push ended with HTTP ${res.statusCode}: ${body.trim()}`,
+          );
+          current.req.destroy();
+        });
+      });
+      push = current;
+    });
+
+    ipcMain.handle(
+      "stream-website:push-chunk",
+      async (event, chunk: Uint8Array) => {
+        if (!isCapturerFrame(event.senderFrame)) {
+          throw new Error("Unauthorized stream-website:push-chunk caller");
+        }
+        const current = push;
+        if (!current) throw new Error("No fMP4 push is open");
+        if (current.error) throw current.error;
+        if (!current.req.write(chunk)) {
+          const settled = new AbortController();
+          const { signal } = settled;
+          try {
+            await Promise.race([
+              once(current.req, "drain", { signal }),
+              once(current.req, "close", { signal }),
+            ]);
+          } finally {
+            settled.abort();
+          }
+        }
+        if (current.error) throw current.error;
+        if (current.req.destroyed) throw new Error("fMP4 push closed");
+      },
+    );
 
     ipcMain.handle(
       "stream-website:whip-offer",

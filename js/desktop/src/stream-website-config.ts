@@ -4,6 +4,10 @@ export const DEFAULT_HEIGHT = 1080;
 export const DEFAULT_FPS = 30;
 export const DEFAULT_BITRATE_KBPS = 6000;
 export const DEFAULT_PARTITION = "persist:stream-website";
+export const TRANSPORTS = ["fmp4", "whip"] as const;
+export const VIDEO_CODECS = ["h264", "av1"] as const;
+export type StreamWebsiteTransport = (typeof TRANSPORTS)[number];
+export type StreamWebsiteVideoCodec = (typeof VIDEO_CODECS)[number];
 
 export interface AtprotoCredentials {
   handle: string;
@@ -12,7 +16,11 @@ export interface AtprotoCredentials {
 
 export interface StreamWebsiteConfig {
   url: string;
+  transport: StreamWebsiteTransport;
+  codec: StreamWebsiteVideoCodec;
   whipUrl: string;
+  /** Origin of a running node's internal listener; unset starts the bundled node. */
+  fmp4Endpoint?: string;
   streamKey: string;
   width: number;
   height: number;
@@ -25,7 +33,10 @@ export interface StreamWebsiteConfig {
 
 export interface RawStreamWebsiteOptions {
   url: string;
+  transport: string;
+  codec: string;
   whipEndpoint: string;
+  fmp4Endpoint?: string;
   streamKey?: string;
   width: string;
   height: string;
@@ -50,6 +61,19 @@ function parseHttpUrl(raw: string, flagName: string): URL {
     );
   }
   return parsed;
+}
+
+function parseChoice<T extends string>(
+  raw: string,
+  flagName: string,
+  choices: readonly T[],
+): T {
+  if (!(choices as readonly string[]).includes(raw)) {
+    throw new Error(
+      `${flagName} must be one of ${choices.join(", ")} (got ${raw})`,
+    );
+  }
+  return raw as T;
 }
 
 function parsePositiveInt(
@@ -110,7 +134,15 @@ export function parseStreamWebsiteConfig(
   }
   return {
     url: targetUrl,
+    transport: parseChoice(opts.transport, "--transport", TRANSPORTS),
+    codec: parseChoice(opts.codec, "--codec", VIDEO_CODECS),
     whipUrl,
+    ...(opts.fmp4Endpoint
+      ? {
+          fmp4Endpoint: parseHttpUrl(opts.fmp4Endpoint, "--fmp4-endpoint")
+            .origin,
+        }
+      : {}),
     streamKey,
     width: parsePositiveInt(opts.width, "--width", 160, 7680),
     height: parsePositiveInt(opts.height, "--height", 90, 4320),

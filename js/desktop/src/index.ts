@@ -80,9 +80,20 @@ if (require("electron-squirrel-startup")) {
       "stream-website": {
         type: "string",
       },
+      transport: {
+        type: "string",
+        default: "fmp4",
+      },
+      codec: {
+        type: "string",
+        default: "h264",
+      },
       "whip-endpoint": {
         type: "string",
         default: DEFAULT_WHIP_ENDPOINT,
+      },
+      "fmp4-endpoint": {
+        type: "string",
       },
       "stream-key": {
         type: "string",
@@ -128,7 +139,10 @@ if (require("electron-squirrel-startup")) {
   const testDuration = args["self-test-duration"];
   const selfTest = args["self-test"];
   const streamWebsite = args["stream-website"];
+  const transport = args.transport;
+  const codec = args.codec;
   const whipEndpoint = args["whip-endpoint"];
+  const fmp4Endpoint = args["fmp4-endpoint"];
   const streamKey = args["stream-key"];
   const width = args.width;
   const height = args.height;
@@ -146,7 +160,10 @@ if (require("electron-squirrel-startup")) {
     typeof testDuration !== "string" ||
     (selfTest !== undefined && typeof selfTest !== "boolean") ||
     (streamWebsite !== undefined && typeof streamWebsite !== "string") ||
+    typeof transport !== "string" ||
+    typeof codec !== "string" ||
     typeof whipEndpoint !== "string" ||
+    (fmp4Endpoint !== undefined && typeof fmp4Endpoint !== "string") ||
     (streamKey !== undefined && typeof streamKey !== "string") ||
     typeof width !== "string" ||
     typeof height !== "string" ||
@@ -234,7 +251,10 @@ if (require("electron-squirrel-startup")) {
               : process.env.SP_ATPROTO_PASSWORD);
           const config = parseStreamWebsiteConfig({
             url: streamWebsite,
+            transport,
+            codec,
             whipEndpoint,
+            fmp4Endpoint,
             streamKey: streamKey ?? process.env.SP_STREAM_KEY,
             width,
             height,

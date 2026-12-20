@@ -30,7 +30,8 @@ The setting requires the updated bundled plugin.
 ## Streaming a website (`--stream-website`)
 
 `streamplace-desktop --stream-website <url> --stream-key <key>` renders the page
-offscreen and streams it until interrupted. By default (`--transport fmp4`) it
+offscreen and streams it until interrupted, at 1920x1080 and 60fps unless
+`--width`, `--height` or `--fps` say otherwise. By default (`--transport fmp4`) it
 encodes with WebCodecs (`--codec h264|av1`, `--bitrate` kbps CBR, 1s keyframes,
 `latencyMode: "quality"`, no B-frames) plus both AAC and Opus audio, so no node
 has to transcode audio. The fragmented MP4 goes to a node's internal

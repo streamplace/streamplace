@@ -1,7 +1,7 @@
 export const DEFAULT_WHIP_ENDPOINT = "https://stream.place";
 export const DEFAULT_WIDTH = 1920;
 export const DEFAULT_HEIGHT = 1080;
-export const DEFAULT_FPS = 30;
+export const DEFAULT_FPS = 60;
 export const DEFAULT_BITRATE_KBPS = 6000;
 export const DEFAULT_PARTITION = "persist:stream-website";
 export const TRANSPORTS = ["fmp4", "whip"] as const;

@@ -2,6 +2,7 @@ package spxrpc
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +12,25 @@ import (
 
 	"github.com/patrickmn/go-cache"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/semaphore"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 )
+
+func newFrontPageServer(t *testing.T) *Server {
+	t.Helper()
+	return &Server{
+		cli:            &config.CLI{FrontPageMinAge: 24 * time.Hour, Labelers: []string{"did:plc:another", testLabeler}},
+		model:          newTestModel(t),
+		bus:            bus.NewBus(),
+		accountSlots:   semaphore.NewWeighted(maxAccountLookups),
+		accountDates:   cache.New(time.Hour, 0),
+		ScoreCache:     cache.New(time.Minute, 0),
+		LiveUsersCache: cache.New(time.Minute, 0),
+	}
+}
 
 func TestFrontPageAccountAge(t *testing.T) {
 	cutoff := time.Now().UTC().Add(-24 * time.Hour)
@@ -29,7 +44,8 @@ func TestFrontPageAccountAge(t *testing.T) {
 		_, _ = fmt.Fprintf(w, `[{"did":%q,"createdAt":%q},{"did":%q,"createdAt":%q}]`, testOwner, cutoff.Format(time.RFC3339Nano), testOwner, time.Now().Format(time.RFC3339))
 	}))
 	defer plc.Close()
-	s := &Server{cli: &config.CLI{PLCURL: plc.URL}, model: newTestModel(t), accountDates: cache.New(time.Hour, 0)}
+	s := newFrontPageServer(t)
+	s.cli.PLCURL = plc.URL
 	filter := func(at time.Time) []string {
 		got, err := s.frontPageDIDs(t.Context(), []string{testOwner, testOtherUser, "did:web:unknown.test"}, at)
 		require.NoError(t, err)
@@ -40,16 +56,65 @@ func TestFrontPageAccountAge(t *testing.T) {
 	require.EqualValues(t, 2, calls.Load(), "cache creation dates and back off failed lookups")
 }
 
+func TestFrontPageCanceledViewer(t *testing.T) {
+	s := newFrontPageServer(t)
+	s.ScoreCache.SetDefault("_anon", map[string]float64{testOwner: 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	plc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		cancel()
+		<-release
+		_, _ = fmt.Fprintf(w, `[{"did":%q,"createdAt":"2020-01-01T00:00:00Z"}]`, testOwner)
+	}))
+	defer plc.Close()
+	s.cli.PLCURL = plc.URL
+
+	_, err := s.getLiveUsersRanked(ctx, 1, "", "feed")
+	close(release)
+	require.ErrorIs(t, err, context.Canceled)
+	_, cached := s.LiveUsersCache.Get("feed")
+	require.False(t, cached)
+
+	got, err := s.frontPageDIDs(t.Context(), []string{testOwner}, time.Now())
+	require.NoError(t, err)
+	require.Equal(t, []string{testOwner}, got)
+	require.EqualValues(t, 1, calls.Load(), "another viewer can use the shared lookup")
+}
+
+func TestFrontPageSharedLookupLimit(t *testing.T) {
+	s := newFrontPageServer(t)
+	s.accountSlots = semaphore.NewWeighted(1)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	plc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		http.NotFound(w, r)
+	}))
+	defer plc.Close()
+	s.cli.PLCURL = plc.URL
+
+	go s.accountCreatedAt(t.Context(), testOwner)
+	<-started
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	s.accountCreatedAt(ctx, testOtherUser)
+	beforeRelease := calls.Load()
+	close(release)
+	require.EqualValues(t, 1, beforeRelease, "another feed must wait for the station's slot")
+	s.accountCreatedAt(t.Context(), testOtherUser)
+	require.EqualValues(t, 2, calls.Load())
+}
+
 func TestRankedStreamVerification(t *testing.T) {
 	const fresh, other = "did:web:fresh.test", "did:web:other.test"
-	s := &Server{
-		cli:            &config.CLI{FrontPageMinAge: 24 * time.Hour, Labelers: []string{"did:plc:another", testLabeler}},
-		model:          newTestModel(t),
-		bus:            bus.NewBus(),
-		accountDates:   cache.New(time.Hour, 0),
-		ScoreCache:     cache.New(time.Minute, 0),
-		LiveUsersCache: cache.New(time.Minute, 0),
-	}
+	s := newFrontPageServer(t)
 	s.ScoreCache.SetDefault("_anon", map[string]float64{fresh: 100, other: 1})
 	now := time.Now().UTC()
 	for _, did := range []string{fresh, other} {

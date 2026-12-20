@@ -16,6 +16,11 @@ import (
 	"stream.place/streamplace/pkg/log"
 )
 
+const (
+	maxAccountLookups    = 8
+	accountLookupTimeout = 2 * time.Second
+)
+
 func (s *Server) frontPageDIDs(ctx context.Context, dids []string, cutoff time.Time) ([]string, error) {
 	verified, err := s.model.VerifiedAccounts(ctx, dids, s.cli.Labelers, time.Now())
 	if err != nil {
@@ -27,16 +32,16 @@ func (s *Server) frontPageDIDs(ctx context.Context, dids []string, cutoff time.T
 	}
 
 	// Bound the whole feed's wait for PLC, even on a cold station.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	lookupCtx, cancel := context.WithTimeout(ctx, accountLookupTimeout)
 	defer cancel()
 	var group errgroup.Group
-	group.SetLimit(8)
+	group.SetLimit(maxAccountLookups)
 	for i, did := range dids {
 		if trusted[did] {
 			continue
 		}
 		group.Go(func() error {
-			created := s.accountCreatedAt(ctx, did)
+			created := s.accountCreatedAt(lookupCtx, did)
 			if created.IsZero() || created.After(cutoff) {
 				dids[i] = ""
 			}
@@ -44,6 +49,9 @@ func (s *Server) frontPageDIDs(ctx context.Context, dids []string, cutoff time.T
 		})
 	}
 	_ = group.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return slices.DeleteFunc(dids, func(did string) bool { return did == "" }), nil
 }
 
@@ -51,24 +59,39 @@ func (s *Server) accountCreatedAt(ctx context.Context, did string) time.Time {
 	if !strings.HasPrefix(did, "did:plc:") {
 		return time.Time{}
 	}
-	// Concurrent feed refreshes share one directory request per account.
-	date, _, _ := s.accountLookups.Do(did, func() (any, error) {
+	if cached, ok := s.accountDates.Get(did); ok {
+		return cached.(time.Time)
+	}
+	if ctx.Err() != nil {
+		return time.Time{}
+	}
+
+	// A shared lookup must outlive any one viewer, but has its own deadline.
+	result := s.accountLookups.DoChan(did, func() (any, error) {
 		if cached, ok := s.accountDates.Get(did); ok {
 			return cached, nil
 		}
-		if ctx.Err() != nil {
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountLookupTimeout)
+		defer cancel()
+		if err := s.accountSlots.Acquire(lookupCtx, 1); err != nil {
 			return time.Time{}, nil
 		}
-		created, err := plcCreatedAt(ctx, s.cli.PLCURL, did)
+		defer s.accountSlots.Release(1)
+		created, err := plcCreatedAt(lookupCtx, s.cli.PLCURL, did)
 		if err == nil {
 			s.accountDates.SetDefault(did, created)
-		} else if ctx.Err() != context.Canceled {
-			log.Warn(ctx, "could not determine account creation time", "did", did, "err", err)
+		} else {
+			log.Warn(lookupCtx, "could not determine account creation time", "did", did, "err", err)
 			s.accountDates.Set(did, time.Time{}, time.Minute)
 		}
 		return created, nil
 	})
-	return date.(time.Time)
+	select {
+	case date := <-result:
+		return date.Val.(time.Time)
+	case <-ctx.Done():
+		return time.Time{}
+	}
 }
 
 func plcCreatedAt(ctx context.Context, directory, did string) (time.Time, error) {

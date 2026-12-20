@@ -87,7 +87,8 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
   };
   const app = await service((host) => `did:web:${host}`);
   const appUrl = app.url;
-  const impostor = await service(() => app.url.replace("http://", "did:web:"));
+  // Same hostname, another port: claims the bare-host DID of the default port.
+  const impostor = await service(() => "did:web:127.0.0.1");
 
   const events = new EventEmitter();
   const sent: { method: string; params: any }[] = [];

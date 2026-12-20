@@ -471,7 +471,7 @@ export async function simulateAtprotoOAuth(
             typeof id === "string" && id.startsWith("did:web:")
               ? decodeURIComponent(id.slice("did:web:".length))
               : undefined;
-          return host === url.host || host === url.hostname ? id : fallback;
+          return host === url.host ? id : fallback;
         })
         .catch(() => fallback);
       serviceDids.set(url.origin, did);

@@ -2,6 +2,8 @@ package atproto
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/devenv"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
@@ -148,6 +152,88 @@ func TestUpstreamIndexingRejectsUnrelatedNetworkWork(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, candidates)
 	require.EqualValues(t, 1, requests.Load())
+}
+
+// Only a key the account's own PDS lists for that repo authorizes it: an
+// unlisted key, or one filed under another repo, opens nothing.
+func TestAuthorizeStreamKeyNeedsPDSRecord(t *testing.T) {
+	ctx := t.Context()
+	atsync, mod, _ := offlineSynchronizer(t)
+	atsync.CLI.UpstreamStation = "did:web:station.test"
+	const did = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa"
+	const published, misfiled = "did:key:zPublished", "did:key:zMisfiled"
+	record := func(repo, rkey, key string) string {
+		return fmt.Sprintf(`{"uri":"at://%s/place.stream.key/%s","cid":"c","value":{"$type":"place.stream.key","signingKey":%q,"createdAt":"2026-01-02T03:04:05Z"}}`, repo, rkey, key)
+	}
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/xrpc/com.atproto.repo.listRecords" || q.Get("repo") != did || q.Get("collection") != constants.PLACE_STREAM_KEY {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		// The published key is on the second page, beside one filed under another repo.
+		if q.Get("cursor") == "" {
+			fmt.Fprintf(w, `{"cursor":"next","records":[%s]}`, record(did, "other", "did:key:zOther"))
+			return
+		}
+		fmt.Fprintf(w, `{"records":[%s,%s]}`, record("did:plc:bbbbbbbbbbbbbbbbbbbbbbbb", "misfiled", misfiled), record(did, "published", published))
+	}))
+	defer pds.Close()
+	oldClient := SyncHTTPClient
+	SyncHTTPClient = pds.Client()
+	t.Cleanup(func() { SyncHTTPClient = oldClient })
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:      syntax.DID(did),
+		Services: map[string]identity.ServiceEndpoint{"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: pds.URL}},
+	})
+	atsync.PLCDirectory, atsync.CachedPLCDirectory = dir, dir
+
+	require.ErrorContains(t, atsync.AuthorizeStreamKey(ctx, did, "did:key:zUnlisted"), "publishes no stream key")
+	require.ErrorContains(t, atsync.AuthorizeStreamKey(ctx, did, misfiled), "publishes no stream key")
+	keys, err := mod.GetSigningKeysForRepo(did)
+	require.NoError(t, err)
+	require.Empty(t, keys)
+	_, err = atsync.indexingDID(ctx, did)
+	require.ErrorIs(t, err, ErrRepoNotLocal)
+
+	require.NoError(t, atsync.AuthorizeStreamKey(ctx, did, published))
+	key, err := mod.GetSigningKey(ctx, published, did)
+	require.NoError(t, err)
+	require.NotNil(t, key)
+	require.Equal(t, "at://"+did+"/place.stream.key/published", key.URI)
+	require.Equal(t, []string{did}, atsync.streamKeyDIDs(), "the firehose subscribes to it")
+}
+
+// Against a real PDS: a proven stream key gets its account backfilled like a
+// login's, livestream record included, until the request that proved it ends.
+func TestAuthorizeStreamKeyIndexesForTheRequest(t *testing.T) {
+	dev := devenv.WithDevEnv(t)
+	atsync, mod := backfillTestSynchronizer(t, dev)
+	atsync.CLI.UpstreamStation = "did:web:station.test"
+	acct := dev.CreateAccount(t)
+	_, pub, err := spkey.GenerateStreamKey()
+	require.NoError(t, err)
+	now := time.Now().UTC().Format(time.RFC3339)
+	createBackfillRecord(t, acct, constants.PLACE_STREAM_KEY, "", &placestream.Key{LexiconTypeID: constants.PLACE_STREAM_KEY, SigningKey: pub.DIDKey(), CreatedAt: now})
+	createBackfillRecord(t, acct, "place.stream.livestream", "", &placestream.Livestream{LexiconTypeID: "place.stream.livestream", Title: "live", CreatedAt: now})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, atsync.AuthorizeStreamKey(ctx, acct.DID, pub.DIDKey()))
+	repo, err := atsync.SyncBlueskyRepoCached(ctx, acct.DID)
+	require.NoError(t, err)
+	require.NotEmpty(t, repo.Version)
+	livestream, err := mod.GetLatestLivestreamForRepo(acct.DID)
+	require.NoError(t, err)
+	require.NotNil(t, livestream, "the signer publishes from this record")
+
+	cancel()
+	require.Eventually(t, func() bool {
+		_, err := atsync.SyncBlueskyRepoCached(t.Context(), acct.DID)
+		return errors.Is(err, ErrRepoNotLocal)
+	}, 5*time.Second, 10*time.Millisecond, "the account stops being indexable with the request")
+	require.Empty(t, atsync.streamKeyDIDs())
 }
 
 func TestUpstreamIndexingEligibilitySurvivesRestart(t *testing.T) {

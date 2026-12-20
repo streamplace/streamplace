@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto"
+	"errors"
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -23,6 +24,13 @@ func (a *StreamplaceAPI) resolveIngestKey(ctx context.Context, key string) (stri
 }
 
 func (a *StreamplaceAPI) MakeMediaSigner(ctx context.Context, keyStr string) (media.MediaSigner, error) {
+	return a.makeMediaSigner(ctx, keyStr, false)
+}
+
+// makeMediaSigner authenticates a stream key. With pdsProof (the internal
+// listener), an upstream node takes an account with no local login on its
+// PDS's word, and indexes it until ctx ends.
+func (a *StreamplaceAPI) makeMediaSigner(ctx context.Context, keyStr string, pdsProof bool) (media.MediaSigner, error) {
 	if len(keyStr) < 2 || keyStr[0] != 'z' {
 		return nil, fmt.Errorf("invalid authorization key (not a multibase base58btc string)")
 	}
@@ -61,6 +69,11 @@ func (a *StreamplaceAPI) MakeMediaSigner(ctx context.Context, keyStr string) (me
 
 	if did != "" {
 		repo, err := a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
+		if pdsProof && errors.Is(err, atproto.ErrRepoNotLocal) {
+			if err = a.ATSync.AuthorizeStreamKey(ctx, did, pub.DIDKey()); err == nil {
+				repo, err = a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
+			}
+		}
 		if err != nil {
 			return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
 		}

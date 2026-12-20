@@ -678,6 +678,12 @@ func (ss *StreamSession) doUpdateLivestream(ctx context.Context, repoDID string)
 	}
 
 	client, err := ss.GetClientByDID(ss.repoDID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// A stream key needs no login here: nothing to write as until one exists.
+		log.Debug(ctx, "no session, skipping livestream update", "repoDID", repoDID)
+		ss.lastLivestreamTime = time.Now()
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("could not get xrpc client for repoDID: %w", err)
 	}
@@ -795,6 +801,11 @@ func (ss *StreamSession) doUpdateBroadcastOrigin(ctx context.Context) error {
 	}
 
 	client, err := ss.GetClientByDID(ss.repoDID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Debug(ctx, "no session, skipping broadcast origin update", "repoDID", ss.repoDID)
+		ss.lastOriginTime = time.Now()
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("could not get xrpc client for repoDID: %w", err)
 	}

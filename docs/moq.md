@@ -27,7 +27,13 @@ reused after restarts; revoking its repo record rotates the key on next use.
 The signing key is indexed locally before use.
 Browser-originated placeholder requests (`Sec-Fetch-Site` other than `none`)
 are forbidden. Real multibase stream keys continue to work on the internal
-listener on all nodes.
+listener on all nodes. An upstream-mode node takes one for an account with no
+local login once that account's PDS lists the key in a `place.stream.key`
+record, checked on every connect. While that request stays open the node
+indexes and subscribes to the account as it would a logged-in one, so the
+stream is pushed pre-live, published once a livestream record exists, and ended
+when the key is revoked; the authorization is never persisted, and the public
+listeners still refuse such a key.
 
 ## Wire convention
 

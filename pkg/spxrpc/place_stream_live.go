@@ -143,6 +143,10 @@ func (s *Server) handlePlaceStreamLiveGetSegments(ctx context.Context, before st
 	if userDID == "" {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "User DID is required")
 	}
+	// The lexicon's default and bounds; an absent limit arrives as 0.
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
 	var beforeTime *time.Time
 	if before != "" {
 		parsedTime, err := time.Parse(time.RFC3339, before)

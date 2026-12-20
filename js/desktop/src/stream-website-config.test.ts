@@ -47,6 +47,8 @@ test("resolveWhipUrl rejects non-http(s) URLs", () => {
 test("parseStreamWebsiteConfig parses defaults and validates fields", () => {
   const cfg = parseStreamWebsiteConfig({
     url: "https://colibri.social/app/c/did:plc:abc/social.colibri.beta.channel.voice/lounge/livestream",
+    transport: "fmp4",
+    codec: "h264",
     whipEndpoint: DEFAULT_WHIP_ENDPOINT,
     streamKey: "  zKey123  ",
     width: String(DEFAULT_WIDTH),
@@ -58,10 +60,13 @@ test("parseStreamWebsiteConfig parses defaults and validates fields", () => {
   });
 
   assert.equal(cfg.whipUrl, "https://stream.place/api/ingest/webrtc");
+  assert.equal(cfg.transport, "fmp4");
+  assert.equal(cfg.codec, "h264");
+  assert.equal(cfg.fmp4Endpoint, undefined);
   assert.equal(cfg.streamKey, "zKey123");
   assert.equal(cfg.width, 1920);
   assert.equal(cfg.height, 1080);
-  assert.equal(cfg.fps, 30);
+  assert.equal(cfg.fps, 60);
   assert.equal(cfg.bitrateKbps, 6000);
   assert.equal(cfg.showWindow, false);
   assert.equal(cfg.partition, "persist:stream-website");
@@ -70,6 +75,8 @@ test("parseStreamWebsiteConfig parses defaults and validates fields", () => {
 test("parseStreamWebsiteConfig requires stream key and valid bounds", () => {
   const base = {
     url: "http://127.0.0.1:5173/test",
+    transport: "fmp4",
+    codec: "h264",
     whipEndpoint: "http://127.0.0.1:38080",
     streamKey: "secret",
     width: "1920",
@@ -92,6 +99,26 @@ test("parseStreamWebsiteConfig requires stream key and valid bounds", () => {
   assert.throws(
     () => parseStreamWebsiteConfig({ ...base, width: "1280px" }),
     /--width/,
+  );
+  assert.throws(
+    () => parseStreamWebsiteConfig({ ...base, transport: "rtmp" }),
+    /--transport must be one of fmp4, whip/,
+  );
+  // The node only carries H.264 and AV1.
+  assert.throws(
+    () => parseStreamWebsiteConfig({ ...base, codec: "hevc" }),
+    /--codec must be one of h264, av1/,
+  );
+  assert.throws(
+    () => parseStreamWebsiteConfig({ ...base, fmp4Endpoint: "ftp://node" }),
+    /--fmp4-endpoint/,
+  );
+  assert.equal(
+    parseStreamWebsiteConfig({
+      ...base,
+      fmp4Endpoint: "http://127.0.0.1:39090/",
+    }).fmp4Endpoint,
+    "http://127.0.0.1:39090",
   );
 });
 
@@ -148,6 +175,8 @@ test("redactArgsForLog redacts stream-key and atproto-password without mutating 
 test("parseStreamWebsiteConfig validates optional ATProto credentials", () => {
   const base = {
     url: "https://example.com/livestream",
+    transport: "whip",
+    codec: "h264",
     whipEndpoint: DEFAULT_WHIP_ENDPOINT,
     streamKey: "test-key",
     width: String(DEFAULT_WIDTH),

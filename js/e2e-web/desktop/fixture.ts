@@ -49,6 +49,8 @@ export type Desktop = {
   page: Page;
   electronApp: () => ElectronApplication;
   restart: (extraArgs?: string[]) => Promise<Page>;
+  /** Relaunches Electron as `--stream-website ...args`, which opens no Desktop window. */
+  streamWebsite: (args: string[]) => Promise<ElectronApplication>;
 };
 
 export const test = base.extend<{ desktop: Desktop }>({
@@ -146,8 +148,8 @@ export const test = base.extend<{ desktop: Desktop }>({
         await current.close();
       }
     };
-    const launch = async (extraArgs: string[] = []) => {
-      app = await _electron.launch({
+    const start = async (extraArgs: string[]) => {
+      const launched = await _electron.launch({
         executablePath: createRequire(join(desktopDir, "package.json"))(
           "electron",
         ) as string,
@@ -155,15 +157,24 @@ export const test = base.extend<{ desktop: Desktop }>({
         cwd: desktopDir,
         env,
       });
+      app = launched;
       generation++;
-      for (const stream of [app.process().stdout, app.process().stderr]) {
+      for (const stream of [
+        launched.process().stdout,
+        launched.process().stderr,
+      ]) {
         stream?.on("data", (chunk: Buffer) => {
           process.stdout.write(chunk);
           log.write(chunk);
         });
       }
-      await app.context().tracing.start({ screenshots: true, snapshots: true });
-      const page = await app.firstWindow();
+      await launched
+        .context()
+        .tracing.start({ screenshots: true, snapshots: true });
+      return launched;
+    };
+    const launch = async (extraArgs: string[] = []) => {
+      const page = await (await start(extraArgs)).firstWindow();
       await expect(page).toHaveURL(nodeURL + "/desktop", { timeout: 60_000 });
       return page;
     };
@@ -203,6 +214,10 @@ export const test = base.extend<{ desktop: Desktop }>({
           });
           await stop();
           return launch(extraArgs);
+        },
+        streamWebsite: async (extraArgs: string[]) => {
+          await stop();
+          return start(["--stream-website", ...extraArgs]);
         },
       });
     } finally {

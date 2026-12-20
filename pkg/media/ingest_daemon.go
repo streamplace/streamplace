@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/ingestframe"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/spmetrics"
@@ -468,6 +469,7 @@ func (mm *MediaManager) ResumeDetachedWorkers(ctx context.Context) {
 			// handle, so kill by the PID in the sidecar (guarded against PID reuse).
 			// Without metadata we can still drain the worker, just not enforce bans.
 			var manifestSource func() ([]byte, error)
+			onSegment := mm.validateSegment(ctx)
 			if merr != nil || meta.StreamerDID == "" {
 				log.Warn(ctx, "resumed ingest worker: no resume metadata; cannot enforce bans or refresh manifest on it", "socket", sock, "error", merr)
 			} else {
@@ -479,8 +481,18 @@ func (mm *MediaManager) ResumeDetachedWorkers(ctx context.Context) {
 				// streamerManifest only uses the model + cli + the sidecar DID).
 				start := time.Now().UnixMilli()
 				manifestSource = func() ([]byte, error) { return mm.streamerManifest(ctx, meta.StreamerDID, start) }
+				// A stream key's authorization (atproto.AuthorizeStreamKey) died with
+				// the old main: end the worker so its client reconnects and proves it again.
+				validate := onSegment
+				onSegment = func(seg []byte) error {
+					err := validate(seg)
+					if errors.Is(err, atproto.ErrRepoNotLocal) {
+						killWorkerPID(wctx, meta.PID, meta.StreamerDID)
+					}
+					return err
+				}
 			}
-			cerr := mm.ConsumeWorkerSocket(wctx, sock, streamer, mm.validateSegment(ctx), manifestSource)
+			cerr := mm.ConsumeWorkerSocket(wctx, sock, streamer, onSegment, manifestSource)
 			if cerr != nil {
 				log.Error(ctx, "resumed ingest worker ended", "socket", sock, "error", cerr)
 			}

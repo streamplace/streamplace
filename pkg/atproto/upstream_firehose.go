@@ -13,9 +13,9 @@ import (
 const OAuthSessionTopic = "atproto:oauth-sessions"
 
 // startUpstreamFirehose subscribes to each logged-in user's per-DID track on
-// every relay. The set of users comes from persisted successful local logins;
-// the map here owns only live subscriptions, never authorization or an
-// independent allowlist.
+// every relay. The set of users comes from persisted successful local logins
+// and open stream-key requests (AuthorizeStreamKey); the map here owns only
+// live subscriptions, never authorization or an independent allowlist.
 func (atsync *ATProtoSynchronizer) startUpstreamFirehose(ctx context.Context, relays []string) error {
 	for _, relay := range relays {
 		spmetrics.TouchRelay(relay, relayProtocol(relay))
@@ -39,6 +39,7 @@ func (atsync *ATProtoSynchronizer) startUpstreamFirehose(ctx context.Context, re
 		if err != nil {
 			return fmt.Errorf("load upstream subscriptions: %w", err)
 		}
+		dids = append(dids, atsync.streamKeyDIDs()...)
 		wanted := make(map[string]struct{}, len(dids))
 		for _, did := range dids {
 			wanted[did] = struct{}{}

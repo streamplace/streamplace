@@ -97,15 +97,17 @@ async function pushSession(
     prev = { bytes: videoBytes, frames: videoFrames, at: now };
   }, STATS_INTERVAL_MS);
 
-  const aborted = new Promise<void>((resolve) =>
-    signal.addEventListener("abort", () => resolve(), { once: true }),
-  );
+  let onAbort!: () => void;
+  const aborted = new Promise<void>((resolve) => (onAbort = resolve));
+  signal.addEventListener("abort", onAbort);
+  if (signal.aborted) onAbort();
   try {
     await bridge.startPush();
     await Promise.race([output.start(), failed]);
     bridge.log("info", `fMP4 push started (${config.codec})`);
     await Promise.race([failed, aborted]);
   } finally {
+    signal.removeEventListener("abort", onAbort);
     clearInterval(stats);
     await output.cancel().catch(() => undefined);
     for (const track of [videoClone, aacClone, opusClone]) track.stop();

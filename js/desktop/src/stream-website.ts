@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, session } from "electron";
 import { once } from "events";
 import { request, type ClientRequest } from "http";
+import { request as httpsRequest } from "https";
 import type { CaptureConfig, CaptureLogLevel } from "./capture-bridge";
 import getEnv from "./env";
 import makeNode from "./node";
@@ -298,8 +299,9 @@ async function captureWebsite(
         throw new Error("Unauthorized stream-website:push-start caller");
       }
       endPush();
+      const send = fmp4Url.startsWith("https:") ? httpsRequest : request;
       const current: { req: ClientRequest; error?: Error } = {
-        req: request(fmp4Url, {
+        req: send(fmp4Url, {
           method: "POST",
           headers: { "Content-Type": "video/mp4" },
         }),

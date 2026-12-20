@@ -4,6 +4,7 @@ import {
   PlayerProvider,
   StreamNotificationProvider,
   useLivestreamStore,
+  usePinnedComment,
 } from "@streamplace/components";
 import BentoGrid from "components/live-dashboard/bento-grid";
 import Loading from "components/loading/loading";
@@ -59,7 +60,7 @@ export default function LiveDashboard() {
           >
             <View style={styles.fill}>
               <BentoGrid isLive={isLive} videoRef={videoRef} />
-              <DashboardTeleportNotification />
+              <DashboardNotifications />
             </View>
           </DashboardFrame>
         </PlayerProvider>
@@ -68,13 +69,17 @@ export default function LiveDashboard() {
   );
 }
 
-function DashboardTeleportNotification() {
+function DashboardNotifications() {
   const activeTeleport = useLivestreamStore((s) => s.activeTeleport);
-  if (!activeTeleport) return null;
+  const pinnedComment = usePinnedComment();
+  const notificationIds: string[] = [];
+  if (activeTeleport) notificationIds.push("teleport");
+  if (pinnedComment) notificationIds.push("pinned-comment");
+  if (notificationIds.length === 0) return null;
 
   return (
     <View style={[StyleSheet.absoluteFill, { pointerEvents: "box-none" }]}>
-      <StreamNotificationProvider notificationId="teleport" />
+      <StreamNotificationProvider notificationIds={notificationIds} />
     </View>
   );
 }

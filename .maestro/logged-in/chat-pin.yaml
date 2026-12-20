@@ -7,7 +7,7 @@ onFlowComplete:
       env:
         CHAT_PIN_STEP: cleanup
 ---
-# Web counterpart: js/e2e-web/flows/websocket-pins.spec.ts.
+# Web counterparts: websocket-pins.spec.ts and chat-pin-dashboard.spec.ts.
 - runScript:
     file: chat-pin.js
     env:
@@ -42,3 +42,11 @@ onFlowComplete:
 - assertVisible:
     text: ".*: newer pin from chat-pin"
 - takeScreenshot: chat-pin-deleted
+- openLink: "${APP_ID}://live"
+- extendedWaitUntil:
+    visible: "Go to chat"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      text: "(@${ACCOUNT_HANDLE} )?older pin from chat-pin"
+    timeout: 30000

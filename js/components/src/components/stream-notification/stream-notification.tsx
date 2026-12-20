@@ -18,10 +18,12 @@ export function StreamNotificationProvider({
   children = <></>,
   position = "top",
   notificationId,
+  notificationIds = notificationId ? [notificationId] : undefined,
 }: {
   children?: React.ReactNode;
   position?: "top" | "bottom";
   notificationId?: string;
+  notificationIds?: readonly string[];
 }) {
   const [notifications, setNotifications] = useState(
     streamNotificationManager.getAll(),
@@ -33,8 +35,10 @@ export function StreamNotificationProvider({
     return unsubscribe;
   }, []);
 
-  const visible = notificationId
-    ? notifications.filter((notification) => notification.id === notificationId)
+  const visible = notificationIds
+    ? notifications.filter((notification) =>
+        notificationIds.includes(notification.id),
+      )
     : notifications;
 
   return (

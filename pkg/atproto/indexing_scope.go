@@ -67,9 +67,26 @@ func (atsync *ATProtoSynchronizer) indexingDID(ctx context.Context, identifier s
 	return did, nil
 }
 
+// LoggedIn reports whether did may stream without proving its key to its PDS:
+// any account off upstream mode, only a locally logged-in one on it.
+func (atsync *ATProtoSynchronizer) LoggedIn(ctx context.Context, did string) (bool, error) {
+	if !atsync.upstreamMode() {
+		return true, nil
+	}
+	session, err := atsync.StatefulDB.IndexingDID(ctx, did)
+	if err != nil {
+		return false, fmt.Errorf("failed to check local OAuth session: %w", err)
+	}
+	return session != "", nil
+}
+
 // AuthorizeStreamKey makes did indexable like a logged-in account until ctx
-// ends, once did's own PDS lists signingKey in a place.stream.key record.
+// ends, once did's own PDS lists signingKey in a place.stream.key record. It
+// does nothing for a LoggedIn did.
 func (atsync *ATProtoSynchronizer) AuthorizeStreamKey(ctx context.Context, did, signingKey string) error {
+	if loggedIn, err := atsync.LoggedIn(ctx, did); err != nil || loggedIn {
+		return err
+	}
 	parsed, err := syntax.ParseDID(did)
 	if err != nil {
 		return fmt.Errorf("stream key names no DID: %w", err)

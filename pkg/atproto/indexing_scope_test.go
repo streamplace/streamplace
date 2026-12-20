@@ -203,6 +203,13 @@ func TestAuthorizeStreamKeyNeedsPDSRecord(t *testing.T) {
 	require.NotNil(t, key)
 	require.Equal(t, "at://"+did+"/place.stream.key/published", key.URI)
 	require.Equal(t, []string{did}, atsync.streamKeyDIDs(), "the firehose subscribes to it")
+
+	// A logged-in account is indexable already: no proof is asked of its PDS.
+	const loggedIn = "did:plc:cccccccccccccccccccccccc"
+	session := indexingSession(loggedIn, "local.test")
+	require.NoError(t, atsync.StatefulDB.CreateOAuthSession(session.DownstreamDPoPJKT, session))
+	require.NoError(t, atsync.AuthorizeStreamKey(ctx, loggedIn, "did:key:zUnlisted"))
+	require.Equal(t, []string{did}, atsync.streamKeyDIDs())
 }
 
 // Against a real PDS: a proven stream key gets its account backfilled like a

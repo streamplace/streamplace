@@ -32,8 +32,9 @@ local login once that account's PDS lists the key in a `place.stream.key`
 record, checked on every connect. While that request stays open the node
 indexes and subscribes to the account as it would a logged-in one, so the
 stream is pushed pre-live, published once a livestream record exists, and ended
-when the key is revoked; the authorization is never persisted, and the public
-listeners still refuse such a key.
+when the key is revoked; the authorization is never persisted, so a node
+restart ends such an ingest and its client reconnects, and the public listeners
+still refuse such a key.
 
 ## Wire convention
 

@@ -91,7 +91,26 @@ func TestUpstreamStreamKeyProvenByPDS(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, streamKeyOwner, ms.Streamer())
 	require.False(t, notLocal(streamKeyOwner), "segments validate while the ingest request is open")
+	_, err = a.MakeMediaSigner(ctx, key)
+	require.ErrorIs(t, err, atproto.ErrRepoNotLocal, "the hold does not open public ingest")
+
+	// A second request for the account proves the key and holds the account
+	// itself, so it outlives the first.
+	proofs := requests.Load()
+	overlap, doneOverlap := context.WithCancel(ctx)
+	defer doneOverlap()
+	_, err = a.makeMediaSigner(overlap, key, true)
+	require.NoError(t, err)
+	require.Greater(t, requests.Load(), proofs)
+	released := a.ATSync.Bus.Subscribe(atproto.OAuthSessionTopic)
 	done()
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first request's hold was not released")
+	}
+	require.False(t, notLocal(streamKeyOwner), "the second request's segments still validate")
+	doneOverlap()
 	require.Eventually(t, func() bool { return notLocal(streamKeyOwner) }, 5*time.Second, 10*time.Millisecond)
 
 	// A key the PDS does not publish, and the published key under another

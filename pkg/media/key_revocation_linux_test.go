@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/crypto/spkey"
+	"stream.place/streamplace/pkg/ingestframe"
 )
 
 // spawnFakeWorker re-execs the test binary as a worker-shaped process that just
@@ -116,5 +119,50 @@ func TestResumeDetachedWorkerBanContained(t *testing.T) {
 		case <-tick.C:
 			mm.bus.Publish(did, banned) // re-publish until the watcher's subscription is live
 		}
+	}
+}
+
+// A stream key's authorization does not survive a main restart on an upstream
+// node: the resumed worker's first refused segment ends it, so the client's
+// push drops and reconnects instead of stalling.
+func TestResumeDetachedWorkerEndedWhenNotLocal(t *testing.T) {
+	const did = "did:plc:2j2ounbiyi3ftihronlw5qhj"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mm, _ := getStaticTestMediaManager(t)
+	mm.cli.UpstreamStation = "did:web:station.test"
+	priv, _, err := spkey.GenerateStreamKey()
+	require.NoError(t, err)
+	signer, err := spkey.KeyToSigner(priv)
+	require.NoError(t, err)
+	ms, err := MakeMediaSigner(ctx, mm.cli, did, signer, mm.model)
+	require.NoError(t, err)
+	segment := sourceSegmentSignedBy(t, ms.(*MediaSignerLocal), "h264-opus-frag.mp4")
+
+	dir, err := mm.ingestWorkerSocketDir()
+	require.NoError(t, err)
+	worker := spawnFakeWorker(t, did)
+	sockPath := filepath.Join(dir, uuid.NewString()+".sock")
+	ln, err := net.Listen("unix", sockPath)
+	require.NoError(t, err)
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = ingestframe.NewWriter(conn).Segment(segment)
+		<-ctx.Done()
+		conn.Close()
+	}()
+	require.NoError(t, writeWorkerMeta(sockPath, workerMeta{StreamerDID: did, PID: worker.Process.Pid}))
+
+	mm.ResumeDetachedWorkers(ctx)
+	died := make(chan struct{})
+	go func() { _, _ = worker.Process.Wait(); close(died) }()
+	select {
+	case <-died:
+	case <-time.After(15 * time.Second):
+		t.Fatal("resumed worker was not ended after its segment was refused as not local")
 	}
 }

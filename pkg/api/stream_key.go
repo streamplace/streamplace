@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto"
-	"errors"
 	"fmt"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
@@ -68,12 +67,18 @@ func (a *StreamplaceAPI) makeMediaSigner(ctx context.Context, keyStr string, pds
 	did := string(didBytes)
 
 	if did != "" {
-		repo, err := a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
-		if pdsProof && errors.Is(err, atproto.ErrRepoNotLocal) {
-			if err = a.ATSync.AuthorizeStreamKey(ctx, did, pub.DIDKey()); err == nil {
-				repo, err = a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
+		if pdsProof {
+			// Each request holds the account itself, however many overlap.
+			if err := a.ATSync.AuthorizeStreamKey(ctx, did, pub.DIDKey()); err != nil {
+				return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
 			}
+		} else if loggedIn, err := a.ATSync.LoggedIn(ctx, did); err != nil {
+			return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
+		} else if !loggedIn {
+			// Another request's hold makes did indexable, not a public ingest.
+			return nil, fmt.Errorf("could not resolve streamplace key: %w: %s", atproto.ErrRepoNotLocal, did)
 		}
+		repo, err := a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
 		if err != nil {
 			return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
 		}

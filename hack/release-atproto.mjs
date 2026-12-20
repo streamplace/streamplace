@@ -34,7 +34,9 @@ const required = [
   ...["debug", "release"].flatMap((flavor) =>
     ["apk", "aab"].map((ext) => `${nodePrefix}android-${flavor}.${ext}`),
   ),
-  ...["amd64", "arm64"].map((arch) => `${desktopPrefix}linux-${arch}.AppImage`),
+  ...["amd64", "arm64"].flatMap((arch) =>
+    ["AppImage", "deb"].map((ext) => `${desktopPrefix}linux-${arch}.${ext}`),
+  ),
   `${desktopPrefix}windows-amd64.exe`,
   ...["amd64", "arm64"].flatMap((arch) =>
     ["zip", "dmg"].map((ext) => `${desktopPrefix}darwin-${arch}.${ext}`),

@@ -24,7 +24,13 @@ sudo apt update
 sudo apt install streamplace
 ```
 
-This will install the `streamplace` systemd service. To configure it, you will
+The same repository has the Streamplace desktop app:
+
+```shell
+sudo apt install streamplace-desktop
+```
+
+`sudo apt install streamplace` installs the `streamplace` systemd service. To configure it, you will
 want to edit the environment variables at `/etc/streamplace/streamplace.env`. An
 example production env file might look something like this:
 

@@ -151,6 +151,7 @@ test(
         }
         for (const suffix of [
           `linux-${arch}.AppImage`,
+          `linux-${arch}.deb`,
           `darwin-${arch}.zip`,
           `darwin-${arch}.dmg`,
         ]) {

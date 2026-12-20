@@ -170,7 +170,7 @@ export interface AppPasswordAccount {
   password: string;
 }
 
-type Endpoint = "par" | "authorize" | "token" | "revoke";
+type Endpoint = "par" | "authorize" | "token" | "revoke" | "introspect";
 
 interface PushedRequest {
   redirectUri: string;
@@ -184,9 +184,8 @@ const ENDPOINT_FIELDS: [string, Endpoint][] = [
   ["authorization_endpoint", "authorize"],
   ["token_endpoint", "token"],
   ["revocation_endpoint", "revoke"],
+  ["introspection_endpoint", "introspect"],
 ];
-
-const newToken = () => TOKEN_PREFIX + randomBytes(24).toString("base64url");
 
 function jwtExpiryMs(jwt: string): number {
   const payload = JSON.parse(
@@ -292,12 +291,17 @@ export async function simulateAtprotoOAuth(
   const pds = await createAppPasswordSession(account);
   const pdsOrigin = new URL(account.pdsUrl).origin;
   console.log(`${LOG} app-password session for ${pds.handle} (${pds.did})`);
+  // Pages persist tokens across runs; only this account's are re-authenticated.
+  const tokenPrefix = `${TOKEN_PREFIX}${pds.did}.`;
+  const newToken = () => tokenPrefix + randomBytes(24).toString("base64url");
+  const serviceDids = new Map<string, Promise<string>>();
 
   // Keyed by endpoint origin + path.
   const endpoints = new Map<string, { role: Endpoint; issuer: string }>();
   const pushed = new Map<string, PushedRequest>();
-  // Authorization codes and refresh tokens, with the scope they grant.
+  // Codes and refresh tokens, and access tokens, issued here with their scope.
   const grants = new Map<string, string>();
+  const accessTokens = new Map<string, string>();
   // Replies held for requests diverted to BODY_SINK, by request ID.
   const replies = new Map<string, object>();
 
@@ -417,8 +421,10 @@ export async function simulateAtprotoOAuth(
         grants.delete(grant);
         const refreshToken = newToken();
         grants.set(refreshToken, scope);
+        const accessToken = newToken();
+        accessTokens.set(accessToken, scope);
         return json(paused, 200, {
-          access_token: newToken(),
+          access_token: accessToken,
           token_type: "DPoP",
           expires_in: TOKEN_LIFETIME_S,
           refresh_token: refreshToken,
@@ -428,8 +434,45 @@ export async function simulateAtprotoOAuth(
       }
       case "revoke":
         grants.delete(form.get("token") ?? "");
+        accessTokens.delete(form.get("token") ?? "");
         return fulfill(paused, 200, {});
+      case "introspect": {
+        // RFC 7662, or self-introspection by the DPoP Authorization header.
+        const token =
+          form.get("token") ??
+          header(paused.request.headers, "authorization")?.replace(
+            /^DPoP /,
+            "",
+          );
+        const scope = token ? accessTokens.get(token) : undefined;
+        return json(
+          paused,
+          200,
+          scope === undefined
+            ? { active: false }
+            : { active: true, scope, sub: pds.did, iss: issuer },
+        );
+      }
     }
+  };
+
+  // A service's own DID document names the audience it accepts.
+  const serviceDid = (url: URL): Promise<string> => {
+    let did = serviceDids.get(url.origin);
+    if (!did) {
+      did = fetch(`${url.origin}/.well-known/did.json`, {
+        signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
+      })
+        .then((res) => res.json())
+        .catch(() => ({}))
+        .then((doc) =>
+          typeof doc.id === "string"
+            ? doc.id
+            : `did:web:${encodeURIComponent(url.host)}`,
+        );
+      serviceDids.set(url.origin, did);
+    }
+    return did;
   };
 
   // Swaps the simulated DPoP token for the app-password session, or for a
@@ -442,10 +485,7 @@ export async function simulateAtprotoOAuth(
       target = pdsOrigin + url.pathname + url.search;
       bearer = await pds.accessJwt();
     } else {
-      bearer = await pds.serviceAuth(
-        `did:web:${encodeURIComponent(url.host)}`,
-        nsid,
-      );
+      bearer = await pds.serviceAuth(await serviceDid(url), nsid);
     }
     const headers = Object.entries(paused.request.headers)
       .filter(([name]) => !/^(authorization|dpop)$/i.test(name))
@@ -485,7 +525,7 @@ export async function simulateAtprotoOAuth(
       return simulate(paused, url, endpoint.role, endpoint.issuer);
     }
     const auth = header(paused.request.headers, "authorization");
-    if (auth?.startsWith(`DPoP ${TOKEN_PREFIX}`)) {
+    if (auth?.startsWith(`DPoP ${tokenPrefix}`)) {
       return reauthenticate(paused, url);
     }
     return cdp.send("Fetch.continueRequest", { requestId: paused.requestId });

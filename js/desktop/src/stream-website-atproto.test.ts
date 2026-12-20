@@ -73,6 +73,13 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
   await once(pds, "listening");
   t.after(() => pds.close());
   const pdsUrl = `http://127.0.0.1:${(pds.address() as AddressInfo).port}`;
+  const app = createServer((_req, res) => {
+    res.end(JSON.stringify({ id: "did:web:app.test:8443" }));
+  });
+  app.listen(0, "127.0.0.1");
+  await once(app, "listening");
+  t.after(() => app.close());
+  const appUrl = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
 
   const events = new EventEmitter();
   const sent: { method: string; params: any }[] = [];
@@ -89,7 +96,7 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
     password: "app-password",
   });
 
-  const forward = async (url: string) => {
+  const forward = async (url: string, sub = "did:plc:alice") => {
     sent.length = 0;
     events.emit("Fetch.requestPaused", {
       requestId: "1",
@@ -97,7 +104,7 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
         url,
         method: "GET",
         headers: {
-          Authorization: "DPoP atproto-oauth-sim.token",
+          Authorization: `DPoP atproto-oauth-sim.${sub}.token`,
           DPoP: "proof",
           Accept: "application/json",
         },
@@ -107,8 +114,8 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
     const [{ method, params }] = sent;
     assert.equal(method, "Fetch.continueRequest");
     return params as {
-      url: string;
-      headers: { name: string; value: string }[];
+      url?: string;
+      headers?: { name: string; value: string }[];
     };
   };
   const bearer = (token: string) => [
@@ -121,7 +128,7 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
   assert.deepEqual(toPds.headers, bearer(accessJwt));
 
   const repoViaApp = await forward(
-    "https://app.example/xrpc/com.atproto.repo.listRecords?repo=x",
+    `${appUrl}/xrpc/com.atproto.repo.listRecords?repo=x`,
   );
   assert.equal(
     repoViaApp.url,
@@ -130,19 +137,25 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
   assert.deepEqual(repoViaApp.headers, bearer(accessJwt));
 
   const appMethod = await forward(
-    "https://app.example:8443/xrpc/place.stream.server.getSettings",
+    `${appUrl}/xrpc/place.stream.server.getSettings`,
   );
-  assert.equal(
-    appMethod.url,
-    "https://app.example:8443/xrpc/place.stream.server.getSettings",
-  );
+  assert.equal(appMethod.url, `${appUrl}/xrpc/place.stream.server.getSettings`);
   assert.deepEqual(
     appMethod.headers,
     bearer(
       jwt({
-        aud: "did:web:app.example%3A8443",
+        aud: "did:web:app.test:8443",
         lxm: "place.stream.server.getSettings",
       }),
     ),
+  );
+
+  // A token another account's run left in the page is not re-authenticated.
+  assert.deepEqual(
+    await forward(
+      `${pdsUrl}/xrpc/com.atproto.server.getSession`,
+      "did:plc:bob",
+    ),
+    { requestId: "1" },
   );
 });

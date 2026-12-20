@@ -456,20 +456,24 @@ export async function simulateAtprotoOAuth(
     }
   };
 
-  // A service's own DID document names the audience it accepts.
+  // A service's DID document names the audience it accepts (Streamplace keeps
+  // the port's colon literal), but only a did:web for the destination itself.
   const serviceDid = (url: URL): Promise<string> => {
     let did = serviceDids.get(url.origin);
     if (!did) {
+      const fallback = `did:web:${encodeURIComponent(url.host)}`;
       did = fetch(`${url.origin}/.well-known/did.json`, {
         signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
       })
         .then((res) => res.json())
-        .catch(() => ({}))
-        .then((doc) =>
-          typeof doc.id === "string"
-            ? doc.id
-            : `did:web:${encodeURIComponent(url.host)}`,
-        );
+        .then(({ id }) => {
+          const host =
+            typeof id === "string" && id.startsWith("did:web:")
+              ? decodeURIComponent(id.slice("did:web:".length))
+              : undefined;
+          return host === url.host || host === url.hostname ? id : fallback;
+        })
+        .catch(() => fallback);
       serviceDids.set(url.origin, did);
     }
     return did;

@@ -73,13 +73,21 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
   await once(pds, "listening");
   t.after(() => pds.close());
   const pdsUrl = `http://127.0.0.1:${(pds.address() as AddressInfo).port}`;
-  const app = createServer((_req, res) => {
-    res.end(JSON.stringify({ id: "did:web:app.test:8443" }));
-  });
-  app.listen(0, "127.0.0.1");
-  await once(app, "listening");
-  t.after(() => app.close());
-  const appUrl = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  // Serves a DID document whose id is `claim(host)`.
+  const service = async (claim: (host: string) => string) => {
+    let host = "";
+    const server = createServer((_req, res) => {
+      res.end(JSON.stringify({ id: claim(host) }));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => server.close());
+    host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+    return { url: `http://${host}`, host };
+  };
+  const app = await service((host) => `did:web:${host}`);
+  const appUrl = app.url;
+  const impostor = await service(() => app.url.replace("http://", "did:web:"));
 
   const events = new EventEmitter();
   const sent: { method: string; params: any }[] = [];
@@ -144,7 +152,21 @@ test("simulated tokens are swapped for app-password or service-auth credentials"
     appMethod.headers,
     bearer(
       jwt({
-        aud: "did:web:app.test:8443",
+        aud: `did:web:${app.host}`,
+        lxm: "place.stream.server.getSettings",
+      }),
+    ),
+  );
+
+  // A service claiming another service's DID gets a token for its own host.
+  const claimed = await forward(
+    `${impostor.url}/xrpc/place.stream.server.getSettings`,
+  );
+  assert.deepEqual(
+    claimed.headers,
+    bearer(
+      jwt({
+        aud: `did:web:${encodeURIComponent(impostor.host)}`,
         lxm: "place.stream.server.getSettings",
       }),
     ),

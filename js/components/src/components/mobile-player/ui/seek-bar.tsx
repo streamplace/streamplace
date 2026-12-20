@@ -318,6 +318,7 @@ export function SeekBar({
   };
 
   const pan = usePanGesture({
+    enabled: visible,
     runOnJS: true,
     minDistance: Platform.OS === "web" ? 0 : undefined,
     onBegin: (e) => {
@@ -338,6 +339,7 @@ export function SeekBar({
   });
 
   const tap = useTapGesture({
+    enabled: visible,
     runOnJS: true,
     onDeactivate: (e) => {
       if (!e.canceled) commitSeek(timeAt(e.x));
@@ -346,6 +348,7 @@ export function SeekBar({
   });
 
   const hover = useHoverGesture({
+    enabled: visible,
     runOnJS: true,
     onBegin: (e) => {
       setHoverX(e.x);

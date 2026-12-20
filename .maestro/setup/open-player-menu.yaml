@@ -4,7 +4,7 @@ appId: ${APP_ID}
     maxRetries: 3
     commands:
       - tapOn:
-          point: 50%,20%
+          point: 50%,15%
       # On the CI Pixel 6, an ID lookup can outlast the controls' 3s timeout.
       - runFlow:
           when:
@@ -28,7 +28,7 @@ appId: ${APP_ID}
                     id: "player-menu"
                 commands:
                   - tapOn:
-                      point: 50%,20%
+                      point: 50%,15%
             - tapOn:
                 id: "player-menu"
       - extendedWaitUntil:

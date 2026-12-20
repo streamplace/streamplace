@@ -536,3 +536,39 @@ it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or during pre
   });
   expect(container.children).toHaveLength(0);
 });
+
+it("disables pan, tap, and hover gestures when controls are hidden", async () => {
+  await act(async () =>
+    root.render(
+      <PlayerContext.Provider
+        value={{
+          players: { recording: store },
+          createPlayer: () => "recording",
+          removePlayer() {},
+        }}
+      >
+        <SeekBar visible={false} />
+      </PlayerContext.Provider>,
+    ),
+  );
+  expect(native.gestures.pan.enabled).toBe(false);
+  expect(native.gestures.tap.enabled).toBe(false);
+  expect(native.gestures.hover.enabled).toBe(false);
+
+  await act(async () =>
+    root.render(
+      <PlayerContext.Provider
+        value={{
+          players: { recording: store },
+          createPlayer: () => "recording",
+          removePlayer() {},
+        }}
+      >
+        <SeekBar visible={true} />
+      </PlayerContext.Provider>,
+    ),
+  );
+  expect(native.gestures.pan.enabled).toBe(true);
+  expect(native.gestures.tap.enabled).toBe(true);
+  expect(native.gestures.hover.enabled).toBe(true);
+});

@@ -675,6 +675,7 @@ export function MobileUi({
                 style={[layout.flex.column, w.percent[100]]}
               >
                 <PlayerUI.SeekBar
+                  visible={controlsInteractive}
                   onScrubbingChange={(active) => {
                     setScrubbing(active);
                     if (!active) resetFadeTimer();

@@ -77,6 +77,22 @@ func (state *StatefulDB) HasSession(did string) bool {
 	return err == nil && session != nil
 }
 
+// HasReadySession reports whether statedb holds a completed, non-revoked OAuth
+// session for did that can authenticate upstream writes.
+func (state *StatefulDB) HasReadySession(did string) bool {
+	var sessions []oatproxy.OAuthSession
+	if err := state.DB.Where("repo_did = ? AND revoked_at IS NULL", did).Order("updated_at DESC").Find(&sessions).Error; err != nil {
+		return false
+	}
+	for i := range sessions {
+		status := sessions[i].Status()
+		if (status == oatproxy.OAuthSessionStateReady || status == oatproxy.OAuthSessionStateReadyUpstream) && sessions[i].UpstreamAccessToken != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // ErrNoSessionWithScope means the user has valid sessions, but none of them
 // was granted the required scope — i.e. they declined those permissions on
 // every device they're logged in on.

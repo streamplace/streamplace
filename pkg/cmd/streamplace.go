@@ -358,6 +358,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			RedirectURIs: []string{
 				fmt.Sprintf("%s/login", cli.OwnPublicURL()),
 				fmt.Sprintf("%s/api/app-return", cli.OwnPublicURL()),
+				fmt.Sprintf("%s/app-return/connect", cli.OwnPublicURL()),
 			},
 		}
 	} else {
@@ -368,6 +369,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			RedirectURIs: []string{
 				fmt.Sprintf("https://%s/login", cli.BroadcasterHost),
 				fmt.Sprintf("https://%s/api/app-return", cli.BroadcasterHost),
+				fmt.Sprintf("https://%s/app-return/connect", cli.BroadcasterHost),
 			},
 		}
 	}

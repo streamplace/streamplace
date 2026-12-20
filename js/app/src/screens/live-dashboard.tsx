@@ -81,7 +81,7 @@ function DashboardNotifications({ streamerDid }: { streamerDid: string }) {
   if (!activeTeleport && !pinnedComment) return null;
 
   return (
-    <View style={[StyleSheet.absoluteFill, { pointerEvents: "box-none" }]}>
+    <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
       {pinnedComment && (
         <View
           testID="dashboard-pinned-comment"

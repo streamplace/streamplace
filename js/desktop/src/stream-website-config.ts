@@ -5,6 +5,11 @@ export const DEFAULT_FPS = 30;
 export const DEFAULT_BITRATE_KBPS = 6000;
 export const DEFAULT_PARTITION = "persist:stream-website";
 
+export interface AtprotoCredentials {
+  handle: string;
+  password: string;
+}
+
 export interface StreamWebsiteConfig {
   url: string;
   whipUrl: string;
@@ -15,6 +20,7 @@ export interface StreamWebsiteConfig {
   bitrateKbps: number;
   showWindow: boolean;
   partition: string;
+  atproto?: AtprotoCredentials;
 }
 
 export interface RawStreamWebsiteOptions {
@@ -27,6 +33,8 @@ export interface RawStreamWebsiteOptions {
   bitrate: string;
   showWindow: boolean;
   partition: string;
+  atprotoHandle?: string;
+  atprotoPassword?: string;
 }
 
 function parseHttpUrl(raw: string, flagName: string): URL {
@@ -87,6 +95,19 @@ export function parseStreamWebsiteConfig(
       "--stream-key (or SP_STREAM_KEY) is required when using --stream-website",
     );
   }
+  const rawHandle =
+    opts.atprotoHandle?.trim().replace(/^@/, "").toLowerCase() ?? "";
+  const rawPassword = opts.atprotoPassword ?? "";
+  if (rawHandle && !rawPassword) {
+    throw new Error(
+      "--atproto-password (or --atproto-password-file / SP_ATPROTO_PASSWORD) is required when using --atproto-handle",
+    );
+  }
+  if (rawPassword && !rawHandle) {
+    throw new Error(
+      "--atproto-handle (or SP_ATPROTO_HANDLE) is required when using --atproto-password",
+    );
+  }
   return {
     url: targetUrl,
     whipUrl,
@@ -97,6 +118,9 @@ export function parseStreamWebsiteConfig(
     bitrateKbps: parsePositiveInt(opts.bitrate, "--bitrate", 250, 50000),
     showWindow: opts.showWindow,
     partition: opts.partition,
+    ...(rawHandle
+      ? { atproto: { handle: rawHandle, password: rawPassword } }
+      : {}),
   };
 }
 
@@ -162,8 +186,12 @@ export function forceStereoOpusSdp(sdp: string): string {
 export function redactArgsForLog(
   args: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (typeof args["stream-key"] === "string" && args["stream-key"].length > 0) {
-    return { ...args, "stream-key": "[redacted]" };
+  let next = args;
+  for (const key of ["stream-key", "atproto-password"]) {
+    if (typeof next[key] === "string" && next[key].length > 0) {
+      if (next === args) next = { ...args };
+      next[key] = "[redacted]";
+    }
   }
-  return args;
+  return next;
 }

@@ -132,12 +132,58 @@ test("forceStereoOpusSdp inserts fmtp line when Opus has none", () => {
   );
 });
 
-test("redactArgsForLog redacts stream-key without mutating input", () => {
+test("redactArgsForLog redacts stream-key and atproto-password without mutating input", () => {
   const input = {
     "stream-website": "https://example.com",
     "stream-key": "super-secret",
+    "atproto-password": "pds-password",
   };
   const redacted = redactArgsForLog(input);
   assert.equal(redacted["stream-key"], "[redacted]");
+  assert.equal(redacted["atproto-password"], "[redacted]");
   assert.equal(input["stream-key"], "super-secret");
+  assert.equal(input["atproto-password"], "pds-password");
+});
+
+test("parseStreamWebsiteConfig validates optional ATProto credentials", () => {
+  const base = {
+    url: "https://example.com/livestream",
+    whipEndpoint: DEFAULT_WHIP_ENDPOINT,
+    streamKey: "test-key",
+    width: String(DEFAULT_WIDTH),
+    height: String(DEFAULT_HEIGHT),
+    fps: String(DEFAULT_FPS),
+    bitrate: String(DEFAULT_BITRATE_KBPS),
+    showWindow: false,
+    partition: DEFAULT_PARTITION,
+  };
+
+  assert.equal(parseStreamWebsiteConfig(base).atproto, undefined);
+
+  assert.deepEqual(
+    parseStreamWebsiteConfig({
+      ...base,
+      atprotoHandle: "  @SideChannel.iameli.xyz ",
+      atprotoPassword: "pw",
+    }).atproto,
+    { handle: "sidechannel.iameli.xyz", password: "pw" },
+  );
+
+  assert.throws(
+    () =>
+      parseStreamWebsiteConfig({
+        ...base,
+        atprotoHandle: "sidechannel.iameli.xyz",
+      }),
+    /--atproto-password/,
+  );
+
+  assert.throws(
+    () =>
+      parseStreamWebsiteConfig({
+        ...base,
+        atprotoPassword: "pw",
+      }),
+    /--atproto-handle/,
+  );
 });

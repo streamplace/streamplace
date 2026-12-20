@@ -1,6 +1,10 @@
 import { app, BrowserWindow, ipcMain, session } from "electron";
 import type { CaptureConfig, CaptureLogLevel } from "./capture-bridge";
 import getEnv from "./env";
+import {
+  prepareTargetWithAtproto,
+  type AtprotoOAuthSessionHandle,
+} from "./stream-website-atproto";
 import type { StreamWebsiteConfig } from "./stream-website-config";
 
 const CAPTURER_PARTITION = "stream-website-capturer";
@@ -46,6 +50,7 @@ export async function runStreamWebsite(
     },
   );
 
+  const useOffscreen = !config.showWindow;
   const targetWindow = new BrowserWindow({
     width: config.width,
     height: config.height,
@@ -61,10 +66,18 @@ export async function runStreamWebsite(
       sandbox: true,
       nodeIntegration: false,
       backgroundThrottling: false,
+      // Hidden OS windows stop receiving compositor BeginFrame callbacks on
+      // Wayland/macOS after their first paint; offscreen mode drives Viz with
+      // its own frame clock at `config.fps` while remaining invisible.
+      ...(useOffscreen && { offscreen: true }),
     },
   });
   targetWindow.removeMenu();
   targetWindow.setContentSize(config.width, config.height);
+  if (useOffscreen) {
+    targetWindow.webContents.setFrameRate(config.fps);
+    targetWindow.webContents.startPainting();
+  }
 
   if (!config.showWindow) {
     targetWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -81,11 +94,27 @@ export async function runStreamWebsite(
     );
   });
 
+  let atprotoSession: AtprotoOAuthSessionHandle | undefined;
   console.log(
-    `[stream-website] loading ${config.url} (${config.width}x${config.height}@${config.fps}fps -> ${config.whipUrl})`,
+    `[stream-website] preparing ${config.url} (${config.width}x${config.height}@${config.fps}fps -> ${config.whipUrl})`,
   );
-  await targetWindow.loadURL(config.url);
-  console.log("[stream-website] target page loaded");
+  try {
+    if (config.atproto) {
+      atprotoSession = await prepareTargetWithAtproto(
+        targetWindow,
+        config.url,
+        config.atproto,
+      );
+    } else {
+      await targetWindow.loadURL(config.url);
+    }
+  } catch (err) {
+    if (!targetWindow.isDestroyed()) {
+      targetWindow.destroy();
+    }
+    throw err;
+  }
+  console.log("[stream-website] target page ready");
 
   const capturerSession = session.fromPartition(CAPTURER_PARTITION);
   let captureWindow: BrowserWindow | null = null;
@@ -155,6 +184,7 @@ export async function runStreamWebsite(
         await deleteWhipResource(resourceToDelete, config.streamKey);
       }
 
+      atprotoSession?.dispose();
       if (captureWindow && !captureWindow.isDestroyed()) {
         captureWindow.destroy();
       }

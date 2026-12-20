@@ -1,4 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell, Tray } from "electron";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import "source-map-support/register";
 import { generatePrivateKey } from "viem/accounts";
@@ -108,6 +111,15 @@ if (require("electron-squirrel-startup")) {
         type: "string",
         default: DEFAULT_PARTITION,
       },
+      "atproto-handle": {
+        type: "string",
+      },
+      "atproto-password": {
+        type: "string",
+      },
+      "atproto-password-file": {
+        type: "string",
+      },
     },
   });
   const path = args.path;
@@ -124,6 +136,9 @@ if (require("electron-squirrel-startup")) {
   const bitrate = args.bitrate;
   const showWebsiteWindow = args["show-window"];
   const partition = args.partition;
+  const atprotoHandle = args["atproto-handle"];
+  const atprotoPassword = args["atproto-password"];
+  const atprotoPasswordFile = args["atproto-password-file"];
   if (
     typeof path !== "string" ||
     typeof hidden !== "boolean" ||
@@ -138,7 +153,11 @@ if (require("electron-squirrel-startup")) {
     typeof fps !== "string" ||
     typeof bitrate !== "string" ||
     typeof showWebsiteWindow !== "boolean" ||
-    typeof partition !== "string"
+    typeof partition !== "string" ||
+    (atprotoHandle !== undefined && typeof atprotoHandle !== "string") ||
+    (atprotoPassword !== undefined && typeof atprotoPassword !== "string") ||
+    (atprotoPasswordFile !== undefined &&
+      typeof atprotoPasswordFile !== "string")
   ) {
     throw new TypeError("Invalid Streamplace Desktop command-line options");
   }
@@ -203,6 +222,16 @@ if (require("electron-squirrel-startup")) {
           // Exit is controlled explicitly by runStreamWebsite.
         });
         try {
+          const expandedPasswordFile = atprotoPasswordFile
+            ? atprotoPasswordFile.startsWith("~/")
+              ? join(homedir(), atprotoPasswordFile.slice(2))
+              : atprotoPasswordFile
+            : undefined;
+          const resolvedAtprotoPassword =
+            atprotoPassword ??
+            (expandedPasswordFile
+              ? readFileSync(expandedPasswordFile, "utf8").replace(/\r?\n$/, "")
+              : process.env.SP_ATPROTO_PASSWORD);
           const config = parseStreamWebsiteConfig({
             url: streamWebsite,
             whipEndpoint,
@@ -213,6 +242,8 @@ if (require("electron-squirrel-startup")) {
             bitrate,
             showWindow: showWebsiteWindow,
             partition,
+            atprotoHandle: atprotoHandle ?? process.env.SP_ATPROTO_HANDLE,
+            atprotoPassword: resolvedAtprotoPassword,
           });
           const exitCode = await runStreamWebsite(config);
           app.exit(exitCode);

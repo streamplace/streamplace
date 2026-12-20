@@ -45,9 +45,12 @@ test("the live dashboard keeps an existing pin when returning from chat", async 
     await expect(banner).toContainText(text);
     await goToChat.click();
     await expect(page).toHaveURL(/\/chat-popout\//);
-    await expect(page.getByText(text, { exact: true })).toBeVisible();
+    await expect(
+      page.getByTestId("chat-list").getByText(text, { exact: true }),
+    ).toBeVisible();
     await page.goBack();
     await expect(goToChat).toBeVisible();
+    await expect(banner).toBeVisible();
     await expect(banner).toContainText(text);
     await account.remove(pinCollection, pin.uri);
     await expect(banner).toBeHidden();

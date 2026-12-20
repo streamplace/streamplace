@@ -17,6 +17,7 @@ import (
 	"github.com/slok/go-http-metrics/middleware"
 	echomiddleware "github.com/slok/go-http-metrics/middleware/echo"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
+	"golang.org/x/sync/singleflight"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
@@ -40,6 +41,8 @@ type Server struct {
 	LiveUsersCache  *cache.Cache
 	GameSearchCache *cache.Cache
 	ScoreCache      *cache.Cache
+	accountDates    *cache.Cache
+	accountLookups  singleflight.Group
 	ATSync          *atproto.ATProtoSynchronizer
 	statefulDB      *statedb.StatefulDB
 	sessionKeyCache atomic.Pointer[[]byte]
@@ -105,6 +108,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
 		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
 		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
+		accountDates:    cache.New(24*time.Hour, time.Hour),
 		ATSync:          atsync,
 		statefulDB:      statefulDB,
 		bus:             bus,

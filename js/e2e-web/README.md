@@ -307,8 +307,9 @@ dashboard publishes it", then:
 3. checks from a separate anonymous context that the station answers the
    playlist 404 and lists no live user;
 4. fills the title and presses Start Livestream on the station dashboard;
-5. waits for the anonymous view to turn public and the station to post the
-   account's `app.bsky.actor.status` pointing at itself;
+5. waits for the moderation feed and public playlist, checks the station posts
+   the account's `app.bsky.actor.status`, and confirms the new account stays
+   off the station's home page;
 6. plays it over WebRTC and HLS with real frames, and requires the harness log
    to show no encoder restart in between ("test stream ended, restarting");
 7. requires the local node's own feed to list it, then logs out of the local node

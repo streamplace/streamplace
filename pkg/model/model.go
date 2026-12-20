@@ -123,6 +123,7 @@ type Model interface {
 	UpsertRelayCursor(host string, cursor int64, lastEventTime int64) error
 
 	CreateLabel(label *Label) error
+	VerifiedAccounts(ctx context.Context, dids, labelers []string, now time.Time) ([]string, error)
 	GetActiveLabels(uri string) ([]*comatproto.LabelDefs_Label, error)
 
 	UpdateBroadcastOrigin(ctx context.Context, origin placestream.BroadcastOrigin, aturi syntax.ATURI) error

@@ -59,6 +59,19 @@ by `/.well-known/atproto-did` on all node hosts, including the broadcaster host
 in a multi-node cluster. Without an override, discovery returns the host-specific
 `did:web` identity. This does not change the node's repository DIDs or DID documents.
 
+### Front page visibility
+
+By default, accounts must be at least 24 hours old to appear in the ranked live
+feed. Set `SP_FRONT_PAGE_MIN_AGE` (or `--front-page-min-age`) to a duration such
+as `48h`, or to `0` to disable the check. Direct stream links and the chronological
+moderation feed remain available.
+
+The station checks the first operation in the PLC directory's audit log. Accounts
+with unknown creation times, including `did:web` accounts, stay off the front page.
+An active `verified` label on the account DID from any labeler in `SP_LABELERS`
+bypasses the age check. Labels on individual records do not qualify. Verification
+does not override `!hide`.
+
 ### Reusing a former PDS hostname
 
 A Streamplace node does not host the accounts from a PDS that previously ran at

@@ -127,24 +127,8 @@ func (m *DBModel) GetLatestLivestreams(limit int, before *time.Time, dids []stri
 		Select("livestreams.*").
 		Joins("JOIN (?) as sq ON livestreams.repo_did = sq.repo_did AND livestreams.created_at = sq.max_created_at", subQuery).
 		Where("livestreams.repo_did IN ?", dids).
-		// exclude livestreams with !hide label on the record
-		Where("NOT EXISTS (?)",
-			m.DB.Table("labels").
-				Select("1").
-				Where("labels.uri = livestreams.uri").
-				Where("labels.val = ?", "!hide").
-				Where("labels.neg = ?", false).
-				Where("(labels.exp IS NULL OR labels.exp > ?)", now),
-		).
-		// exclude livestreams with !hide label on the user
-		Where("NOT EXISTS (?)",
-			m.DB.Table("labels").
-				Select("1").
-				Where("labels.uri = livestreams.repo_did").
-				Where("labels.val = ?", "!hide").
-				Where("labels.neg = ?", false).
-				Where("(labels.exp IS NULL OR labels.exp > ?)", now),
-		)
+		Where("NOT EXISTS (?)", m.activeLabels(now).Select("1").
+			Where("labels.uri IN (livestreams.uri, livestreams.repo_did) AND labels.val = ?", "!hide"))
 
 	if before != nil {
 		mainQuery = mainQuery.Where("livestreams.created_at < ?", *before)

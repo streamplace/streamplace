@@ -43,7 +43,7 @@ tags:
     visible:
       text: "Update Livestream!"
     timeout: 30000
-# The local feed lists it too. Relaunching refetches it past the feed cache.
+# The local node opts out of the age check. The station hides the new account.
 - retry:
     maxRetries: 3
     commands:

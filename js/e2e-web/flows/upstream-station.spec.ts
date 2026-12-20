@@ -273,7 +273,10 @@ function publicStatus(
     const playlist = await fetch(
       `/xrpc/place.stream.playback.getLivePlaylist?streamer=${encodeURIComponent(did)}`,
     );
-    const live = await fetch("/xrpc/place.stream.live.getLiveUsers?limit=50");
+    const live = await fetch(
+      "/xrpc/place.stream.live.getLiveUsers?limit=50&sort=latest",
+    );
+    if (!live.ok) throw new Error(`getLiveUsers: HTTP ${live.status}`);
     return {
       playlist: playlist.status,
       listed: JSON.stringify(await live.json()).includes(did),
@@ -380,7 +383,7 @@ test("upstream-station: a pre-live source stays private on the station until the
     ).toBe(0);
 
     // The same encoder session goes public: the record reaches the local
-    // node, which signs published segments, and the station lists them.
+    // node, which signs published segments, and the moderation feed lists them.
     await expect
       .poll(() => publicStatus(viewer), {
         timeout: 120_000,
@@ -403,6 +406,18 @@ test("upstream-station: a pre-live source stays private on the station until the
         status: "app.bsky.actor.status#live",
         host: new URL(STATION).hostname,
       });
+    // A different limit avoids the home feed's cached pre-live response.
+    const ranked = await viewer.evaluate(async () => {
+      const res = await fetch("/xrpc/place.stream.live.getLiveUsers?limit=10");
+      if (!res.ok) throw new Error(`getLiveUsers: HTTP ${res.status}`);
+      return (await res.json()).streams ?? [];
+    });
+    expect(ranked).toHaveLength(0);
+    await viewer.goto(`${STATION}/`);
+    await expect(
+      viewer.getByText("No one is streaming right now"),
+    ).toBeVisible();
+    await expect(viewer.getByTestId("home-stream-card")).toHaveCount(0);
     await viewer.goto(`${STATION}/${DID}`);
     await expectPlaying(viewer);
     expect(await isWebRtc(viewer)).toBe(true);
@@ -418,7 +433,7 @@ test("upstream-station: a pre-live source stays private on the station until the
       restarts,
     );
 
-    // The Desktop node's own feed lists it too.
+    // The Desktop node opts out of the age check and lists the same account.
     await page.goto(`${LOCAL}/`);
     await expect(page.getByTestId("home-stream-card").first()).toBeVisible({
       timeout: 90_000,

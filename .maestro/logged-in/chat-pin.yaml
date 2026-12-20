@@ -50,3 +50,21 @@ onFlowComplete:
     visible:
       text: "(@${ACCOUNT_HANDLE} )?older pin from chat-pin"
     timeout: 30000
+- tapOn: "Go to chat"
+- extendedWaitUntil:
+    visible:
+      id: "popout-chat-back"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      text: "(@${ACCOUNT_HANDLE} )?older pin from chat-pin"
+    timeout: 30000
+- tapOn:
+    id: "popout-chat-back"
+- extendedWaitUntil:
+    visible: "Go to chat"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      text: "(@${ACCOUNT_HANDLE} )?older pin from chat-pin"
+    timeout: 30000

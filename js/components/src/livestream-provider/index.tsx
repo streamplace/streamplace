@@ -21,11 +21,13 @@ export function LivestreamProvider({
   src,
   onTeleport,
   ignoreOuterContext = false,
+  publishPinnedComment = true,
 }: {
   children: React.ReactNode;
   src: string;
   onTeleport?: (targetHandle: string, targetDID: string) => void;
   ignoreOuterContext?: boolean;
+  publishPinnedComment?: boolean;
 }) {
   const context = useContext(LivestreamContext);
   const store = useRef(makeLivestreamStore()).current;
@@ -40,7 +42,11 @@ export function LivestreamProvider({
   (window as any).livestreamStore = store;
   return (
     <LivestreamContext.Provider value={{ store: store }}>
-      <LivestreamPoller src={src} onTeleport={onTeleport}>
+      <LivestreamPoller
+        src={src}
+        onTeleport={onTeleport}
+        publishPinnedComment={publishPinnedComment}
+      >
         {children}
       </LivestreamPoller>
     </LivestreamContext.Provider>
@@ -179,16 +185,18 @@ export function LivestreamPoller({
   children,
   src,
   onTeleport,
+  publishPinnedComment = true,
 }: {
   children: React.ReactNode;
   src: string;
+  publishPinnedComment?: boolean;
   onTeleport?: (targetHandle: string, targetDID: string) => void;
 }) {
   return (
     <>
       <WebsocketWatcher src={src} />
       <TeleportWatcher onTeleport={onTeleport} />
-      <PinnedCommentWatcher />
+      {publishPinnedComment && <PinnedCommentWatcher />}
       {children}
     </>
   );

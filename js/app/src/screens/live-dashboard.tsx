@@ -1,10 +1,14 @@
 import { useRoute } from "@react-navigation/native";
 import {
+  getStoreFromContext,
   LivestreamProvider,
+  PinnedCommentNotification,
   PlayerProvider,
   StreamNotificationProvider,
   useLivestreamStore,
   usePinnedComment,
+  useUnpinChatMessage,
+  zero,
 } from "@streamplace/components";
 import BentoGrid from "components/live-dashboard/bento-grid";
 import Loading from "components/loading/loading";
@@ -49,7 +53,7 @@ export default function LiveDashboard() {
   }
 
   return (
-    <LivestreamProvider src={userProfile.did}>
+    <LivestreamProvider src={userProfile.did} publishPinnedComment={false}>
       <VideoElementProvider videoElement={videoElement}>
         <PlayerProvider>
           <DashboardFrame
@@ -60,7 +64,7 @@ export default function LiveDashboard() {
           >
             <View style={styles.fill}>
               <BentoGrid isLive={isLive} videoRef={videoRef} />
-              <DashboardNotifications />
+              <DashboardNotifications streamerDid={userProfile.did} />
             </View>
           </DashboardFrame>
         </PlayerProvider>
@@ -69,17 +73,42 @@ export default function LiveDashboard() {
   );
 }
 
-function DashboardNotifications() {
+function DashboardNotifications({ streamerDid }: { streamerDid: string }) {
+  const store = getStoreFromContext();
   const activeTeleport = useLivestreamStore((s) => s.activeTeleport);
   const pinnedComment = usePinnedComment();
-  const notificationIds: string[] = [];
-  if (activeTeleport) notificationIds.push("teleport");
-  if (pinnedComment) notificationIds.push("pinned-comment");
-  if (notificationIds.length === 0) return null;
+  const unpin = useUnpinChatMessage();
+  if (!activeTeleport && !pinnedComment) return null;
 
   return (
     <View style={[StyleSheet.absoluteFill, { pointerEvents: "box-none" }]}>
-      <StreamNotificationProvider notificationIds={notificationIds} />
+      {pinnedComment && (
+        <View
+          testID="dashboard-pinned-comment"
+          style={[zero.px[4], zero.pt[4]]}
+          pointerEvents="box-none"
+        >
+          <PinnedCommentNotification
+            key={pinnedComment.uri}
+            pinnedComment={pinnedComment}
+            onDismiss={() => {
+              store.setState((state) =>
+                state.pinnedComment?.uri === pinnedComment.uri
+                  ? { pinnedComment: null }
+                  : state,
+              );
+            }}
+            onUnpin={() => {
+              unpin(pinnedComment.uri, streamerDid).catch((error) => {
+                console.error("Failed to unpin:", error);
+              });
+            }}
+          />
+        </View>
+      )}
+      {activeTeleport && (
+        <StreamNotificationProvider notificationId="teleport" />
+      )}
     </View>
   );
 }

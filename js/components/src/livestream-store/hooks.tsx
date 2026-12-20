@@ -325,17 +325,15 @@ export const useUnpinChatMessage = () => {
         collection: "place.stream.chat.pinnedRecord",
         rkey,
       });
-      // Optimistically clear the pinned comment
-      store.setState({ pinnedComment: null });
-      return;
+    } else {
+      await agent.client.call(place.stream.moderation.deletePin, {
+        streamer: streamerDID as any,
+        pinUri: pinUri as any,
+      } as any);
     }
 
-    // Otherwise, use delegated moderation endpoint
-    await agent.client.call(place.stream.moderation.deletePin, {
-      streamer: streamerDID as any,
-      pinUri: pinUri as any,
-    } as any);
-    // Optimistically clear the pinned comment
-    store.setState({ pinnedComment: null });
+    store.setState((state) =>
+      state.pinnedComment?.uri === pinUri ? { pinnedComment: null } : state,
+    );
   };
 };

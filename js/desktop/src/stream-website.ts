@@ -2,8 +2,8 @@ import { app, BrowserWindow, ipcMain, session } from "electron";
 import type { CaptureConfig, CaptureLogLevel } from "./capture-bridge";
 import getEnv from "./env";
 import {
-  prepareTargetWithAtproto,
-  type AtprotoOAuthSessionHandle,
+  resolveAtprotoIdentity,
+  simulateAtprotoOAuth,
 } from "./stream-website-atproto";
 import type { StreamWebsiteConfig } from "./stream-website-config";
 
@@ -94,20 +94,30 @@ export async function runStreamWebsite(
     );
   });
 
-  let atprotoSession: AtprotoOAuthSessionHandle | undefined;
   console.log(
     `[stream-website] preparing ${config.url} (${config.width}x${config.height}@${config.fps}fps -> ${config.whipUrl})`,
   );
   try {
     if (config.atproto) {
-      atprotoSession = await prepareTargetWithAtproto(
-        targetWindow,
-        config.url,
-        config.atproto,
+      const { pdsUrl } = await resolveAtprotoIdentity(config.atproto.handle);
+      const dbg = targetWindow.webContents.debugger;
+      dbg.attach("1.3");
+      await simulateAtprotoOAuth(
+        {
+          send: (method, params) => dbg.sendCommand(method, params),
+          on: (event, listener) =>
+            dbg.on("message", (_e, method, params) => {
+              if (method === event) listener(params);
+            }),
+        },
+        {
+          pdsUrl,
+          identifier: config.atproto.handle,
+          password: config.atproto.password,
+        },
       );
-    } else {
-      await targetWindow.loadURL(config.url);
     }
+    await targetWindow.loadURL(config.url);
   } catch (err) {
     if (!targetWindow.isDestroyed()) {
       targetWindow.destroy();
@@ -184,7 +194,6 @@ export async function runStreamWebsite(
         await deleteWhipResource(resourceToDelete, config.streamKey);
       }
 
-      atprotoSession?.dispose();
       if (captureWindow && !captureWindow.isDestroyed()) {
         captureWindow.destroy();
       }

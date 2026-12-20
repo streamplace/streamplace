@@ -1,14 +1,15 @@
-import type { BrowserWindow, WebContents } from "electron";
+import { randomBytes } from "node:crypto";
 import { resolveTxt } from "node:dns/promises";
-import type { AtprotoCredentials } from "./stream-website-config";
 
 const DID_RE = /^did:[a-z0-9]+:[a-zA-Z0-9._:%-]+$/;
 const RESOLVE_TIMEOUT_MS = 10_000;
-const NAV_TIMEOUT_MS = 30_000;
-const OAUTH_SETTLE_WAIT_MS = 4_000;
-const OAUTH_ROUNDTRIP_TIMEOUT_MS = 60_000;
-const OAUTH_RETURN_PATH_TIMEOUT_MS = 15_000;
-const MAX_CONSECUTIVE_PDS_ACTIONS = 10;
+const TOKEN_PREFIX = "atproto-oauth-sim.";
+// Simulated tokens stay valid; refreshing them would need AS metadata the page may have cached.
+const TOKEN_LIFETIME_S = 30 * 24 * 60 * 60;
+const LOG = "[stream-website:atproto]";
+// Electron crashes fulfilling a request that still carries its body. Such
+// requests are sent here first (Chromium refuses port 1) and answered once they fail.
+const BODY_SINK = "http://127.0.0.1:1/";
 
 export interface ResolvedAtprotoIdentity {
   handle: string;
@@ -60,21 +61,6 @@ export function extractPdsUrlFromDidDoc(doc: unknown): string | undefined {
     }
   }
   return undefined;
-}
-
-export function isPdsAuthorizeUrl(
-  urlString: string,
-  pdsOrigin: string,
-): boolean {
-  try {
-    const parsed = new URL(urlString);
-    return (
-      parsed.origin === pdsOrigin &&
-      parsed.pathname.startsWith("/oauth/authorize")
-    );
-  } catch {
-    return false;
-  }
 }
 
 async function resolveHandleToDid(handle: string): Promise<string> {
@@ -154,505 +140,370 @@ export async function resolveAtprotoIdentity(
   return { handle, did, pdsUrl };
 }
 
-function waitForNextLoad(
-  wc: WebContents,
-  timeoutMs: number,
-  label: string,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`Timed out waiting for ${label}`));
-    }, timeoutMs);
+// The subset of a Chrome DevTools Protocol session the simulator drives:
+// Electron's webContents.debugger in the app, Playwright's CDPSession in e2e.
+export interface CdpSession {
+  send(method: string, params?: object): Promise<any>;
+  on(
+    event: "Fetch.requestPaused",
+    listener: (event: PausedRequest) => void,
+  ): unknown;
+}
 
-    const onFinish = () => {
-      cleanup();
-      resolve();
-    };
+export interface PausedRequest {
+  requestId: string;
+  request: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    hasPostData?: boolean;
+    postData?: string;
+    postDataEntries?: { bytes?: string }[];
+  };
+  responseStatusCode?: number;
+  responseErrorReason?: string;
+}
 
-    const onFail = (
-      _event: Electron.Event,
-      errorCode: number,
-      errorDescription: string,
-      validatedURL: string,
-      isMainFrame: boolean,
-    ) => {
-      if (!isMainFrame || errorCode === -3) return;
-      cleanup();
-      reject(
-        new Error(
-          `Navigation failed during ${label}: ${errorDescription} (${errorCode}) at ${validatedURL}`,
-        ),
-      );
-    };
+export interface AppPasswordAccount {
+  pdsUrl: string;
+  identifier: string;
+  password: string;
+}
 
-    const cleanup = () => {
-      clearTimeout(timer);
-      wc.off("did-finish-load", onFinish);
-      wc.off("did-fail-load", onFail);
-    };
+type Endpoint = "par" | "authorize" | "token" | "revoke";
 
-    wc.on("did-finish-load", onFinish);
-    wc.on("did-fail-load", onFail);
+interface PushedRequest {
+  redirectUri: string;
+  state?: string;
+  scope: string;
+  responseMode: string;
+}
+
+const ENDPOINT_FIELDS: [string, Endpoint][] = [
+  ["pushed_authorization_request_endpoint", "par"],
+  ["authorization_endpoint", "authorize"],
+  ["token_endpoint", "token"],
+  ["revocation_endpoint", "revoke"],
+];
+
+const newToken = () => TOKEN_PREFIX + randomBytes(24).toString("base64url");
+
+function jwtExpiryMs(jwt: string): number {
+  const payload = JSON.parse(
+    Buffer.from(jwt.split(".")[1], "base64url").toString(),
+  );
+  return payload.exp * 1000;
+}
+
+function header(
+  headers: Record<string, string>,
+  name: string,
+): string | undefined {
+  return Object.entries(headers).find(
+    ([key]) => key.toLowerCase() === name,
+  )?.[1];
+}
+
+function requestBody(request: PausedRequest["request"]): string {
+  if (request.postData !== undefined) return request.postData;
+  return (request.postDataEntries ?? [])
+    .map((entry) => Buffer.from(entry.bytes ?? "", "base64").toString())
+    .join("");
+}
+
+async function xrpc(
+  pdsUrl: string,
+  nsid: string,
+  init: RequestInit,
+): Promise<any> {
+  const res = await fetch(`${pdsUrl}/xrpc/${nsid}`, {
+    ...init,
+    signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS),
   });
-}
-
-interface AccountPageInspection {
-  signedInAsDid: boolean;
-  hasSignInForm: boolean;
-  has2fa: boolean;
-  errorText: string | null;
-}
-
-async function inspectVlpdsAccountPage(
-  wc: WebContents,
-  did: string,
-): Promise<AccountPageInspection> {
-  return wc.executeJavaScript(
-    `(() => {
-      const did = ${JSON.stringify(did)};
-      const signOutInputs = Array.from(
-        document.querySelectorAll('form[action="/oauth/account/sign-out"] input[name="did"]'),
-      );
-      const signedInAsDid = signOutInputs.some((el) => el.value === did);
-      const form = document.querySelector('form[action="/oauth/account/sign-in"]');
-      const has2fa = Boolean(document.querySelector('input[name="step"][value="2fa"]'));
-      const errEl = document.querySelector('p.err[role="alert"]');
-      const errorText = errEl && !errEl.hidden && errEl.textContent ? errEl.textContent.trim() : null;
-      return {
-        signedInAsDid,
-        hasSignInForm: Boolean(form),
-        has2fa,
-        errorText,
-      };
-    })()`,
-  );
-}
-
-async function submitVlpdsSignInForm(
-  wc: WebContents,
-  formAction: string,
-  identifier: string,
-  password: string,
-): Promise<boolean> {
-  return wc.executeJavaScript(
-    `(() => {
-      const form = document.querySelector(${JSON.stringify(`form[action="${formAction}"]`)});
-      if (!form) return false;
-      const idInput = form.querySelector('input[name="identifier"]');
-      const pwInput = form.querySelector('input[name="password"]');
-      const btn = form.querySelector('button[type="submit"][name="action"][value="sign-in"]');
-      if (!idInput || !pwInput || !btn) return false;
-      idInput.value = ${JSON.stringify(identifier)};
-      pwInput.value = ${JSON.stringify(password)};
-      if (typeof form.requestSubmit === "function") {
-        form.requestSubmit(btn);
-      } else {
-        btn.click();
-      }
-      return true;
-    })()`,
-  );
-}
-
-/**
- * Ensures the target BrowserWindow's session is signed into the VLPDS OAuth
- * browser session (`/oauth/account`) as `identity.did`.
- */
-export async function ensurePdsLoggedIn(
-  targetWindow: BrowserWindow,
-  identity: ResolvedAtprotoIdentity,
-  password: string,
-): Promise<void> {
-  const wc = targetWindow.webContents;
-  const accountUrl = `${identity.pdsUrl}/oauth/account`;
-  console.log(
-    `[stream-website:atproto] checking PDS session at ${accountUrl} for ${identity.handle} (${identity.did})`,
-  );
-
-  await targetWindow.loadURL(accountUrl);
-  let state = await inspectVlpdsAccountPage(wc, identity.did);
-
-  if (state.signedInAsDid) {
-    console.log(
-      `[stream-website:atproto] already signed in to ${identity.pdsUrl} as ${identity.handle}`,
-    );
-    return;
-  }
-
-  if (!state.hasSignInForm) {
-    // Another account is already signed in on this browser; open the add-account form.
-    await targetWindow.loadURL(`${accountUrl}?add=1`);
-    state = await inspectVlpdsAccountPage(wc, identity.did);
-  }
-
-  if (state.has2fa) {
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
     throw new Error(
-      `PDS ${identity.pdsUrl} requires 2FA for ${identity.handle}, which is not supported in headless mode`,
+      `${nsid.split("?")[0]} failed with HTTP ${res.status}: ${body.message ?? body.error ?? ""}`,
     );
   }
-  if (!state.hasSignInForm) {
-    throw new Error(
-      `Expected VLPDS sign-in form at ${wc.getURL()}, but none was found`,
-    );
-  }
-
-  const nextLoad = waitForNextLoad(wc, NAV_TIMEOUT_MS, "PDS sign-in");
-  const submitted = await submitVlpdsSignInForm(
-    wc,
-    "/oauth/account/sign-in",
-    identity.handle,
-    password,
-  );
-  if (!submitted) {
-    throw new Error(`Could not submit VLPDS sign-in form at ${wc.getURL()}`);
-  }
-  await nextLoad;
-
-  const after = await inspectVlpdsAccountPage(wc, identity.did);
-  if (after.errorText) {
-    throw new Error(`PDS sign-in failed: ${after.errorText}`);
-  }
-  if (after.has2fa) {
-    throw new Error(
-      `PDS ${identity.pdsUrl} requires 2FA for ${identity.handle}, which is not supported in headless mode`,
-    );
-  }
-  if (!after.signedInAsDid) {
-    throw new Error(
-      `PDS sign-in did not establish a session for ${identity.did} (landed on ${wc.getURL()})`,
-    );
-  }
-
-  console.log(
-    `[stream-website:atproto] signed in to ${identity.pdsUrl} as ${identity.handle}`,
-  );
+  return body;
 }
 
-type AuthorizeStepResult =
-  | { kind: "consent-allowed" }
-  | { kind: "account-selected"; did: string }
-  | { kind: "sign-in-submitted" }
-  | { kind: "error"; message: string }
-  | { kind: "unrecognized" };
+async function createAppPasswordSession(account: AppPasswordAccount) {
+  const { pdsUrl } = account;
+  let session = await xrpc(pdsUrl, "com.atproto.server.createSession", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      identifier: account.identifier,
+      password: account.password,
+    }),
+  });
+  let refreshing: Promise<void> | undefined;
+  const serviceTokens = new Map<string, string>();
 
-async function advanceVlpdsAuthorizePage(
-  wc: WebContents,
-  identity: ResolvedAtprotoIdentity,
-  password: string,
-): Promise<AuthorizeStepResult> {
-  return wc.executeJavaScript(
-    `(() => {
-      const errEl = document.querySelector('p.err[role="alert"]');
-      if (errEl && !errEl.hidden && errEl.textContent && errEl.textContent.trim()) {
-        return { kind: "error", message: errEl.textContent.trim() };
-      }
-
-      if (document.querySelector('input[name="step"][value="2fa"]')) {
-        return { kind: "error", message: "PDS requires 2FA during OAuth authorization" };
-      }
-
-      const submitWith = (form, btn) => {
-        if (typeof form.requestSubmit === "function") {
-          form.requestSubmit(btn);
-        } else {
-          btn.click();
-        }
-      };
-
-      // 1. Consent page: tick all scope rows and click Allow.
-      const consentForm = document.querySelector('form[action="/oauth/authorize/consent"]');
-      if (consentForm) {
-        const allowBtn = consentForm.querySelector('button[type="submit"][name="action"][value="allow"]');
-        if (allowBtn) {
-          for (const cb of consentForm.querySelectorAll('input[type="checkbox"][name="row"]')) {
-            cb.checked = true;
-          }
-          submitWith(consentForm, allowBtn);
-          return { kind: "consent-allowed" };
-        }
-      }
-
-      // 2. Account chooser: pick our DID, or "Use another account" if not listed.
-      const selectForms = Array.from(document.querySelectorAll('form[action="/oauth/authorize/select"]'));
-      if (selectForms.length > 0) {
-        const targetDid = ${JSON.stringify(identity.did)};
-        const matching = selectForms.find((f) => {
-          const input = f.querySelector('input[name="did"]');
-          return input && input.value === targetDid;
-        });
-        const chosen = matching || selectForms.find((f) => {
-          const input = f.querySelector('input[name="did"]');
-          return input && input.value === "";
-        });
-        if (chosen) {
-          const btn = chosen.querySelector('button[type="submit"]');
-          const chosenDid = chosen.querySelector('input[name="did"]')?.value ?? "";
-          if (btn) {
-            submitWith(chosen, btn);
-            return { kind: "account-selected", did: chosenDid };
-          }
-        }
-      }
-
-      // 3. Sign-in form on /oauth/authorize (e.g. if PDS session expired).
-      const signInForm = document.querySelector('form[action="/oauth/authorize/sign-in"]');
-      if (signInForm) {
-        const idInput = signInForm.querySelector('input[name="identifier"]');
-        const pwInput = signInForm.querySelector('input[name="password"]');
-        const btn = signInForm.querySelector('button[type="submit"][name="action"][value="sign-in"]');
-        if (idInput && pwInput && btn) {
-          idInput.value = ${JSON.stringify(identity.handle)};
-          pwInput.value = ${JSON.stringify(password)};
-          submitWith(signInForm, btn);
-          return { kind: "sign-in-submitted" };
-        }
-      }
-
-      return { kind: "unrecognized" };
-    })()`,
-  );
-}
-
-export interface AtprotoOAuthSessionHandle {
-  identity: ResolvedAtprotoIdentity;
-  dispose: () => void;
-}
-
-/**
- * Logs into the account's VLPDS, loads `targetUrl`, automatically completes
- * any VLPDS OAuth authorization prompts, and waits until the page lands back
- * on `targetUrl`'s origin/path before returning. Keeps the OAuth consent
- * watcher active until `dispose()` is called.
- */
-export async function prepareTargetWithAtproto(
-  targetWindow: BrowserWindow,
-  targetUrlString: string,
-  credentials: AtprotoCredentials,
-): Promise<AtprotoOAuthSessionHandle> {
-  const identity = await resolveAtprotoIdentity(credentials.handle);
-  console.log(
-    `[stream-website:atproto] resolved ${identity.handle} -> ${identity.did} (PDS ${identity.pdsUrl})`,
-  );
-
-  await ensurePdsLoggedIn(targetWindow, identity, credentials.password);
-
-  const wc = targetWindow.webContents;
-  const targetUrl = new URL(targetUrlString);
-  let consecutivePdsActions = 0;
-  let oauthInFlight = false;
-  let settleTimer: ReturnType<typeof setTimeout> | null = null;
-  let pathTimer: ReturnType<typeof setTimeout> | null = null;
-  let overallTimer: ReturnType<typeof setTimeout> | null = null;
-  let resolveReady: (() => void) | null = null;
-  let rejectReady: ((err: Error) => void) | null = null;
-
-  const finishReady = (err?: Error) => {
-    if (settleTimer) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
-    }
-    if (pathTimer) {
-      clearTimeout(pathTimer);
-      pathTimer = null;
-    }
-    if (overallTimer) {
-      clearTimeout(overallTimer);
-      overallTimer = null;
-    }
-    const res = resolveReady;
-    const rej = rejectReady;
-    resolveReady = null;
-    rejectReady = null;
-    if (err) {
-      rej?.(err);
-    } else {
-      res?.();
-    }
-  };
-
-  const checkReturnedToTarget = (urlString: string) => {
-    if (!resolveReady || !oauthInFlight) return;
-    let parsed: URL;
-    try {
-      parsed = new URL(urlString);
-    } catch {
-      return;
-    }
-    if (parsed.origin !== targetUrl.origin) return;
-
-    if (parsed.pathname === targetUrl.pathname) {
-      console.log(
-        `[stream-website:atproto] OAuth complete, landed back on ${parsed.pathname}`,
-      );
-      oauthInFlight = false;
-      consecutivePdsActions = 0;
-      finishReady();
-      return;
-    }
-
-    // Returned to target origin on a callback path (e.g. /app/login); give
-    // the app a moment to exchange the OAuth code and replaceState back to
-    // the target path.
-    if (!pathTimer) {
-      pathTimer = setTimeout(() => {
-        console.log(
-          `[stream-website:atproto] OAuth returned to ${wc.getURL()}, proceeding with capture`,
-        );
-        oauthInFlight = false;
-        finishReady();
-      }, OAUTH_RETURN_PATH_TIMEOUT_MS);
-    }
-  };
-
-  const onStartNavigation = (
-    _event: Electron.Event,
-    urlString: string,
-    isInPlace: boolean,
-    isMainFrame: boolean,
-  ) => {
-    if (!isMainFrame || isInPlace) return;
-    if (isPdsAuthorizeUrl(urlString, identity.pdsUrl)) {
-      if (!oauthInFlight) {
-        console.log(
-          `[stream-website:atproto] OAuth redirect detected -> ${identity.pdsUrl}/oauth/authorize`,
-        );
-      }
-      oauthInFlight = true;
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-      if (pathTimer) {
-        clearTimeout(pathTimer);
-        pathTimer = null;
-      }
-    }
-  };
-
-  const onNavigateInPage = (
-    _event: Electron.Event,
-    urlString: string,
-    isMainFrame: boolean,
-  ) => {
-    if (!isMainFrame) return;
-    checkReturnedToTarget(urlString);
-  };
-
-  const onFinishLoad = () => {
-    if (targetWindow.isDestroyed()) return;
-    const currentUrl = wc.getURL();
-
-    if (isPdsAuthorizeUrl(currentUrl, identity.pdsUrl)) {
-      oauthInFlight = true;
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-      consecutivePdsActions += 1;
-      if (consecutivePdsActions > MAX_CONSECUTIVE_PDS_ACTIONS) {
-        const err = new Error(
-          `Exceeded ${MAX_CONSECUTIVE_PDS_ACTIONS} consecutive PDS OAuth steps; aborting to prevent redirect loop`,
-        );
-        console.error(`[stream-website:atproto] ${err.message}`);
-        finishReady(err);
-        return;
-      }
-
-      void advanceVlpdsAuthorizePage(wc, identity, credentials.password)
-        .then((result) => {
-          if (result.kind === "consent-allowed") {
-            console.log(
-              "[stream-website:atproto] approved OAuth consent prompt on PDS",
-            );
-          } else if (result.kind === "account-selected") {
-            console.log(
-              `[stream-website:atproto] selected account ${result.did || "(use another)"} on PDS`,
-            );
-          } else if (result.kind === "sign-in-submitted") {
-            console.log(
-              "[stream-website:atproto] submitted PDS sign-in during OAuth flow",
-            );
-          } else if (result.kind === "error") {
-            const err = new Error(`PDS OAuth error: ${result.message}`);
-            console.error(`[stream-website:atproto] ${err.message}`);
-            finishReady(err);
-          } else {
-            console.warn(
-              `[stream-website:atproto] unrecognized VLPDS authorize page at ${currentUrl}`,
-            );
-          }
+  const accessJwt = async (): Promise<string> => {
+    if (jwtExpiryMs(session.accessJwt) - Date.now() < 60_000) {
+      refreshing ??= xrpc(pdsUrl, "com.atproto.server.refreshSession", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.refreshJwt}` },
+      })
+        .then((next) => {
+          session = next;
         })
-        .catch((err) => {
-          const message = err instanceof Error ? err.message : String(err);
-          console.error(
-            `[stream-website:atproto] failed automating PDS authorize page: ${message}`,
-          );
-          finishReady(new Error(message));
+        .finally(() => {
+          refreshing = undefined;
         });
-      return;
+      await refreshing;
     }
-
-    consecutivePdsActions = 0;
-    checkReturnedToTarget(currentUrl);
+    return session.accessJwt;
   };
 
-  wc.on("did-start-navigation", onStartNavigation);
-  wc.on("did-navigate-in-page", onNavigateInPage);
-  wc.on("did-finish-load", onFinishLoad);
-
-  const dispose = () => {
-    finishReady();
-    if (!targetWindow.isDestroyed()) {
-      wc.off("did-start-navigation", onStartNavigation);
-      wc.off("did-navigate-in-page", onNavigateInPage);
-      wc.off("did-finish-load", onFinishLoad);
-    }
-  };
-
-  const readyPromise = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-    overallTimer = setTimeout(() => {
-      finishReady(
-        new Error(
-          `Timed out waiting for ATProto OAuth flow to return to ${targetUrl.origin}`,
-        ),
+  return {
+    did: session.did as string,
+    handle: session.handle as string,
+    accessJwt,
+    async serviceAuth(aud: string, lxm: string): Promise<string> {
+      const key = `${aud} ${lxm}`;
+      const cached = serviceTokens.get(key);
+      if (cached && jwtExpiryMs(cached) - Date.now() > 10_000) return cached;
+      const { token } = await xrpc(
+        pdsUrl,
+        `com.atproto.server.getServiceAuth?${new URLSearchParams({ aud, lxm })}`,
+        { headers: { Authorization: `Bearer ${await accessJwt()}` } },
       );
-    }, OAUTH_ROUNDTRIP_TIMEOUT_MS);
-  });
+      serviceTokens.set(key, token);
+      return token;
+    },
+  };
+}
 
-  console.log(`[stream-website] loading ${targetUrlString}`);
-  try {
-    await targetWindow.loadURL(targetUrlString);
-  } catch (err) {
-    const isAborted =
-      typeof err === "object" &&
-      err !== null &&
-      (("code" in err && err.code === "ERR_ABORTED") ||
-        ("errno" in err && err.errno === -3));
-    if (!(oauthInFlight && isAborted)) {
-      dispose();
-      throw err;
+/**
+ * Answers the page's atproto OAuth flow locally and backs it with an
+ * app-password session: PAR, authorize and token requests to any
+ * authorization server the page discovers are fulfilled here, and XRPC
+ * requests carrying the resulting tokens are re-authenticated with the
+ * app-password session (or a service-auth token for non-PDS audiences).
+ */
+export async function simulateAtprotoOAuth(
+  cdp: CdpSession,
+  account: AppPasswordAccount,
+): Promise<void> {
+  const pds = await createAppPasswordSession(account);
+  const pdsOrigin = new URL(account.pdsUrl).origin;
+  console.log(`${LOG} app-password session for ${pds.handle} (${pds.did})`);
+
+  // Keyed by endpoint origin + path.
+  const endpoints = new Map<string, { role: Endpoint; issuer: string }>();
+  const pushed = new Map<string, PushedRequest>();
+  // Authorization codes and refresh tokens, with the scope they grant.
+  const grants = new Map<string, string>();
+  // Replies held for requests diverted to BODY_SINK, by request ID.
+  const replies = new Map<string, object>();
+
+  const enable = () =>
+    cdp.send("Fetch.enable", {
+      patterns: [
+        {
+          urlPattern: "*/.well-known/oauth-authorization-server*",
+          requestStage: "Response",
+        },
+        { urlPattern: "*/xrpc/*" },
+        ...[...endpoints.keys()].map((url) => ({ urlPattern: `${url}*` })),
+      ],
+    });
+
+  const fulfill = (
+    { requestId, request }: PausedRequest,
+    responseCode: number,
+    headers: Record<string, string>,
+    body = "",
+  ) => {
+    const reply = {
+      responseCode,
+      responseHeaders: Object.entries({
+        "Access-Control-Allow-Origin": header(request.headers, "origin") ?? "*",
+        "Cache-Control": "no-store",
+        ...headers,
+      }).map(([name, value]) => ({ name, value })),
+      body: Buffer.from(body).toString("base64"),
+    };
+    if (!request.hasPostData) {
+      return cdp.send("Fetch.fulfillRequest", { requestId, ...reply });
     }
-  }
+    replies.set(requestId, reply);
+    return cdp.send("Fetch.continueRequest", {
+      requestId,
+      url: BODY_SINK,
+      interceptResponse: true,
+    });
+  };
+  const json = (paused: PausedRequest, status: number, value: object) =>
+    fulfill(
+      paused,
+      status,
+      { "Content-Type": "application/json" },
+      JSON.stringify(value),
+    );
 
-  // If the page is already signed in (no OAuth redirect triggered), allow a
-  // brief settle window for client-side OAuth initiation before proceeding.
-  if (resolveReady && !oauthInFlight) {
-    settleTimer = setTimeout(() => {
-      if (!oauthInFlight) {
-        finishReady();
+  const learnMetadata = async ({ requestId }: PausedRequest) => {
+    const { body, base64Encoded } = await cdp.send("Fetch.getResponseBody", {
+      requestId,
+    });
+    const meta = JSON.parse(
+      base64Encoded ? Buffer.from(body, "base64").toString() : body,
+    );
+    if (typeof meta.issuer !== "string") return;
+    for (const [field, role] of ENDPOINT_FIELDS) {
+      if (typeof meta[field] !== "string") continue;
+      const url = new URL(meta[field]);
+      endpoints.set(url.origin + url.pathname, { role, issuer: meta.issuer });
+    }
+    await enable();
+  };
+
+  const simulate = async (
+    paused: PausedRequest,
+    url: URL,
+    role: Endpoint,
+    issuer: string,
+  ) => {
+    const form = new URLSearchParams(requestBody(paused.request));
+    switch (role) {
+      case "par": {
+        const requestUri = `urn:ietf:params:oauth:request_uri:${randomBytes(16).toString("base64url")}`;
+        pushed.set(requestUri, {
+          redirectUri: form.get("redirect_uri") ?? "",
+          state: form.get("state") ?? undefined,
+          scope: form.get("scope") ?? "atproto",
+          responseMode: form.get("response_mode") ?? "query",
+        });
+        console.log(`${LOG} PAR from ${form.get("client_id")} at ${issuer}`);
+        return json(paused, 201, { request_uri: requestUri, expires_in: 300 });
       }
-    }, OAUTH_SETTLE_WAIT_MS);
-  }
+      case "authorize": {
+        const requestUri = url.searchParams.get("request_uri") ?? "";
+        const request = pushed.get(requestUri);
+        if (!request) {
+          console.warn(`${LOG} authorize for an unknown PAR at ${issuer}`);
+          return cdp.send("Fetch.continueRequest", {
+            requestId: paused.requestId,
+          });
+        }
+        pushed.delete(requestUri);
+        const code = newToken();
+        grants.set(code, request.scope);
+        const params = new URLSearchParams({ code, iss: issuer });
+        if (request.state !== undefined) params.set("state", request.state);
+        const location = new URL(request.redirectUri);
+        if (request.responseMode === "fragment") {
+          location.hash = params.toString();
+        } else {
+          for (const [key, value] of params)
+            location.searchParams.set(key, value);
+        }
+        console.log(`${LOG} authorized; returning to ${location.origin}`);
+        return fulfill(paused, 302, { Location: location.toString() });
+      }
+      case "token": {
+        const grant =
+          form.get("grant_type") === "authorization_code"
+            ? form.get("code")
+            : form.get("refresh_token");
+        const scope = grant ? grants.get(grant) : undefined;
+        if (!grant || scope === undefined) {
+          return json(paused, 400, { error: "invalid_grant" });
+        }
+        grants.delete(grant);
+        const refreshToken = newToken();
+        grants.set(refreshToken, scope);
+        return json(paused, 200, {
+          access_token: newToken(),
+          token_type: "DPoP",
+          expires_in: TOKEN_LIFETIME_S,
+          refresh_token: refreshToken,
+          scope,
+          sub: pds.did,
+        });
+      }
+      case "revoke":
+        grants.delete(form.get("token") ?? "");
+        return fulfill(paused, 200, {});
+    }
+  };
 
-  try {
-    await readyPromise;
-  } catch (err) {
-    dispose();
-    throw err;
-  }
+  // Swaps the simulated DPoP token for the app-password session, or for a
+  // service-auth token when the audience is not the PDS.
+  const reauthenticate = async (paused: PausedRequest, url: URL) => {
+    const nsid = url.pathname.split("/xrpc/")[1];
+    let target = paused.request.url;
+    let bearer: string;
+    if (url.origin === pdsOrigin || nsid.startsWith("com.atproto.")) {
+      target = pdsOrigin + url.pathname + url.search;
+      bearer = await pds.accessJwt();
+    } else {
+      bearer = await pds.serviceAuth(
+        `did:web:${encodeURIComponent(url.host)}`,
+        nsid,
+      );
+    }
+    const headers = Object.entries(paused.request.headers)
+      .filter(([name]) => !/^(authorization|dpop)$/i.test(name))
+      .map(([name, value]) => ({ name, value }));
+    headers.push({ name: "Authorization", value: `Bearer ${bearer}` });
+    await cdp.send("Fetch.continueRequest", {
+      requestId: paused.requestId,
+      url: target,
+      headers,
+    });
+  };
 
-  return { identity, dispose };
+  const handle = async (paused: PausedRequest) => {
+    const reply = replies.get(paused.requestId);
+    if (reply) {
+      replies.delete(paused.requestId);
+      return cdp.send("Fetch.fulfillRequest", {
+        requestId: paused.requestId,
+        ...reply,
+      });
+    }
+    if (paused.responseStatusCode !== undefined) {
+      if (paused.responseStatusCode === 200) {
+        await learnMetadata(paused).catch((err) =>
+          console.warn(
+            `${LOG} unreadable metadata at ${paused.request.url}`,
+            err,
+          ),
+        );
+      }
+      return cdp.send("Fetch.continueRequest", { requestId: paused.requestId });
+    }
+    const url = new URL(paused.request.url);
+    const endpoint = endpoints.get(url.origin + url.pathname);
+    const method = endpoint?.role === "authorize" ? "GET" : "POST";
+    if (endpoint && paused.request.method === method) {
+      return simulate(paused, url, endpoint.role, endpoint.issuer);
+    }
+    const auth = header(paused.request.headers, "authorization");
+    if (auth?.startsWith(`DPoP ${TOKEN_PREFIX}`)) {
+      return reauthenticate(paused, url);
+    }
+    return cdp.send("Fetch.continueRequest", { requestId: paused.requestId });
+  };
+
+  cdp.on("Fetch.requestPaused", (paused) => {
+    handle(paused).catch((err) => {
+      console.error(
+        `${LOG} ${paused.request.method} ${paused.request.url}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      // Never let a simulated token reach a real server.
+      cdp
+        .send("Fetch.failRequest", {
+          requestId: paused.requestId,
+          errorReason: "Failed",
+        })
+        .catch(() => {});
+    });
+  });
+  await enable();
 }

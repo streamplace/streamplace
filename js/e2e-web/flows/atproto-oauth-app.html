@@ -1,0 +1,103 @@
+<!doctype html>
+<!-- A minimal public atproto OAuth client: PAR, authorize redirect, token
+exchange, then one authenticated XRPC call to the PDS given in ?pds=. -->
+<meta charset="utf-8" />
+<title>atproto OAuth test app</title>
+<button id="login">Log in</button>
+<p id="status"></p>
+<script type="module">
+  const SCOPE = "atproto transition:generic";
+  const redirectUri = `${location.origin}/`;
+  const clientId = `http://localhost?${new URLSearchParams({ redirect_uri: redirectUri, scope: SCOPE })}`;
+  // Proofs are not signed: the simulated server and the PDS never see them.
+  const DPOP = { DPoP: "unsigned-proof" };
+  const params = new URLSearchParams(location.search);
+  const status = document.getElementById("status");
+
+  async function json(response) {
+    if (!response.ok) {
+      throw new Error(`${response.url}: HTTP ${response.status}`);
+    }
+    return response.json();
+  }
+
+  async function logIn() {
+    const pds = params.get("pds");
+    const resource = await json(
+      await fetch(`${pds}/.well-known/oauth-protected-resource`),
+    );
+    const server = await json(
+      await fetch(
+        `${resource.authorization_servers[0]}/.well-known/oauth-authorization-server`,
+      ),
+    );
+    const verifier = crypto.randomUUID() + crypto.randomUUID();
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(verifier),
+    );
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+    const state = crypto.randomUUID();
+    sessionStorage.setItem(
+      "login",
+      JSON.stringify({ pds, state, verifier, server }),
+    );
+    const { request_uri } = await json(
+      await fetch(server.pushed_authorization_request_endpoint, {
+        method: "POST",
+        headers: DPOP,
+        body: new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          response_mode: "query",
+          scope: SCOPE,
+          state,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+        }),
+      }),
+    );
+    location.assign(
+      `${server.authorization_endpoint}?${new URLSearchParams({ client_id: clientId, request_uri })}`,
+    );
+  }
+
+  async function finishLogIn() {
+    const { pds, state, verifier, server } = JSON.parse(
+      sessionStorage.getItem("login"),
+    );
+    if (params.get("state") !== state || params.get("iss") !== server.issuer) {
+      throw new Error("callback does not match the authorization request");
+    }
+    const token = await json(
+      await fetch(server.token_endpoint, {
+        method: "POST",
+        headers: DPOP,
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: params.get("code"),
+          code_verifier: verifier,
+          redirect_uri: redirectUri,
+          client_id: clientId,
+        }),
+      }),
+    );
+    const session = await json(
+      await fetch(`${pds}/xrpc/com.atproto.server.getSession`, {
+        headers: { ...DPOP, Authorization: `DPoP ${token.access_token}` },
+      }),
+    );
+    if (session.did !== token.sub) {
+      throw new Error(`token for ${token.sub} reached ${session.did}`);
+    }
+    status.textContent = `Signed in as @${session.handle}`;
+  }
+
+  const report = (err) => (status.textContent = `Error: ${err.message}`);
+  document.getElementById("login").onclick = () => logIn().catch(report);
+  if (params.has("code")) finishLogIn().catch(report);
+</script>

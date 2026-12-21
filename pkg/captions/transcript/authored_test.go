@@ -19,7 +19,7 @@ func TestAuthoredAdjacentMinimumDuration(t *testing.T) {
 		for _, timing := range chunk.Timings {
 			require.NotZero(t, timing, "word durations must remain positive")
 		}
-		words = append(words, DecodeAuthored(chunk)...)
+		words = append(words, Decode(chunk)...)
 	}
 	got := AuthoredCues(words)
 	require.Len(t, got, 2)

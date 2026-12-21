@@ -187,8 +187,9 @@ caption text and timing, not burned-in video. For tools, use
 ## Where transcripts live
 
 Canonical live captions and your VOD imports are published as
-[`place.stream.caption.transcript`](/docs/lex-reference/caption/place-stream-caption-transcript/)
-records in **your AT Protocol repository**. The origin uses your stored OAuth
+[TAML](https://gist.github.com/maboa/d6f7fa98e9457ad99dc4c9d402458e99)
+transcripts (`ing.dasl.taml.transcript` and `ing.dasl.taml.chunk` records) in
+**your AT Protocol repository**. The origin uses your stored OAuth
 session to write canonical transcripts; a stream key alone is not an OAuth
 session for publishing records. Canonical text is also archived inside the
 signed stream's MUXL text tracks.

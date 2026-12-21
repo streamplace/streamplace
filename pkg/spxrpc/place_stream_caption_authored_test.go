@@ -37,13 +37,14 @@ func TestAuthoredCaptionImportHTTPRoundTrip(t *testing.T) {
 				})
 			require.NoError(t, err)
 			if source == captions.SourceHuman {
-				rows, err := s.model.GetCaptionTranscriptsBySubject(context.Background(), capVideoURI)
+				rows, err := s.model.GetTamlTranscriptsByMedia(context.Background(), capVideoURI)
 				require.NoError(t, err)
+				manual := "manual"
 				for _, row := range rows {
 					rec, err := row.ToRecord()
 					require.NoError(t, err)
-					rec.Source = string(source)
-					require.NoError(t, s.model.UpsertCaptionTranscript(context.Background(), rec, mustATURI(t, row.URI)))
+					rec.Provenance.Method = &manual
+					require.NoError(t, s.model.UpsertTamlTranscript(context.Background(), rec, mustATURI(t, row.URI)))
 				}
 			}
 			s.VideoCaptions = &records.Provider{Store: s.model}

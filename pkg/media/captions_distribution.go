@@ -118,6 +118,14 @@ func (mm *MediaManager) distributeCaptions(ctx context.Context, vs *validatedSeg
 		d.writer.StartSessionWithOrigin(context.WithoutCancel(d.ctx), vs.repoDID, vs.meta.StartTime.Time(), vs.local)
 		s.recording = true
 	}
+	if s.recording {
+		// The transcripts' trackPin hashes the session's audio segments.
+		if cid, ok, err := captions.AudioSegmentCID(header, segment); err != nil {
+			log.Warn(ctx, "hash the segment's audio for transcripts", "error", err)
+		} else if ok {
+			d.writer.AddAudio(vs.repoDID, cid)
+		}
+	}
 	select {
 	case s.queue <- captionSegment{vs: vs, segment: segment, media: media, canonical: canonical && err == nil}:
 	default:

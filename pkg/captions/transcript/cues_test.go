@@ -185,12 +185,16 @@ func TestImportedCuesRoundTrip(t *testing.T) {
 		{Start: ms(1000), End: ms(3500), Text: "Welcome back to the stream."},
 		{Start: ms(4000), End: ms(6000), Text: "Today: ünïcode, — and ♪ music ♪"},
 		{Start: ms(70_000), End: ms(72_000), Text: "A cue after a long silence."},
+		{Start: ms(73_000), End: ms(75_000), Text: "Two lines\nkeep their break."},
 	}
 	chunks := ChunkAuthored(WordsFromCues(in), ChunkOptions{})
 	require.Len(t, chunks, 1)
+	// The line break needs tokenLengths, which give it to the word before.
+	require.Contains(t, chunks[0].Text, "Two lines\nkeep")
+	require.NotNil(t, chunks[0].TokenLengths)
 	var words []Word
 	for _, c := range chunks {
-		words = append(words, DecodeAuthored(c)...)
+		words = append(words, Decode(c)...)
 	}
 	cues := AuthoredCues(words)
 	require.Len(t, cues, len(in))

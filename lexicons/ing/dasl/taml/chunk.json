@@ -1,0 +1,50 @@
+{
+  "lexicon": 1,
+  "id": "ing.dasl.taml.chunk",
+  "description": "TAML 0.20 (draft release candidate, 18 December 2026). Provisional copy until DASL publishes the lexicons.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "A stretch of a transcript's text and timings, readable on its own.",
+      "key": "any",
+      "record": {
+        "type": "object",
+        "required": ["transcript", "startMs", "text", "timings", "createdAt"],
+        "properties": {
+          "transcript": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "The transcript record the chunk was first written for, without a CID."
+          },
+          "startMs": {
+            "type": "integer",
+            "description": "The start of the chunk, counted from the transcript's originMs."
+          },
+          "text": {
+            "type": "string",
+            "description": "Unicode NFC text. Without tokenLengths, tokens are separated by exactly one U+0020."
+          },
+          "timings": {
+            "type": "array",
+            "items": { "type": "integer" },
+            "description": "Milliseconds: a positive value is the next token's duration, a negative value a silence."
+          },
+          "tokenLengths": {
+            "type": "array",
+            "items": { "type": "integer", "minimum": 1 },
+            "description": "Each token's length in bytes, where the space rule doesn't apply."
+          },
+          "facets": {
+            "type": "array",
+            "items": { "type": "ref", "ref": "ing.dasl.taml.facet" }
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the chunk was written. A copied chunk keeps the original's."
+          }
+        }
+      }
+    }
+  }
+}

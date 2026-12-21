@@ -3,6 +3,7 @@ package records
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -66,33 +68,55 @@ func connections(uris ...string) func(*placestream.Video) {
 	}
 }
 
-type chunk struct {
-	repo, rkey, subject, lang, kind, source string
-	mediaStart                              string
-	words                                   []transcript.Word
+// fixtureVersion is one transcript version in the index: source picks its
+// provenance.method the way the writer and importer set it.
+type fixtureVersion struct {
+	repo, rkey, media, lang, source, engine string
+	translated                              bool
+	originMs                                int64
+	derivedFrom                             string // URI
+	chunks                                  [][]transcript.Word
 }
 
-func (f *fixture) transcript(c chunk) {
+func (f *fixture) transcript(v fixtureVersion) string {
 	f.t.Helper()
-	enc := transcript.Encode(c.words)
-	rec := placestream.CaptionTranscript{
-		LexiconTypeID: "place.stream.caption.transcript",
-		Subject:       comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: c.subject, Cid: "bafy"},
-		StartMs:       enc.StartMs,
-		Text:          enc.Text,
-		Timings:       enc.Timings,
-		Language:      c.lang,
-		Source:        c.source,
+	ctx := context.Background()
+	uri := "at://" + v.repo + "/ing.dasl.taml.transcript/" + v.rkey
+	rec := ingdasl.TamlTranscript{
+		LexiconTypeID: "ing.dasl.taml.transcript",
+		Media:         hostedMedia(v.media, nil, hostPin("audio")),
+		Language:      v.lang,
 		CreatedAt:     "2026-09-30T12:00:00.000Z",
 	}
-	if c.kind != "" {
-		rec.Kind = &c.kind
+	if v.originMs != 0 {
+		rec.OriginMs = &v.originMs
 	}
-	if c.mediaStart != "" {
-		rec.MediaStart = &c.mediaStart
+	method := map[string]string{"auto": "automatic", "human": "manual"}[v.source]
+	if method != "" || v.engine != "" {
+		rec.Provenance = &ingdasl.TamlTranscript_Provenance{}
+		if method != "" {
+			rec.Provenance.Method = &method
+		}
+		if v.engine != "" {
+			rec.Provenance.Engine = &v.engine
+		}
 	}
-	uri := "at://" + c.repo + "/place.stream.caption.transcript/" + c.rkey
-	require.NoError(f.t, f.m.UpsertCaptionTranscript(context.Background(), rec, syntax.ATURI(uri)))
+	if v.translated {
+		rec.TranslatedFrom = &comatproto.RepoStrongRef{Uri: "at://" + v.repo + "/ing.dasl.taml.transcript/original", Cid: "bafy"}
+	}
+	if v.derivedFrom != "" {
+		rec.DerivedFrom = &comatproto.RepoStrongRef{Uri: v.derivedFrom, Cid: "bafy"}
+	}
+	for i, ws := range v.chunks {
+		chunkURI := fmt.Sprintf("at://%s/ing.dasl.taml.chunk/%s-%d", v.repo, v.rkey, i)
+		chunk := chunkRecord(uri, transcript.Encode(ws), rec.CreatedAt)
+		ref, err := strongRef(chunkURI, chunk)
+		require.NoError(f.t, err)
+		rec.Chunks = append(rec.Chunks, ref)
+		require.NoError(f.t, f.m.UpsertTamlChunk(ctx, *chunk, syntax.ATURI(chunkURI)))
+	}
+	require.NoError(f.t, f.m.UpsertTamlTranscript(ctx, rec, syntax.ATURI(uri)))
+	return uri
 }
 
 func (f *fixture) provider(mutate func(*Provider)) *Provider {
@@ -135,17 +159,16 @@ func TestProviderTracks(t *testing.T) {
 	f.video(videoURI, nil)
 
 	// Alice's own captions, in two chunks, make one track.
-	f.transcript(chunk{repo: alice, rkey: "a1", subject: videoURI, lang: "en", source: "human", words: words("hello", "world")})
-	f.transcript(chunk{repo: alice, rkey: "a2", subject: videoURI, lang: "EN", source: "human", words: shifted(words("again"), 60_000)})
-	// Another source, another language, and subtitles are each their own track.
-	f.transcript(chunk{repo: alice, rkey: "a3", subject: videoURI, lang: "en", source: "imported", words: words("imported")})
-	f.transcript(chunk{repo: alice, rkey: "a4", subject: videoURI, lang: "es", kind: "subtitles", source: "human", words: words("hola")})
+	f.transcript(fixtureVersion{repo: alice, rkey: "a1", media: videoURI, lang: "EN", source: "human", chunks: [][]transcript.Word{words("hello", "world"), shifted(words("again"), 60_000)}})
+	// Another source, another language, and a translation are each their own track.
+	f.transcript(fixtureVersion{repo: alice, rkey: "a3", media: videoURI, lang: "en", source: "imported", chunks: [][]transcript.Word{words("imported")}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "a4", media: videoURI, lang: "es", translated: true, source: "human", chunks: [][]transcript.Word{words("hola")}})
 	// The node's captions of her video are shown too.
-	f.transcript(chunk{repo: nodeDID, rkey: "n1", subject: videoURI, lang: "en", source: "auto", words: words("robot")})
-	// A stranger's records naming her video are not.
-	f.transcript(chunk{repo: bob, rkey: "b1", subject: videoURI, lang: "en", source: "human", words: words("spam")})
-	// Records of other videos are not.
-	f.transcript(chunk{repo: alice, rkey: "x1", subject: "at://did:plc:alice/place.stream.video/other", lang: "fr", source: "human", words: words("non")})
+	f.transcript(fixtureVersion{repo: nodeDID, rkey: "n1", media: videoURI, lang: "en", source: "auto", chunks: [][]transcript.Word{words("robot")}})
+	// A stranger's transcripts naming her video are not.
+	f.transcript(fixtureVersion{repo: bob, rkey: "b1", media: videoURI, lang: "en", source: "human", chunks: [][]transcript.Word{words("spam")}})
+	// Transcripts of other videos are not.
+	f.transcript(fixtureVersion{repo: alice, rkey: "x1", media: "at://did:plc:alice/place.stream.video/other", lang: "fr", source: "human", chunks: [][]transcript.Word{words("non")}})
 
 	p := f.provider(nil)
 	tracks, err := p.Tracks(ctx, videoURI)
@@ -160,8 +183,8 @@ func TestProviderTracks(t *testing.T) {
 
 	human := got[TrackID(alice, "en", "captions", "human")]
 	require.Equal(t, captions.Track{
-		ID: human.ID, Language: "en", Kind: captions.KindCaptions, Source: captions.SourceHuman,
-		Origin: captions.OriginRecord, Author: alice, Label: "en (human)",
+		ID: human.ID, Language: "EN", Kind: captions.KindCaptions, Source: captions.SourceHuman,
+		Origin: captions.OriginRecord, Author: alice, Label: "EN (human)",
 	}, human)
 	require.Regexp(t, `^record-human-en-[0-9a-f]{8}$`, human.ID)
 
@@ -174,7 +197,7 @@ func TestProviderTracks(t *testing.T) {
 	require.Equal(t, tracks, again, "ids and order are stable")
 	cues, err := p.Cues(ctx, videoURI, human.ID)
 	require.NoError(t, err)
-	require.Equal(t, map[string][2]int64{"hello world": {0, 800}, "again": {60_000, 60_400}}, cueTimes(cues), "language case must not split a track or lose a chunk")
+	require.Equal(t, map[string][2]int64{"hello world": {0, 800}, "again": {60_000, 60_400}}, cueTimes(cues), "every chunk of the version is shown")
 }
 
 func TestTrackIDDependsOnWhoWroteIt(t *testing.T) {
@@ -186,29 +209,44 @@ func TestTrackIDDependsOnWhoWroteIt(t *testing.T) {
 	require.Contains(t, TrackID(alice, "pt-BR", "captions", "auto"), "record-auto-pt-br-")
 }
 
-func TestProviderTrackModelFromGenerator(t *testing.T) {
+func TestProviderTrackModelFromEngine(t *testing.T) {
 	f := newFixture(t)
 	f.video(videoURI, nil)
-	rec := placestream.CaptionTranscript{
-		LexiconTypeID: "place.stream.caption.transcript",
-		Subject:       comatproto.RepoStrongRef{Uri: videoURI, Cid: "bafy"},
-		Text:          "hi", Timings: []int64{100}, Language: "en", Source: "auto", CreatedAt: "2026-09-30T12:00:00.000Z",
-	}
-	model := "whisper-small-q5_1"
-	rec.Generator = &placestream.CaptionTranscript_Generator{Model: &model}
-	require.NoError(t, f.m.UpsertCaptionTranscript(context.Background(), rec, syntax.ATURI("at://"+alice+"/place.stream.caption.transcript/g")))
+	f.transcript(fixtureVersion{repo: alice, rkey: "g", media: videoURI, lang: "en", source: "auto", engine: "whisper-small-q5_1", chunks: [][]transcript.Word{words("hi")}})
 	tracks, err := f.provider(nil).Tracks(context.Background(), videoURI)
 	require.NoError(t, err)
 	require.Len(t, tracks, 1)
 	require.Equal(t, "whisper-small-q5_1", tracks[0].Model)
 }
 
+// Of a video's versions, the latest by record key is current; a livestream's
+// sessions are separate chains, and the latest of each is shown.
+func TestProviderCurrentVersions(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.video(videoURI, connections(live1URI))
+	v1 := f.transcript(fixtureVersion{repo: alice, rkey: "3aaa", media: videoURI, lang: "en", source: "human", chunks: [][]transcript.Word{words("first", "draft")}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "3bbb", media: videoURI, lang: "en", source: "human", derivedFrom: v1, chunks: [][]transcript.Word{words("corrected")}})
+	cues, err := f.provider(nil).Cues(ctx, videoURI, TrackID(alice, "en", "captions", "human"))
+	require.NoError(t, err)
+	require.Equal(t, map[string][2]int64{"corrected": {0, 400}}, cueTimes(cues))
+
+	const live = "at://did:plc:alice/place.stream.video/fromlive"
+	f.video(live, connections(live1URI))
+	origin := liveStart.UnixMilli()
+	s1 := f.transcript(fixtureVersion{repo: alice, rkey: "3ccc", media: live1URI, lang: "en", source: "auto", originMs: origin, chunks: [][]transcript.Word{words("Session", "one.")}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "3ddd", media: live1URI, lang: "en", source: "auto", originMs: origin, derivedFrom: s1, chunks: [][]transcript.Word{words("Session", "one."), shifted(words("More."), 5000)}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "3eee", media: live1URI, lang: "en", source: "auto", originMs: origin + 60_000, chunks: [][]transcript.Word{words("Session", "two.")}})
+	cues, err = f.provider(nil).Cues(ctx, live, TrackID(alice, "en", "captions", "auto"))
+	require.NoError(t, err)
+	require.Equal(t, map[string][2]int64{"Session one.": {0, 1000}, "More.": {5000, 6000}, "Session two.": {60_000, 61_000}}, cueTimes(cues))
+}
+
 func TestProviderCues(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.video(videoURI, nil)
-	f.transcript(chunk{repo: alice, rkey: "late", subject: videoURI, lang: "en", source: "human", words: shifted(words("Second", "bit."), 60_000)})
-	f.transcript(chunk{repo: alice, rkey: "early", subject: videoURI, lang: "en", source: "human", words: shifted(words("First", "bit."), 1000)})
+	f.transcript(fixtureVersion{repo: alice, rkey: "v", media: videoURI, lang: "en", source: "human", chunks: [][]transcript.Word{shifted(words("Second", "bit."), 60_000), shifted(words("First", "bit."), 1000)}})
 	p := f.provider(nil)
 	id := TrackID(alice, "en", "captions", "human")
 
@@ -228,19 +266,28 @@ func TestProviderCues(t *testing.T) {
 	require.Empty(t, tracks)
 }
 
-func TestProviderToleratesBrokenRecords(t *testing.T) {
+func TestProviderToleratesBrokenTranscripts(t *testing.T) {
 	f := newFixture(t)
+	ctx := context.Background()
 	f.video(videoURI, nil)
-	// More durations than words, and no durations for a word: both decode to
-	// what they can.
-	rec := placestream.CaptionTranscript{
-		LexiconTypeID: "place.stream.caption.transcript",
-		Subject:       comatproto.RepoStrongRef{Uri: videoURI, Cid: "bafy"},
-		Text:          "one two three", Timings: []int64{500, 500, -100, 500, 500, 500}, StartMs: 0,
-		Language: "en", Source: "human", CreatedAt: "2026-09-30T12:00:00.000Z",
+	uri := "at://" + alice + "/ing.dasl.taml.transcript/odd"
+	// More durations than words: the extras are ignored.
+	odd := &ingdasl.TamlChunk{LexiconTypeID: "ing.dasl.taml.chunk", Transcript: uri, Text: "one two three", Timings: []int64{500, 500, -100, 500, 500, 500}, CreatedAt: "2026-09-30T12:00:00.000Z"}
+	oddURI := "at://" + alice + "/ing.dasl.taml.chunk/odd"
+	require.NoError(t, f.m.UpsertTamlChunk(ctx, *odd, syntax.ATURI(oddURI)))
+	method := "manual"
+	rec := ingdasl.TamlTranscript{
+		LexiconTypeID: "ing.dasl.taml.transcript", Media: hostedMedia(videoURI, nil, hostPin("audio")), Language: "en",
+		Provenance: &ingdasl.TamlTranscript_Provenance{Method: &method}, CreatedAt: "2026-09-30T12:00:00.000Z",
+		Chunks: []comatproto.RepoStrongRef{
+			// Listed with another CID: shown anyway, as unverified.
+			{Uri: oddURI, Cid: "bafyreinotthischunkscidbutstillshowntoviewersaaaaaaaaaaaaaa"},
+			// Not in the index at all: a gap.
+			{Uri: "at://" + alice + "/ing.dasl.taml.chunk/missing", Cid: "bafy"},
+		},
 	}
-	require.NoError(t, f.m.UpsertCaptionTranscript(context.Background(), rec, syntax.ATURI("at://"+alice+"/place.stream.caption.transcript/odd")))
-	cues, err := f.provider(nil).Cues(context.Background(), videoURI, TrackID(alice, "en", "captions", "human"))
+	require.NoError(t, f.m.UpsertTamlTranscript(ctx, rec, syntax.ATURI(uri)))
+	cues, err := f.provider(nil).Cues(ctx, videoURI, TrackID(alice, "en", "captions", "human"))
 	require.NoError(t, err)
 	require.Equal(t, []captions.TimedCue{
 		{ID: "1", Start: 0, End: time.Second, Text: "one two"},
@@ -264,20 +311,19 @@ func TestProviderPlacesLiveCaptionsOnTheVideo(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.video(videoURI, connections(live1URI))
-	mediaStart := "2026-09-30T12:00:00.000Z"
-	f.transcript(chunk{
-		repo: alice, rkey: "l1", subject: live1URI, lang: "en", source: "auto", mediaStart: mediaStart,
-		words: []transcript.Word{
+	f.transcript(fixtureVersion{
+		repo: alice, rkey: "l1", media: live1URI, lang: "en", source: "auto", originMs: liveStart.UnixMilli(),
+		chunks: [][]transcript.Word{{
 			{Text: "At", StartMs: 5000, EndMs: 5400}, {Text: "start.", StartMs: 5400, EndMs: 6400},
 			// Nothing was being recorded at 15 minutes.
 			{Text: "Unrecorded.", StartMs: 15 * 60_000, EndMs: 15*60_000 + 1000},
 			// 21 minutes in, which is after the gap in the recording.
 			{Text: "After", StartMs: 21 * 60_000, EndMs: 21*60_000 + 400}, {Text: "gap.", StartMs: 21*60_000 + 400, EndMs: 21*60_000 + 1400},
-		},
+		}},
 	})
 	id := TrackID(alice, "en", "captions", "auto")
 
-	t.Run("without recording spans the video starts at mediaStart", func(t *testing.T) {
+	t.Run("without recording spans the video starts at originMs", func(t *testing.T) {
 		cues, err := f.provider(nil).Cues(ctx, videoURI, id)
 		require.NoError(t, err)
 		require.Equal(t, map[string][2]int64{
@@ -311,10 +357,10 @@ func TestProviderWithSeveralLivestreams(t *testing.T) {
 	ctx := context.Background()
 	f.video(videoURI, connections(live1URI, live2URI))
 	// The same session's captions, on the second livestream record after a title change.
-	f.transcript(chunk{repo: alice, rkey: "l1", subject: live1URI, lang: "en", source: "auto", mediaStart: "2026-09-30T12:00:00.000Z",
-		words: []transcript.Word{{Text: "One.", StartMs: 1000, EndMs: 2000}}})
-	f.transcript(chunk{repo: alice, rkey: "l2", subject: live2URI, lang: "en", source: "auto", mediaStart: "2026-09-30T12:00:00.000Z",
-		words: []transcript.Word{{Text: "Two.", StartMs: 3_000_000, EndMs: 3_001_000}}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "l1", media: live1URI, lang: "en", source: "auto", originMs: liveStart.UnixMilli(),
+		chunks: [][]transcript.Word{{{Text: "One.", StartMs: 1000, EndMs: 2000}}}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "l2", media: live2URI, lang: "en", source: "auto", originMs: liveStart.UnixMilli(),
+		chunks: [][]transcript.Word{{{Text: "Two.", StartMs: 3_000_000, EndMs: 3_001_000}}}})
 	id := TrackID(alice, "en", "captions", "auto")
 
 	t.Run("without the recording there is no telling where each livestream starts", func(t *testing.T) {
@@ -340,10 +386,10 @@ func TestProviderRecordsOfTheVideoBeatLiveRecords(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.video(videoURI, connections(live1URI))
-	f.transcript(chunk{repo: alice, rkey: "live", subject: live1URI, lang: "en", source: "auto", mediaStart: "2026-09-30T12:00:00.000Z", words: words("from", "live")})
-	f.transcript(chunk{repo: alice, rkey: "vod", subject: videoURI, lang: "en", source: "auto", words: shifted(words("from", "the", "video"), 2000)})
-	// A different source on the livestream is still offered.
-	f.transcript(chunk{repo: alice, rkey: "ing", subject: live1URI, lang: "en", source: "ingest", mediaStart: "2026-09-30T12:00:00.000Z", words: words("cea")})
+	f.transcript(fixtureVersion{repo: alice, rkey: "live", media: live1URI, lang: "en", source: "auto", originMs: liveStart.UnixMilli(), chunks: [][]transcript.Word{words("from", "live")}})
+	f.transcript(fixtureVersion{repo: alice, rkey: "vod", media: videoURI, lang: "en", source: "auto", chunks: [][]transcript.Word{shifted(words("from", "the", "video"), 2000)}})
+	// Captions that came with the livestream are still offered.
+	f.transcript(fixtureVersion{repo: alice, rkey: "ing", media: live1URI, lang: "en", source: "ingest", originMs: liveStart.UnixMilli(), chunks: [][]transcript.Word{words("cea")}})
 
 	p := f.provider(nil)
 	tracks, err := p.Tracks(ctx, videoURI)
@@ -368,13 +414,13 @@ func TestProviderClipsUseTheirSourceVideosCaptions(t *testing.T) {
 			LexiconTypeID: "place.stream.media.defs#sourceClip", Video: parent, Start: 10_000, End: 20_000,
 		}}
 	})
-	f.transcript(chunk{repo: alice, rkey: "p", subject: parent, lang: "en", source: "human", words: []transcript.Word{
+	f.transcript(fixtureVersion{repo: alice, rkey: "p", media: parent, lang: "en", source: "human", chunks: [][]transcript.Word{{
 		{Text: "before", StartMs: 2000, EndMs: 3000},
 		{Text: "straddles", StartMs: 9_500, EndMs: 10_500}, // half in
 		{Text: "inside.", StartMs: 12_000, EndMs: 13_000},
 		{Text: "right", StartMs: 19_500, EndMs: 20_500},
 		{Text: "outside", StartMs: 25_000, EndMs: 26_000},
-	}})
+	}}})
 	cues, err := f.provider(nil).Cues(ctx, clip, TrackID(alice, "en", "captions", "human"))
 	require.NoError(t, err)
 	require.Equal(t, map[string][2]int64{
@@ -382,9 +428,9 @@ func TestProviderClipsUseTheirSourceVideosCaptions(t *testing.T) {
 		"inside.":   {2000, 3000},
 		"right":     {9500, 10_000},
 	}, cueTimes(cues), "shifted by the clip's start and cut to its length")
-	f.transcript(chunk{repo: alice, rkey: "auto", subject: parent, lang: "en", source: "auto", words: []transcript.Word{
+	f.transcript(fixtureVersion{repo: alice, rkey: "auto", media: parent, lang: "en", source: "auto", chunks: [][]transcript.Word{{
 		{Text: "short", StartMs: 19_900, EndMs: 19_950},
-	}})
+	}}})
 	ac, err := f.provider(nil).Cues(ctx, clip, TrackID(alice, "en", "captions", "auto"))
 	require.NoError(t, err)
 	require.Equal(t, map[string][2]int64{"short": {9900, 10_000}}, cueTimes(ac), "minimum cue duration cannot extend past the clip")
@@ -434,6 +480,10 @@ func (failingStore) GetVideoByURI(context.Context, string) (*placestream.Video, 
 	return nil, errors.New("db is down")
 }
 
-func (failingStore) GetCaptionTranscriptsBySubject(context.Context, string) ([]*model.CaptionTranscript, error) {
+func (failingStore) GetTamlTranscriptsByMedia(context.Context, string) ([]*model.TamlTranscript, error) {
+	return nil, errors.New("db is down")
+}
+
+func (failingStore) GetTamlChunks(context.Context, []string) ([]*model.TamlChunk, error) {
 	return nil, errors.New("db is down")
 }

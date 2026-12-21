@@ -487,6 +487,8 @@ var CollectionFilter = []string{
 	constants.APP_BSKY_ACTOR_PROFILE,
 	constants.PLACE_STREAM_LIVE_RECOMMENDATIONS,
 	constants.APP_BSKY_GRAPH_VERIFICATION,
+	constants.TAML_TRANSCRIPT,
+	constants.TAML_CHUNK,
 }
 
 // indexedCollection is [CollectionFilter] plus our own place.stream.* space.
@@ -767,10 +769,10 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 				}
 			}
 
-			if collection.String() == constants.PLACE_STREAM_CAPTION_TRANSCRIPT {
-				log.Debug(ctx, "deleting caption transcript", "uri", uri)
-				if err := atsync.Model.DeleteCaptionTranscript(ctx, uri); err != nil {
-					log.Error(ctx, "failed to delete caption transcript", "err", err)
+			if collection.String() == constants.TAML_TRANSCRIPT || collection.String() == constants.TAML_CHUNK {
+				log.Debug(ctx, "deleting taml record", "uri", uri)
+				if err := atsync.Model.DeleteTamlRecord(ctx, uri); err != nil {
+					log.Error(ctx, "failed to delete taml record", "err", err)
 				}
 			}
 

@@ -8,9 +8,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/captions"
-	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/comatproto"
-	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
+	"stream.place/streamplace/pkg/spid"
 )
 
 type captionPDS struct {
@@ -23,7 +24,11 @@ func (p *captionPDS) Do(_ context.Context, _, _, _ string, _ map[string]any, bod
 	if len(p.calls) == 1 {
 		return errors.New("temporary PDS failure")
 	}
-	*out.(*comatproto.RepoPutRecord_Output) = comatproto.RepoPutRecord_Output{Uri: "at://" + in.Repo + "/place.stream.caption.transcript/" + in.Rkey, Cid: "bafy"}
+	c, err := spid.GetCID(in.Record.Val.(Record))
+	if err != nil {
+		return err
+	}
+	*out.(*comatproto.RepoPutRecord_Output) = comatproto.RepoPutRecord_Output{Uri: "at://" + in.Repo + "/" + in.Collection + "/" + in.Rkey, Cid: c.String()}
 	return nil
 }
 
@@ -39,12 +44,14 @@ func TestDistributionWriterFinalFlushPDSRetry(t *testing.T) {
 	cue.End = t0.Add(3 * time.Second)
 	h.hub.PublishCanonical(streamer, autoTrack, cue)
 	h.w.StopSession(streamer)
-	require.Len(t, pds.calls, 2)
+	require.Len(t, pds.calls, 3, "the chunk twice, then its version")
 	require.Equal(t, pds.calls[0].Rkey, pds.calls[1].Rkey, "a retry overwrites, rather than duplicating")
-	rec := pds.calls[1].Record.Val.(*placestream.CaptionTranscript)
+	rec := pds.calls[1].Record.Val.(*ingdasl.TamlChunk)
 	require.Equal(t, streamer, pds.calls[1].Repo)
+	require.Equal(t, "ing.dasl.taml.chunk", pds.calls[1].Collection)
+	require.Equal(t, "ing.dasl.taml.transcript", pds.calls[2].Collection)
 	require.Equal(t, int64(1000), rec.StartMs)
-	words := transcript.Decode(transcript.Compact{StartMs: rec.StartMs, Text: rec.Text, Timings: rec.Timings})
+	words := decode(rec)
 	require.Equal(t, int64(3000), words[len(words)-1].EndMs)
 }
 
@@ -60,9 +67,11 @@ func TestDistributionRelayWritesOnlyOwnSidecar(t *testing.T) {
 	say(h, upstream, "other", 2000, "must not copy upstream records")
 	h.w.StopSession(streamer)
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 1)
-	require.Equal(t, Target{Repo: nodeDID, Node: true}, calls[0].target)
-	require.Equal(t, "node speech", calls[0].rec.Text)
+	require.Len(t, calls, 2, "the node's chunk and its version")
+	for _, c := range calls {
+		require.Equal(t, Target{Repo: nodeDID, Node: true}, c.target)
+	}
+	require.Equal(t, "node speech", calls[0].chunk().Text)
 }
 
 func TestDistributionWriterKeepsActiveCanonicalCueAcrossFlush(t *testing.T) {
@@ -78,9 +87,9 @@ func TestDistributionWriterKeepsActiveCanonicalCueAcrossFlush(t *testing.T) {
 	cue.End = t0.Add(3 * time.Second)
 	h.hub.PublishCanonical(streamer, autoTrack, cue)
 	h.w.StopSession(streamer)
-	calls := h.repos.snapshot()
+	calls := only(h.repos.snapshot(), constants.TAML_CHUNK)
 	require.Len(t, calls, 1)
-	words := decode(calls[0].rec)
+	words := decode(calls[0].chunk())
 	require.Equal(t, int64(3000), words[len(words)-1].EndMs, "a flush boundary must not truncate a canonical cue")
 }
 
@@ -97,7 +106,7 @@ func TestDistributionWriterSettlesCanonicalCueAfterSilence(t *testing.T) {
 	h.flushed()
 	calls := h.repos.snapshot()
 	require.Len(t, calls, 1, "silence must not indefinitely defer the last canonical cue")
-	require.Equal(t, "Last speech", calls[0].rec.Text)
+	require.Equal(t, "Last speech", calls[0].chunk().Text)
 	h.w.StopSession(streamer)
-	require.Len(t, h.repos.snapshot(), 1, "session flush does not duplicate the settled cue")
+	require.Len(t, only(h.repos.snapshot(), constants.TAML_CHUNK), 1, "session flush does not duplicate the settled cue")
 }

@@ -1,9 +1,10 @@
-// Package records connects captions to the place.stream.caption.transcript
-// records that outlive a stream: the Writer turns a live session's final cues
-// into records, Importer turns an uploaded VTT or SRT file into records, and
-// Provider reads records back as the caption tracks of a video.
+// Package records connects captions to the TAML transcripts that outlive a
+// stream (ing.dasl.taml.transcript and ing.dasl.taml.chunk; see docs/taml.md):
+// the Writer turns a live session's final cues into transcripts, Importer
+// turns an uploaded VTT or SRT file into one, and Provider reads them back as
+// the caption tracks of a video.
 //
-// # Where records go
+// # Where transcripts go
 //
 // Whose repo a live track is written to follows how the node came to have the
 // track (captions.Track.Origin):
@@ -13,7 +14,7 @@
 //     the streamer's OAuth session;
 //   - sidecar (node captions): the node's own server repo;
 //   - local and record: nowhere. Local captions are for this node's viewers
-//     only, and record tracks already are records.
+//     only, and record tracks already are transcripts.
 //
 // A canonical auto track authored by this node is still written to the
 // streamer's repo. Other tracks naming a third-party author are pass-through
@@ -21,33 +22,42 @@
 //
 // # Cadence
 //
-// A session's final words are batched and written as one record per track
-// every FlushInterval (60 s), plus a last one when the session ends. A record
-// that cannot be written is kept, with its rkey, and retried with exponential
-// backoff (at the rate limit's reset when the PDS says 429), so a retry that
-// follows a write that actually landed overwrites it rather than duplicating
-// it.
+// A session's final words become chunk records of each track every
+// FlushInterval (60 s). Every VersionInterval (10 min), and when the session
+// ends, a new transcript version lists every chunk of the track so far, with
+// derivedFrom naming the version before it; chunks written since the last
+// version are not listed yet, which TAML leaves open for live captions. A
+// record that cannot be written is kept, with its rkey, and retried with
+// exponential backoff (at the rate limit's reset when the PDS says 429), so a
+// retry that follows a write that actually landed overwrites it rather than
+// duplicating it.
 package records
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 )
 
 const (
 	// DefaultFlushInterval is how often a session's pending words are written
-	// as records. One record a minute is 1,440 writes over a 24 hour stream.
+	// as chunks. One chunk a minute is 1,440 writes over a 24 hour stream.
 	DefaultFlushInterval = 60 * time.Second
+	// DefaultVersionInterval is how often a track's chunks so far are listed
+	// in a new transcript version.
+	DefaultVersionInterval = 10 * time.Minute
 	// DefaultStopTimeout bounds the final flush of a session that is ending.
 	DefaultStopTimeout = 30 * time.Second
 
@@ -69,34 +79,42 @@ type Target struct {
 }
 
 // Publisher writes one record, with a caller-chosen rkey, to a target repo and
-// returns its AT URI. Writing the same rkey again replaces the record, which is
+// returns its CID. Writing the same rkey again replaces the record, which is
 // what makes retries safe.
 type Publisher interface {
-	Publish(ctx context.Context, target Target, rkey string, rec *placestream.CaptionTranscript) (uri string, err error)
+	Publish(ctx context.Context, target Target, collection, rkey string, rec Record) (cid string, err error)
+}
+
+// Indexer takes written records into the index. model.Model satisfies it.
+type Indexer interface {
+	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
+	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error
 }
 
 // SubjectResolver returns the strongRef of the livestream record that
-// captions for the streamer's current session belong to.
+// captions for the streamer's current session belong to: the hosted media
+// of its transcripts.
 type SubjectResolver func(ctx context.Context, streamer string, sessionStart time.Time) (comatproto.RepoStrongRef, error)
 
 // Config configures a Writer.
 type Config struct {
 	Hub *captions.Hub
 	// NodeDID is this node's server DID: the repo of sidecar captions and the
-	// generator.node of machine-made ones.
+	// provenance.producer.did of every transcript it writes.
 	NodeDID   string
 	Subject   SubjectResolver
 	Publisher Publisher
-	// Index, when set, is called with every record that was written so it is
+	// Index, when set, takes every record that was written so it is
 	// searchable at once, without waiting for the firehose to bring it back.
-	Index func(ctx context.Context, rec *placestream.CaptionTranscript, uri string) error
+	Index Indexer
 
-	// FlushInterval defaults to DefaultFlushInterval and StopTimeout to
-	// DefaultStopTimeout.
-	FlushInterval time.Duration
-	StopTimeout   time.Duration
-	// Chunking bounds the records a flush makes; the zero value is ionosphere's
-	// five-minute chunks within the lexicon limits.
+	// FlushInterval defaults to DefaultFlushInterval, VersionInterval to
+	// DefaultVersionInterval, and StopTimeout to DefaultStopTimeout.
+	FlushInterval   time.Duration
+	VersionInterval time.Duration
+	StopTimeout     time.Duration
+	// Chunking bounds the chunks a flush makes; the zero value is five-minute
+	// chunks within the writer's record limits.
 	Chunking transcript.ChunkOptions
 
 	// Tick, Now, and RetryDelay exist for tests. Tick replaces the flush
@@ -133,6 +151,9 @@ func NewWriter(cfg Config) (*Writer, error) {
 	}
 	if cfg.FlushInterval <= 0 {
 		cfg.FlushInterval = DefaultFlushInterval
+	}
+	if cfg.VersionInterval <= 0 {
+		cfg.VersionInterval = DefaultVersionInterval
 	}
 	if cfg.StopTimeout <= 0 {
 		cfg.StopTimeout = DefaultStopTimeout
@@ -260,8 +281,11 @@ type session struct {
 	done       chan struct{}
 	origin     bool
 
-	mu     sync.Mutex // guards tracks, which the collector and the flusher share
+	mu     sync.Mutex // guards tracks and audio, which the collector and the flusher share
 	tracks map[string]*trackBuf
+	// audio is the CID of each canonical segment of the session's audio
+	// track, in time order: what its transcripts' trackPin hashes.
+	audio []string
 
 	retryAt     time.Time // flusher only
 	backoff     time.Duration
@@ -276,11 +300,42 @@ type trackBuf struct {
 	pending           map[string]captions.Cue
 	words             []transcript.Word // taken in, not yet part of a record
 	queue             []*queued         // encoded records, oldest first, waiting to be written
+	chain             *chain
+}
+
+// chain is a track's transcript of one livestream record: its chunks so far
+// and the versions that list them. Flusher only.
+type chain struct {
+	target   Target
+	media    string
+	originMs int64
+	next     string // rkey of the next version, which new chunks name
+	chunks   []comatproto.RepoStrongRef
+	pending  int // chunks no version lists yet
+	head     *comatproto.RepoStrongRef
+	listedAt time.Time
 }
 
 type queued struct {
-	rkey string
-	rec  *placestream.CaptionTranscript
+	target           Target
+	collection, rkey string
+	rec              Record
+	cid              string // what the PDS should answer
+}
+
+// AddAudio records the CID of the next canonical segment of the session's
+// audio track (see captions.AudioSegmentCID). A streamer with no session
+// ignores it.
+func (w *Writer) AddAudio(streamer, cid string) {
+	w.mu.Lock()
+	s := w.sessions[streamer]
+	w.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.audio = append(s.audio, cid)
+	s.mu.Unlock()
 }
 
 // backfill takes in the final cues the hub still holds, for a session started
@@ -467,11 +522,14 @@ func (s *session) encode(ctx context.Context, trackID string, final bool) {
 		tb.words = append(tb.words, transcript.WordsFromCue(s.mediaStart, cue)...)
 		delete(tb.pending, id)
 	}
+	track := tb.track
 	if len(tb.words) == 0 {
 		s.mu.Unlock()
+		if final && tb.chain != nil {
+			s.listChain(ctx, tb, track)
+		}
 		return
 	}
-	track := tb.track
 	// Take the words over so the collector can keep appending to a fresh
 	// buffer while the records are built.
 	words := tb.words
@@ -486,61 +544,98 @@ func (s *session) encode(ctx context.Context, trackID string, final bool) {
 		s.mu.Unlock()
 		return
 	}
-	sort.SliceStable(words, func(i, j int) bool { return words[i].StartMs < words[j].StartMs })
-	chunks := transcript.Chunk(words, s.w.cfg.Chunking)
-	now := s.w.cfg.Now().UTC()
-	built := make([]*queued, 0, len(chunks))
-	for _, c := range chunks {
-		built = append(built, &queued{
-			rkey: spid.TIDClock.Next().String(),
-			rec:  s.record(track, subject, c, now),
-		})
+	target, writes := targetFor(s.w.cfg.NodeDID, s.streamer, track)
+	if !writes {
+		return
 	}
+	now := s.w.cfg.Now().UTC()
+	var built []*queued
+	add := s.adder(ctx, target, &built)
+	// A new livestream record (a chapter) starts a new transcript.
+	c := tb.chain
+	if c != nil && c.media != subject.Uri {
+		s.version(ctx, c, track, now, add)
+		c = nil
+	}
+	if c == nil {
+		c = &chain{target: target, media: subject.Uri, originMs: s.mediaStart.UnixMilli(), next: spid.TIDClock.Next().String(), listedAt: now}
+		tb.chain = c
+	}
+	sort.SliceStable(words, func(i, j int) bool { return words[i].StartMs < words[j].StartMs })
+	created := now.Format("2006-01-02T15:04:05.000Z")
+	transcriptURI := recordURI(target.Repo, constants.TAML_TRANSCRIPT, c.next)
+	for _, compact := range transcript.Chunk(words, s.w.cfg.Chunking) {
+		rkey := fmt.Sprintf("%s-%d", c.next, c.pending+1)
+		c.chunks = append(c.chunks, add(constants.TAML_CHUNK, rkey, chunkRecord(transcriptURI, compact, created)))
+		c.pending++
+	}
+	if final || now.Sub(c.listedAt) >= s.w.cfg.VersionInterval {
+		s.version(ctx, c, track, now, add)
+	}
+	s.enqueue(ctx, tb, built)
+}
 
+// listChain writes a version for the chunks of a track's chain that no
+// version lists yet.
+func (s *session) listChain(ctx context.Context, tb *trackBuf, track captions.Track) {
+	var built []*queued
+	s.version(ctx, tb.chain, track, s.w.cfg.Now().UTC(), s.adder(ctx, tb.chain.target, &built))
+	s.enqueue(ctx, tb, built)
+}
+
+// adder returns the function that queues a record for target into built and
+// returns the record's strongRef.
+func (s *session) adder(ctx context.Context, target Target, built *[]*queued) func(collection, rkey string, rec Record) comatproto.RepoStrongRef {
+	return func(collection, rkey string, rec Record) comatproto.RepoStrongRef {
+		ref, err := strongRef(recordURI(target.Repo, collection, rkey), rec)
+		if err != nil {
+			log.Error(ctx, "caption record has no CID", "error", err)
+		}
+		*built = append(*built, &queued{target: target, collection: collection, rkey: rkey, rec: rec, cid: ref.Cid})
+		return ref
+	}
+}
+
+func (s *session) enqueue(ctx context.Context, tb *trackBuf, built []*queued) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tb.queue = append(tb.queue, built...)
 	if over := len(tb.queue) - maxQueuedRecords; over > 0 {
-		log.Warn(ctx, "dropping the oldest unwritten caption records", "track", trackID, "dropped", over)
+		log.Warn(ctx, "dropping the oldest unwritten caption records", "track", tb.track.ID, "dropped", over)
 		tb.queue = tb.queue[over:]
 	}
 }
 
-func (s *session) record(track captions.Track, subject comatproto.RepoStrongRef, c transcript.Compact, now time.Time) *placestream.CaptionTranscript {
+// version adds a transcript version listing every chunk of the chain, when
+// there are chunks no version lists yet.
+func (s *session) version(ctx context.Context, c *chain, track captions.Track, now time.Time, add func(collection, rkey string, rec Record) comatproto.RepoStrongRef) {
+	if c.pending == 0 {
+		return
+	}
+	s.mu.Lock()
+	audio := append([]string(nil), s.audio...)
+	s.mu.Unlock()
+	pin, err := trackPin(audio)
+	if err != nil {
+		log.Error(ctx, "cannot pin the transcript's audio", "error", err)
+		return
+	}
 	language := track.Language
 	if language == "" {
 		language = "und"
 	}
-	kind := string(track.Kind)
-	if kind == "" {
-		kind = string(captions.KindCaptions)
-	}
-	mediaStart := s.mediaStart.Format("2006-01-02T15:04:05.000Z")
-	rec := &placestream.CaptionTranscript{
-		LexiconTypeID: "place.stream.caption.transcript",
-		Subject:       subject,
-		MediaStart:    &mediaStart,
-		StartMs:       c.StartMs,
-		Text:          c.Text,
-		Timings:       c.Timings,
+	rec := &ingdasl.TamlTranscript{
+		LexiconTypeID: constants.TAML_TRANSCRIPT,
+		Media:         hostedMedia(c.media, nil, pin),
+		OriginMs:      &c.originMs,
 		Language:      language,
-		Kind:          &kind,
-		Source:        string(track.Source),
+		Provenance:    provenance(track, s.w.cfg.NodeDID, true),
+		Chunks:        append([]comatproto.RepoStrongRef(nil), c.chunks...),
+		DerivedFrom:   c.head,
 		CreatedAt:     now.Format("2006-01-02T15:04:05.000Z"),
 	}
-	if track.Source == captions.SourceAuto {
-		gen := &placestream.CaptionTranscript_Generator{}
-		if track.Model != "" {
-			model := track.Model
-			gen.Model = &model
-		}
-		if s.w.cfg.NodeDID != "" {
-			node := s.w.cfg.NodeDID
-			gen.Node = &node
-		}
-		rec.Generator = gen
-	}
-	return rec
+	ref := add(constants.TAML_TRANSCRIPT, c.next, rec)
+	c.head, c.next, c.pending, c.listedAt = &ref, spid.TIDClock.Next().String(), 0, now
 }
 
 // publishQueued writes every queued record, oldest first per track, and
@@ -566,15 +661,11 @@ func (s *session) publishQueued(ctx context.Context) bool {
 				s.mu.Unlock()
 				break
 			}
-			head, track := tb.queue[0], tb.track
+			head := tb.queue[0]
 			s.mu.Unlock()
 
-			target, writes := targetFor(s.w.cfg.NodeDID, s.streamer, track)
-			if !writes {
-				s.drop(id, head)
-				continue
-			}
-			uri, err := s.w.cfg.Publisher.Publish(ctx, target, head.rkey, head.rec)
+			uri := recordURI(head.target.Repo, head.collection, head.rkey)
+			cid, err := s.w.cfg.Publisher.Publish(ctx, head.target, head.collection, head.rkey, head.rec)
 			if err != nil {
 				s.fail(ctx, id, err)
 				ok = false
@@ -583,10 +674,21 @@ func (s *session) publishQueued(ctx context.Context) bool {
 				}
 				break
 			}
-			log.Log(ctx, "wrote caption transcript", "uri", uri, "track", id, "words", len(transcript.Tokens(head.rec.Text)))
+			if cid != head.cid {
+				// A version lists its chunks by the CID computed here.
+				log.Error(ctx, "the PDS gave a caption record another CID", "uri", uri, "want", head.cid, "got", cid)
+			}
+			log.Log(ctx, "wrote caption record", "uri", uri, "track", id)
 			if s.w.cfg.Index != nil {
-				if err := s.w.cfg.Index(ctx, head.rec, uri); err != nil {
-					log.Warn(ctx, "failed to index caption transcript", "uri", uri, "error", err)
+				var err error
+				switch rec := head.rec.(type) {
+				case *ingdasl.TamlTranscript:
+					err = s.w.cfg.Index.UpsertTamlTranscript(ctx, *rec, syntax.ATURI(uri))
+				case *ingdasl.TamlChunk:
+					err = s.w.cfg.Index.UpsertTamlChunk(ctx, *rec, syntax.ATURI(uri))
+				}
+				if err != nil {
+					log.Warn(ctx, "failed to index caption record", "uri", uri, "error", err)
 				}
 			}
 			s.drop(id, head)

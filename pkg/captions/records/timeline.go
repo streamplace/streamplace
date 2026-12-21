@@ -49,6 +49,7 @@ func (r StatedbRecording) Spans(ctx context.Context, livestreamURIs []string) ([
 type timeline struct {
 	spans    []Span
 	vodStart []time.Duration // where each span begins on the VOD
+	anchor   time.Time       // without spans, where the VOD begins
 }
 
 // newTimeline builds the mapping for spans in recording order. The first span
@@ -73,6 +74,9 @@ func newTimeline(spans []Span, anchor time.Time) *timeline {
 // lands on the start of the next span; one before the first span comes out
 // negative, and the caller decides what to do with it.
 func (t *timeline) offset(at time.Time) time.Duration {
+	if len(t.spans) == 0 {
+		return at.Sub(t.anchor)
+	}
 	for i, s := range t.spans {
 		if at.Before(s.Start) {
 			if i == 0 {

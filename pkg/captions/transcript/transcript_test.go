@@ -7,7 +7,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The expectations in TestEncode mirror ionosphere's transcript-encoding.test.ts.
 func TestEncode(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -81,14 +80,19 @@ func TestEncode(t *testing.T) {
 			want:  Compact{Text: "héllo 世界 🎉 ß", Timings: []int64{100, 200, 100, -100, 100}},
 		},
 		{
-			name:  "non-breaking and ideographic spaces separate tokens, as in JS",
+			name:  "non-breaking and ideographic spaces stay inside their token",
 			words: []Word{{"a\u00a0b\u3000c", 0, 300}},
+			want:  Compact{Text: "a\u00a0b\u3000c", Timings: []int64{300}},
+		},
+		{
+			name:  "line breaks collapse to single spaces",
+			words: []Word{{"a\u0085b\r\n\tc", 0, 300}},
 			want:  Compact{Text: "a b c", Timings: []int64{100, 100, 100}},
 		},
 		{
-			name:  "U+0085 is not whitespace in JS and stays inside its token",
-			words: []Word{{"a\u0085b", 0, 100}},
-			want:  Compact{Text: "a\u0085b", Timings: []int64{100}},
+			name:  "text is NFC",
+			words: []Word{{"cafe\u0301", 0, 100}},
+			want:  Compact{Text: "caf\u00e9", Timings: []int64{100}},
 		},
 	}
 	for _, tt := range tests {
@@ -115,9 +119,34 @@ func TestDecode(t *testing.T) {
 			want: []Word{{"a", 0, 10}, {"b", 10, 20}},
 		},
 		{
-			name: "fewer entries than words: untimed words are dropped",
+			name: "fewer entries than words: untimed words come without duration",
 			in:   Compact{Text: "a b c", Timings: []int64{10, 10}},
-			want: []Word{{"a", 0, 10}, {"b", 10, 20}},
+			want: []Word{{"a", 0, 10}, {"b", 10, 20}, {"c", 20, 20}},
+		},
+		{
+			name: "the TAML example chunk",
+			in:   Compact{Text: "We are as people quite often data illiterate. We", Timings: []int64{240, 160, 160, 380, 280, 360, 520, 1320, -480, 160}},
+			want: []Word{{"We", 0, 240}, {"are", 240, 400}, {"as", 400, 560}, {"people", 560, 940}, {"quite", 940, 1220}, {"often", 1220, 1580}, {"data", 1580, 2100}, {"illiterate.", 2100, 3420}, {"We", 3900, 4060}},
+		},
+		{
+			name: "tokenLengths cut text without spaces",
+			in:   Compact{Text: "我们经常是数据文盲", Timings: []int64{10, 10, 10, 10, 10}, TokenLengths: []int64{6, 6, 3, 6, 6}},
+			want: []Word{{"我们", 0, 10}, {"经常", 10, 20}, {"是", 20, 30}, {"数据", 30, 40}, {"文盲", 40, 50}},
+		},
+		{
+			name: "short tokenLengths: the rest is one token",
+			in:   Compact{Text: "我们经常是", Timings: []int64{10, 10}, TokenLengths: []int64{6}},
+			want: []Word{{"我们", 0, 10}, {"经常是", 10, 20}},
+		},
+		{
+			name: "tokenLengths past the end are ignored",
+			in:   Compact{Text: "我们经常", Timings: []int64{10, 10}, TokenLengths: []int64{6, 9}},
+			want: []Word{{"我们", 0, 10}, {"经常", 10, 20}},
+		},
+		{
+			name: "a token ending inside a character takes the whole character",
+			in:   Compact{Text: "我们经常", Timings: []int64{10, 10, 10}, TokenLengths: []int64{4, 2}},
+			want: []Word{{"我们", 0, 10}, {"经", 10, 20}, {"常", 20, 30}},
 		},
 		{
 			name: "leading and consecutive gaps accumulate",
@@ -125,8 +154,8 @@ func TestDecode(t *testing.T) {
 			want: []Word{{"a", 200, 210}, {"b", 220, 230}},
 		},
 		{
-			name: "extra whitespace in text is ignored",
-			in:   Compact{Text: "  a \n\n b  ", Timings: []int64{10, 10}},
+			name: "repeated spaces make no empty tokens",
+			in:   Compact{Text: " a  b ", Timings: []int64{10, 10}},
 			want: []Word{{"a", 0, 10}, {"b", 10, 20}},
 		},
 		{

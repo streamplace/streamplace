@@ -10,15 +10,15 @@ import (
 
 	glex "github.com/streamplace/glex/runtime"
 	cbg "github.com/whyrusleeping/cbor-gen"
+	comatproto "stream.place/streamplace/pkg/comatproto"
 )
 
 type CaptionImportCaptions_Input struct {
-	LexiconTypeID string  `json:"$type,omitempty"`
-	Body          string  `json:"body"`
-	Format        string  `json:"format"`
-	Kind          *string `json:"kind,omitempty"`
-	Language      string  `json:"language"`
-	Video         string  `json:"video"`
+	LexiconTypeID string `json:"$type,omitempty"`
+	Body          string `json:"body"`
+	Format        string `json:"format"`
+	Language      string `json:"language"`
+	Video         string `json:"video"`
 }
 
 // RecordTypeID implements glex.Record.
@@ -42,8 +42,11 @@ func (t *CaptionImportCaptions_Input) UnmarshalCBOR(r io.Reader) error {
 }
 
 type CaptionImportCaptions_Output struct {
-	LexiconTypeID string   `json:"$type,omitempty"`
-	Uris          []string `json:"uris"`
+	LexiconTypeID string `json:"$type,omitempty"`
+	// transcript: The new transcript version.
+	Transcript comatproto.RepoStrongRef `json:"transcript"`
+	// uris: Every record written: the chunks, then the transcript.
+	Uris []string `json:"uris"`
 }
 
 // RecordTypeID implements glex.Record.
@@ -68,7 +71,7 @@ func (t *CaptionImportCaptions_Output) UnmarshalCBOR(r io.Reader) error {
 
 // CaptionImportCaptions calls the XRPC method "place.stream.caption.importCaptions".
 //
-// Import a WebVTT or SRT caption file for one of the caller's videos, writing place.stream.caption.transcript records to the caller's repo. Replaces the caller's earlier imported or human-authored records for the same video and language.
+// Import a WebVTT or SRT caption file for one of the caller's videos as a TAML transcript (ing.dasl.taml.transcript and ing.dasl.taml.chunk records) in the caller's repo. When the caller already has a transcript of the video in that language, the import is a new version of it (derivedFrom).
 func CaptionImportCaptions(ctx context.Context, c glex.LexClient, input *CaptionImportCaptions_Input) (*CaptionImportCaptions_Output, error) {
 	var out CaptionImportCaptions_Output
 

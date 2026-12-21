@@ -13,7 +13,7 @@ import (
 	"stream.place/streamplace/pkg/captions/records"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
-	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/ingdasl"
 )
 
 func TestDistributionShutdownReleasesSpeechAndStopsAdmission(t *testing.T) {
@@ -40,11 +40,19 @@ func TestDistributionShutdownReleasesSpeechAndStopsAdmission(t *testing.T) {
 	require.Empty(t, mm.bus.Captions.Tracks("alice"))
 }
 
-type shutdownCaptionPDS struct{ text string }
+type shutdownCaptionPDS struct {
+	text string
+	pin  *ingdasl.TamlTranscript_TrackPin
+}
 
-func (p *shutdownCaptionPDS) Publish(_ context.Context, _ records.Target, _ string, rec *placestream.CaptionTranscript) (string, error) {
-	p.text = rec.Text
-	return "at://alice/place.stream.caption.transcript/last", nil
+func (p *shutdownCaptionPDS) Publish(_ context.Context, _ records.Target, _, _ string, rec records.Record) (string, error) {
+	switch rec := rec.(type) {
+	case *ingdasl.TamlChunk:
+		p.text = rec.Text
+	case *ingdasl.TamlTranscript:
+		p.pin = rec.Media.TamlTranscript_HostedMedia.Audio.Pin.TamlTranscript_TrackPin
+	}
+	return "bafy", nil
 }
 
 func TestDistributionShutdownArchivesAcceptedCanonicalQueue(t *testing.T) {
@@ -61,4 +69,5 @@ func TestDistributionShutdownArchivesAcceptedCanonicalQueue(t *testing.T) {
 	mm.distributeCaptions(context.Background(), vs, canonical, hdr)
 	mm.ShutdownCaptions()
 	require.Equal(t, "Last accepted speech", pds.text, "shutdown drains accepted canonical segments before the final transcript snapshot")
+	require.NotNil(t, pds.pin, "the transcript pins the segments' audio track")
 }

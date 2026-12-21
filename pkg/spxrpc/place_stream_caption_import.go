@@ -23,15 +23,10 @@ func (s *Server) handlePlaceStreamCaptionImportCaptions(ctx context.Context, bod
 	}
 	ctx = log.WithLogValues(ctx, "func", "importCaptions", "did", session.DID, "video", body.Video)
 
-	kind := ""
-	if body.Kind != nil {
-		kind = *body.Kind
-	}
 	imp := &records.Importer{Store: s.model}
-	uris, err := imp.Import(ctx, client, session.DID, records.ImportInput{
+	res, err := imp.Import(ctx, client, session.DID, records.ImportInput{
 		Video:    body.Video,
 		Language: body.Language,
-		Kind:     kind,
 		Format:   body.Format,
 		Body:     body.Body,
 	})
@@ -46,6 +41,6 @@ func (s *Server) handlePlaceStreamCaptionImportCaptions(ctx context.Context, bod
 	default:
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "import captions: "+err.Error())
 	}
-	log.Log(ctx, "imported captions", "language", body.Language, "format", body.Format, "records", len(uris))
-	return &placestream.CaptionImportCaptions_Output{Uris: uris}, nil
+	log.Log(ctx, "imported captions", "language", body.Language, "format", body.Format, "transcript", res.Transcript.Uri)
+	return &placestream.CaptionImportCaptions_Output{Transcript: res.Transcript, Uris: res.URIs}, nil
 }

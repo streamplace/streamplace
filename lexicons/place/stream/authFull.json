@@ -19,7 +19,6 @@
             "place.stream.beta.request",
             "place.stream.broadcast.origin",
             "place.stream.broadcast.syndication",
-            "place.stream.caption.transcript",
             "place.stream.chat.access",
             "place.stream.chat.gate",
             "place.stream.chat.message",

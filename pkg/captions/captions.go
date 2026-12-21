@@ -32,7 +32,7 @@ const (
 	OriginCanonical Origin = "canonical" // mastered into the streamer's signed stream
 	OriginSidecar   Origin = "sidecar"   // node-generated and shared with syndication peers
 	OriginLocal     Origin = "local"     // node-generated for this node's own viewers only
-	OriginRecord    Origin = "record"    // read from place.stream.caption.transcript records
+	OriginRecord    Origin = "record"    // read from TAML transcripts
 )
 
 // Kind distinguishes same-language captions from translated subtitles.
@@ -98,8 +98,7 @@ type TimedCue struct {
 }
 
 // VideoCaptions supplies the caption tracks of videos (VOD): text tracks
-// mastered into the video's MUXL plus place.stream.caption.transcript
-// records.
+// mastered into the video's MUXL plus TAML transcripts.
 type VideoCaptions interface {
 	Tracks(ctx context.Context, video string) ([]Track, error)
 	Cues(ctx context.Context, video, trackID string) ([]TimedCue, error)

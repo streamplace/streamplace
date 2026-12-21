@@ -15,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/captions/webvtt"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
@@ -37,21 +38,26 @@ const maxWritesPerCommit = 200
 // it.
 type ImportStore interface {
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
-	GetCaptionTranscriptsForRepoSubject(ctx context.Context, repoDID, subjectURI string) ([]*model.CaptionTranscript, error)
-	UpsertCaptionTranscript(ctx context.Context, rec placestream.CaptionTranscript, aturi syntax.ATURI) error
-	DeleteCaptionTranscript(ctx context.Context, uri string) error
+	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
+	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*model.TamlTranscript, error)
+	Indexer
 }
 
 // ImportInput is a request to import a caption file.
 type ImportInput struct {
 	Video    string // AT URI of a place.stream.video
 	Language string // BCP 47
-	Kind     string // captions (the default) or subtitles
 	Format   string // vtt or srt
 	Body     string
 }
 
-// Importer turns an uploaded WebVTT or SRT file into transcript records in the
+// ImportResult is what an import wrote.
+type ImportResult struct {
+	Transcript comatproto.RepoStrongRef
+	URIs       []string // the chunks, then the transcript
+}
+
+// Importer turns an uploaded WebVTT or SRT file into a TAML transcript in the
 // uploader's repo.
 type Importer struct {
 	Store    ImportStore
@@ -59,30 +65,20 @@ type Importer struct {
 	Now      func() time.Time // for tests
 }
 
-// Import writes the records of a caption file for one of the caller's videos
-// and returns their URIs. The caller's earlier imported or human-authored
-// records for the same video and language are deleted in the same commit as
-// the new ones are created, so the video never shows both, or neither. An
-// import whose creates and deletes do not fit in one commit is rejected before
-// anything is written.
+// Import writes a transcript of a caption file for one of the caller's videos,
+// its chunks and the transcript record in one commit. When the caller already
+// has a transcript of the video in that language, the new one is a version of
+// it (derivedFrom); the earlier versions stay, as TAML keeps them.
 //
 // A VTT or SRT cue carries timing for the whole cue only, so each cue's words
 // share its time evenly; see transcript.WordsFromCues.
-func (im *Importer) Import(ctx context.Context, client XRPCClient, caller string, in ImportInput) ([]string, error) {
+func (im *Importer) Import(ctx context.Context, client XRPCClient, caller string, in ImportInput) (*ImportResult, error) {
 	uri, err := syntax.ParseATURI(in.Video)
 	if err != nil || uri.Collection().String() != constants.PLACE_STREAM_VIDEO || uri.RecordKey() == "" {
 		return nil, fmt.Errorf("%w: video must be the AT URI of a place.stream.video", ErrInvalidCaptions)
 	}
 	if _, err := syntax.ParseLanguage(in.Language); err != nil {
 		return nil, fmt.Errorf("%w: language %q is not a BCP 47 tag", ErrInvalidCaptions, in.Language)
-	}
-	kind := in.Kind
-	switch kind {
-	case "":
-		kind = string(captions.KindCaptions)
-	case string(captions.KindCaptions), string(captions.KindSubtitles):
-	default:
-		return nil, fmt.Errorf("%w: kind must be captions or subtitles", ErrInvalidCaptions)
 	}
 	video, err := im.Store.GetVideoByURI(ctx, in.Video)
 	if err != nil {
@@ -102,94 +98,131 @@ func (im *Importer) Import(ctx context.Context, client XRPCClient, caller string
 	if len(chunks) == 0 {
 		return nil, fmt.Errorf("%w: the file has no caption text", ErrInvalidCaptions)
 	}
-	videoCID, err := spid.GetCID(video)
-	if err != nil {
-		return nil, fmt.Errorf("get video cid: %w", err)
+	if len(chunks)+1 > maxWritesPerCommit {
+		return nil, fmt.Errorf("%w: the file needs %d records; maximum is %d", ErrInvalidCaptions, len(chunks)+1, maxWritesPerCommit)
 	}
-	subject := comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: in.Video, Cid: videoCID.String()}
+	media, err := im.videoMedia(ctx, in.Video, video)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := im.latest(ctx, caller, in.Video, in.Language)
+	if err != nil {
+		return nil, err
+	}
 
 	now := time.Now()
 	if im.Now != nil {
 		now = im.Now()
 	}
 	created := now.UTC().Format("2006-01-02T15:04:05.000Z")
-	type newRecord struct {
-		rkey string
-		rec  placestream.CaptionTranscript
+	tid := spid.TIDClock.Next().String()
+	transcriptURI := recordURI(caller, constants.TAML_TRANSCRIPT, tid)
+	rec := &ingdasl.TamlTranscript{
+		LexiconTypeID: constants.TAML_TRANSCRIPT,
+		Media:         media,
+		Language:      in.Language,
+		Provenance:    provenance(captions.Track{Source: captions.SourceImported}, "", false),
+		DerivedFrom:   previous,
+		CreatedAt:     created,
 	}
-	news := make([]newRecord, len(chunks))
+	var writes []any
+	var uris []string
+	var chunkRecs []*ingdasl.TamlChunk
 	for i, c := range chunks {
-		news[i] = newRecord{
-			rkey: spid.TIDClock.Next().String(),
-			rec: placestream.CaptionTranscript{
-				LexiconTypeID: constants.PLACE_STREAM_CAPTION_TRANSCRIPT,
-				Subject:       subject,
-				StartMs:       c.StartMs,
-				Text:          c.Text,
-				Timings:       c.Timings,
-				Language:      in.Language,
-				Kind:          &kind,
-				Source:        string(captions.SourceImported),
-				CreatedAt:     created,
-			},
+		rkey := fmt.Sprintf("%s-%d", tid, i+1)
+		chunk := chunkRecord(transcriptURI, c, created)
+		ref, err := strongRef(recordURI(caller, constants.TAML_CHUNK, rkey), chunk)
+		if err != nil {
+			return nil, err
 		}
+		rec.Chunks = append(rec.Chunks, ref)
+		chunkRecs = append(chunkRecs, chunk)
+		uris = append(uris, ref.Uri)
+		writes = append(writes, applyWritesCreate{
+			Type: "com.atproto.repo.applyWrites#create", Collection: constants.TAML_CHUNK,
+			Rkey: rkey, Value: &glex.LexiconTypeDecoder{Val: chunk},
+		})
 	}
-
-	olds, err := im.Store.GetCaptionTranscriptsForRepoSubject(ctx, caller, in.Video)
+	ref, err := strongRef(transcriptURI, rec)
 	if err != nil {
 		return nil, err
 	}
-	var replaced []*model.CaptionTranscript
-	for _, o := range olds {
-		if strings.EqualFold(o.Language, in.Language) && (o.Source == string(captions.SourceImported) || o.Source == string(captions.SourceHuman)) {
-			replaced = append(replaced, o)
-		}
-	}
-
-	var writes []any
-	for _, n := range news {
-		writes = append(writes, applyWritesCreate{
-			Type:       "com.atproto.repo.applyWrites#create",
-			Collection: constants.PLACE_STREAM_CAPTION_TRANSCRIPT,
-			Rkey:       n.rkey,
-			Value:      &glex.LexiconTypeDecoder{Val: &n.rec},
-		})
-	}
-	for _, o := range replaced {
-		u, err := syntax.ParseATURI(o.URI)
-		if err != nil {
-			continue
-		}
-		writes = append(writes, applyWritesDelete{
-			Type:       "com.atproto.repo.applyWrites#delete",
-			Collection: constants.PLACE_STREAM_CAPTION_TRANSCRIPT,
-			Rkey:       u.RecordKey().String(),
-		})
-	}
-	if len(writes) > maxWritesPerCommit {
-		return nil, fmt.Errorf("%w: replacement needs %d writes; maximum is %d", ErrInvalidCaptions, len(writes), maxWritesPerCommit)
-	}
+	uris = append(uris, transcriptURI)
+	writes = append(writes, applyWritesCreate{
+		Type: "com.atproto.repo.applyWrites#create", Collection: constants.TAML_TRANSCRIPT,
+		Rkey: tid, Value: &glex.LexiconTypeDecoder{Val: rec},
+	})
 	body := applyWritesInput{Repo: caller, Writes: writes}
-	var out map[string]any
+	var out struct {
+		Results []struct {
+			URI string `json:"uri"`
+			CID string `json:"cid"`
+		} `json:"results"`
+	}
 	if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.applyWrites", map[string]any{}, body, &out); err != nil {
 		return nil, fmt.Errorf("applyWrites: %w", err)
+	}
+	// The transcript lists its chunks by the CIDs computed here.
+	for i, r := range out.Results {
+		if i < len(rec.Chunks) && r.CID != "" && r.CID != rec.Chunks[i].Cid {
+			log.Error(ctx, "the PDS gave an imported chunk another CID", "uri", r.URI, "want", rec.Chunks[i].Cid, "got", r.CID)
+		}
 	}
 
 	// The firehose brings the commit back to the index, but a request that has
 	// just written captions should be able to read them straight away.
-	uris := make([]string, len(news))
-	for i, n := range news {
-		uris[i] = fmt.Sprintf("at://%s/%s/%s", caller, constants.PLACE_STREAM_CAPTION_TRANSCRIPT, n.rkey)
-		if err := im.Store.UpsertCaptionTranscript(ctx, n.rec, syntax.ATURI(uris[i])); err != nil {
-			log.Warn(ctx, "failed to index imported caption transcript", "uri", uris[i], "error", err)
+	for i, c := range chunkRecs {
+		if err := im.Store.UpsertTamlChunk(ctx, *c, syntax.ATURI(uris[i])); err != nil {
+			log.Warn(ctx, "failed to index imported transcript chunk", "uri", uris[i], "error", err)
 		}
 	}
-	for _, o := range replaced {
-		if err := im.Store.DeleteCaptionTranscript(ctx, o.URI); err != nil {
-			log.Warn(ctx, "failed to drop replaced caption transcript from the index", "uri", o.URI, "error", err)
+	if err := im.Store.UpsertTamlTranscript(ctx, *rec, syntax.ATURI(transcriptURI)); err != nil {
+		log.Warn(ctx, "failed to index imported transcript", "uri", transcriptURI, "error", err)
+	}
+	return &ImportResult{Transcript: ref, URIs: uris}, nil
+}
+
+// videoMedia names the video as the hosted media and pins its audio track by
+// that track record's CID: TAML has no pin kind yet for a track CID a host
+// publishes, so it is a host pin. A video without an indexed audio track
+// record (a clip) is pinned by its own record's CID.
+func (im *Importer) videoMedia(ctx context.Context, videoURI string, video *placestream.Video) (ingdasl.TamlTranscript_Media, error) {
+	if src := video.Source.MediaDefs_SourceTracks; src != nil {
+		for _, ref := range src.Tracks {
+			track, err := im.Store.GetMediaTrackByURI(ctx, ref.Uri)
+			if err != nil {
+				return ingdasl.TamlTranscript_Media{}, fmt.Errorf("get media track: %w", err)
+			}
+			if track != nil && track.Track.MediaDefs_MuxlTrack != nil && track.Track.MediaDefs_MuxlTrack.MediaType == "audio" {
+				audio := ref.Uri
+				return hostedMedia(videoURI, &audio, hostPin(ref.Cid)), nil
+			}
 		}
 	}
-	return uris, nil
+	c, err := spid.GetCID(video)
+	if err != nil {
+		return ingdasl.TamlTranscript_Media{}, fmt.Errorf("get video cid: %w", err)
+	}
+	return hostedMedia(videoURI, nil, hostPin(c.String())), nil
+}
+
+// latest is the caller's current transcript of the media in the language, of
+// any source: the one with the latest record key.
+func (im *Importer) latest(ctx context.Context, caller, media, language string) (*comatproto.RepoStrongRef, error) {
+	rows, err := im.Store.GetTamlTranscriptsByMedia(ctx, media)
+	if err != nil {
+		return nil, err
+	}
+	var latest *model.TamlTranscript
+	for _, r := range rows {
+		if r.RepoDID == caller && strings.EqualFold(r.Language, language) && (latest == nil || r.RKey > latest.RKey) {
+			latest = r
+		}
+	}
+	if latest == nil {
+		return nil, nil
+	}
+	return &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: latest.URI, Cid: latest.CID}, nil
 }
 
 type applyWritesInput struct {
@@ -202,12 +235,6 @@ type applyWritesCreate struct {
 	Collection string `json:"collection"`
 	Rkey       string `json:"rkey"`
 	Value      any    `json:"value"`
-}
-
-type applyWritesDelete struct {
-	Type       string `json:"$type"`
-	Collection string `json:"collection"`
-	Rkey       string `json:"rkey"`
 }
 
 // parseCues reads a caption file of the stated format into cues.

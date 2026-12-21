@@ -82,30 +82,39 @@ addressing is rejected. Sample counts must fit their encoded entries and paired
 incomplete CEA-708 packets; CEA-608 end-of-caption swaps memories without clearing
 them (erase-nondisplayed-memory clears the back buffer).
 
-## Compact transcript records
+## TAML transcripts
 
-[`place.stream.caption.transcript`](/docs/lex-reference/caption/place-stream-caption-transcript/)
-is a chunked record format adapted from Ionosphere's
-`tv.ionosphere.transcript` encoding:
+Transcripts are [TAML 0.20](https://gist.github.com/maboa/d6f7fa98e9457ad99dc4c9d402458e99)
+records: an `ing.dasl.taml.transcript` record is one version of a transcript
+in one language, and lists its `ing.dasl.taml.chunk` records by strong
+reference. A chunk holds:
 
-- **`startMs`** locates the first word relative to the subject's media start.
-- **`text`** contains whitespace-separated words.
-- **`timings`** is flat: each positive integer is the duration in milliseconds
-  of the next word; a negative integer is a silence gap before the next word.
-  Without a gap, a word begins where the previous one ended.
+- **`startMs`**: the chunk's start, counted from the transcript's `originMs`.
+- **`text`**: Unicode NFC tokens separated by exactly one space. Where that
+  rule doesn't fit (an imported cue's line break), **`tokenLengths`** gives
+  each token's length in bytes, and whitespace belongs to the token before it.
+- **`timings`**: each positive integer is the duration in milliseconds of the
+  next token; a negative integer is a silence. Without one, a token begins
+  where the previous one ended.
 
 For example, `startMs: 1000`, `text: "Hello world"`, and
 `timings: [300, -200, 400]` place “Hello” at 1000–1300 ms and “world” at
 1500–1900 ms.
 
-For a livestream subject, all chunks repeat **`mediaStart`**, the wall-clock
-start of the session's first segment. `startMs` is relative to that instant.
-For a video subject, `mediaStart` is absent and offsets are relative to video
-start. A strong reference in `subject` identifies the livestream or video.
-Use the generated reference for the remaining fields and record limits rather
-than assuming a transcript fits in one record.
+The transcript's `media` names the livestream or video record it transcribes.
+For a livestream, `originMs` is the wall-clock start of the session's first
+segment in Unix milliseconds, and the audio is pinned with a `trackPin` over
+the session's audio segments. For a video, offsets count from the start of the
+video, and the audio is pinned by its `place.stream.media.track` record.
 
-Canonical records are published by the origin in the **streamer's repository**
+Live sessions write a chunk every minute and a new transcript version, listing
+every chunk so far with `derivedFrom` naming the previous version, every ten
+minutes and when the session ends. A VOD caption import is one commit of its
+chunks and a new version of the owner's current transcript in that language.
+Conformance details and open questions are in
+[`docs/taml.md`](https://github.com/streamplace/streamplace/blob/main/docs/taml.md).
+
+Canonical transcripts are published by the origin in the **streamer's repository**
 through their stored OAuth session. Imported VOD captions also live there.
 Node-generated sidecars are published in the **generating node's server
 repository**, with node attribution preserved through relays. Republishing a
@@ -203,7 +212,7 @@ Use the generated lexicon pages as the schema source of truth:
 
 - [Caption policy](/docs/lex-reference/metadata/place-stream-metadata-captionpolicy/)
 - [Track views and live/pushed cues](/docs/lex-reference/caption/place-stream-caption-defs/)
-- [Transcript record](/docs/lex-reference/caption/place-stream-caption-transcript/)
+- [TAML transcript and chunk records](https://gist.github.com/maboa/d6f7fa98e9457ad99dc4c9d402458e99)
 - [List tracks](/docs/lex-reference/caption/place-stream-caption-listtracks/)
 - [Download captions](/docs/lex-reference/caption/place-stream-caption-getcaptions/)
 - [Push live captions](/docs/lex-reference/caption/place-stream-caption-pushcaptions/)

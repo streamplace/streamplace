@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/xrpc"
 	"github.com/labstack/echo/v4"
 	glex "github.com/streamplace/glex/runtime"
@@ -16,9 +15,9 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
-	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/statedb"
 )
 
@@ -57,42 +56,45 @@ func SessionClients(state *statedb.StatefulDB) ClientFunc {
 	}
 }
 
-// RepoPublisher writes transcript records to the repo a Target names:
-// streamers' repos through their stored sessions, the node's through its
-// server repo.
+// RepoPublisher writes TAML records to the repo a Target names: streamers'
+// repos through their stored sessions, the node's through its server repo.
 type RepoPublisher struct {
 	CLI     *config.CLI
 	Clients ClientFunc
 }
 
-func (p *RepoPublisher) Publish(ctx context.Context, target Target, rkey string, rec *placestream.CaptionTranscript) (string, error) {
+func (p *RepoPublisher) Publish(ctx context.Context, target Target, collection, rkey string, rec Record) (string, error) {
 	if target.Node {
-		if err := atproto.CommitServerRepoRecord(ctx, p.CLI, constants.PLACE_STREAM_CAPTION_TRANSCRIPT, rkey, rec); err != nil {
+		if err := atproto.CommitServerRepoRecord(ctx, p.CLI, collection, rkey, rec); err != nil {
 			return "", fmt.Errorf("commit to server repo: %w", err)
 		}
-		return fmt.Sprintf("at://%s/%s/%s", target.Repo, constants.PLACE_STREAM_CAPTION_TRANSCRIPT, rkey), nil
+		c, err := spid.GetCID(rec)
+		if err != nil {
+			return "", err
+		}
+		return c.String(), nil
 	}
 	client, err := p.Clients(ctx, target.Repo)
 	if err != nil {
 		return "", err
 	}
-	return putTranscript(ctx, client, target.Repo, rkey, rec)
+	return putRecord(ctx, client, target.Repo, collection, rkey, rec)
 }
 
-// putTranscript writes a record under a chosen rkey, so a repeat of the same
-// write replaces the record instead of adding another.
-func putTranscript(ctx context.Context, client XRPCClient, repo, rkey string, rec *placestream.CaptionTranscript) (string, error) {
+// putRecord writes a record under a chosen rkey, so a repeat of the same
+// write replaces the record instead of adding another, and returns its CID.
+func putRecord(ctx context.Context, client XRPCClient, repo, collection, rkey string, rec Record) (string, error) {
 	in := comatproto.RepoPutRecord_Input{
-		Collection: constants.PLACE_STREAM_CAPTION_TRANSCRIPT,
+		Collection: collection,
 		Record:     &glex.LexiconTypeDecoder{Val: rec},
 		Rkey:       rkey,
 		Repo:       repo,
 	}
 	var out comatproto.RepoPutRecord_Output
 	if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.putRecord", map[string]any{}, in, &out); err != nil {
-		return "", fmt.Errorf("putRecord %s: %w", constants.PLACE_STREAM_CAPTION_TRANSCRIPT, err)
+		return "", fmt.Errorf("putRecord %s: %w", collection, err)
 	}
-	return out.Uri, nil
+	return out.Cid, nil
 }
 
 // LatestLivestream returns the SubjectResolver that points captions at the
@@ -130,7 +132,7 @@ func LatestLivestream(m interface {
 
 // NewNodeWriter returns the Writer a node runs for its live sessions: records
 // are written through the streamers' sessions (clients) and the node's server
-// repo, point at the streamer's latest indexed livestream, and are indexed
+// repo, transcribe the streamer's latest indexed livestream, and are indexed
 // locally as soon as they are written. Wire it into the stream session with
 //
 //	w.StartSession(sessionCtx, streamerDID, firstSegment.StartTime)
@@ -143,9 +145,7 @@ func NewNodeWriter(cli *config.CLI, hub *captions.Hub, m model.Model, clients Cl
 		NodeDID:   cli.ServerDID(),
 		Subject:   LatestLivestream(m),
 		Publisher: &RepoPublisher{CLI: cli, Clients: clients},
-		Index: func(ctx context.Context, rec *placestream.CaptionTranscript, uri string) error {
-			return m.UpsertCaptionTranscript(ctx, *rec, syntax.ATURI(uri))
-		},
+		Index:     m,
 	})
 }
 

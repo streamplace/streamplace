@@ -5,14 +5,15 @@ import (
 	"unicode/utf8"
 )
 
-// Limits of place.stream.caption.transcript.
+// Limits this writer keeps a chunk record within. TAML sets none; these keep
+// a record far below the PDS's record size limit.
 const (
 	MaxTextBytes = 100000
 	MaxTimings   = 40000
 )
 
 // Default chunking targets: a record covers about five minutes of speech,
-// which is a few thousand bytes and well inside the lexicon limits.
+// which is a few thousand bytes and well inside the limits.
 const (
 	DefaultTargetSpan = 5 * time.Minute
 	DefaultMaxSpan    = 6 * time.Minute
@@ -30,7 +31,7 @@ type ChunkOptions struct {
 	MaxSpan time.Duration
 	// Silence is the gap that counts as a boundary once TargetSpan is reached.
 	Silence time.Duration
-	// MaxTextBytes and MaxTimings cap a chunk; they default to the lexicon's.
+	// MaxTextBytes and MaxTimings cap a chunk; they default to the limits above.
 	MaxTextBytes int
 	MaxTimings   int
 }
@@ -56,17 +57,17 @@ func (o ChunkOptions) withDefaults() ChunkOptions {
 
 // Chunk encodes words, which must be in time order, as one or more compact
 // transcripts that each fit a record. Words that start before the time base
-// are clamped to it (a record's startMs cannot be negative).
+// are clamped to it.
 //
 // Chunks end after roughly TargetSpan of speech, at the first sentence end or
 // long silence after that point; failing that, before the word that would take
 // a chunk past MaxSpan, or past the size limits. A chunk never splits a word,
 // and consecutive chunks together hold every word.
 func Chunk(words []Word, opts ChunkOptions) []Compact {
-	return chunkTokens(tokenize(words), opts, Encode)
+	return chunkTokens(tokenize(words), opts)
 }
 
-func chunkTokens(toks []Word, opts ChunkOptions, encode func([]Word) Compact) []Compact {
+func chunkTokens(toks []Word, opts ChunkOptions) []Compact {
 	opts = opts.withDefaults()
 	for i := range toks {
 		toks[i] = clamp(toks[i], opts.MaxTextBytes)
@@ -86,7 +87,7 @@ func chunkTokens(toks []Word, opts ChunkOptions, encode func([]Word) Compact) []
 				add = 2
 			}
 			if textBytes+1+len(w.Text) > opts.MaxTextBytes || entries+add > opts.MaxTimings || w.EndMs-toks[first].StartMs > maxSpan {
-				out = append(out, encode(toks[first:i]))
+				out = append(out, encodeTokens(toks[first:i]))
 				first = i
 				textBytes, entries, cursor = len(w.Text), 1, w.EndMs
 				continue
@@ -101,12 +102,12 @@ func chunkTokens(toks []Word, opts ChunkOptions, encode func([]Word) Compact) []
 		span := w.EndMs - toks[first].StartMs
 		next := toks[i+1]
 		if span >= target && (endsSentence(w.Text) || next.StartMs-w.EndMs >= silence) {
-			out = append(out, encode(toks[first:i+1]))
+			out = append(out, encodeTokens(toks[first:i+1]))
 			first = i + 1
 		}
 	}
 	if first < len(toks) {
-		out = append(out, encode(toks[first:]))
+		out = append(out, encodeTokens(toks[first:]))
 	}
 	return out
 }

@@ -215,3 +215,23 @@ func TestFragmentsReadsCanonicalMuxlTrack(t *testing.T) {
 	require.Greater(t, total, 1)
 	require.Equal(t, frags[0].BaseDecodeTime, frags[0].Samples[0].DTS)
 }
+
+// A signed segment's canonical per-track segments leave out each track's
+// leading signature box, which is not part of MUXL's canonical form.
+func TestCanonicalSegmentsDropSignatures(t *testing.T) {
+	tfhd := func(track uint32) []byte {
+		return box("tfhd", binary.BigEndian.AppendUint32([]byte{0, 0, 0, 0}, track))
+	}
+	signature := box("uuid", bytes.Repeat([]byte{0xc2}, 16), []byte("claim"))
+	canonical := func(track uint32) []byte {
+		return bytes.Join([][]byte{
+			box("uuid", muxlUUID, []byte("catalog")),
+			box("moof", box("traf", tfhd(track))),
+			box("mdat", []byte{byte(track)}),
+		}, nil)
+	}
+	segment := bytes.Join([][]byte{signature, canonical(1), signature, canonical(2)}, nil)
+	got, err := CanonicalSegments(segment)
+	require.NoError(t, err)
+	require.Equal(t, map[uint32][]byte{1: canonical(1), 2: canonical(2)}, got)
+}

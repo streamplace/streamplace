@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Import a WebVTT or SRT caption file for one of the caller's videos, writing place.stream.caption.transcript records to the caller's repo. Replaces the caller's earlier imported or human-authored records for the same video and language.",
+      "description": "Import a WebVTT or SRT caption file for one of the caller's videos as a TAML transcript (ing.dasl.taml.transcript and ing.dasl.taml.chunk records) in the caller's repo. When the caller already has a transcript of the video in that language, the import is a new version of it (derivedFrom).",
       "input": {
         "encoding": "application/json",
         "schema": {
@@ -18,10 +18,6 @@
             "language": {
               "type": "string",
               "format": "language"
-            },
-            "kind": {
-              "type": "string",
-              "knownValues": ["captions", "subtitles"]
             },
             "format": {
               "type": "string",
@@ -38,14 +34,20 @@
         "encoding": "application/json",
         "schema": {
           "type": "object",
-          "required": ["uris"],
+          "required": ["transcript", "uris"],
           "properties": {
+            "transcript": {
+              "type": "ref",
+              "ref": "com.atproto.repo.strongRef",
+              "description": "The new transcript version."
+            },
             "uris": {
               "type": "array",
               "items": {
                 "type": "string",
                 "format": "at-uri"
-              }
+              },
+              "description": "Every record written: the chunks, then the transcript."
             }
           }
         }

@@ -6,25 +6,25 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
 	"stream.place/streamplace/pkg/captions"
 )
 
-// authoredTokens keeps each word's preceding whitespace, including line breaks.
-// The compact format still has exactly one duration per whitespace token.
+// authoredTokens splits NFC text into tokens that keep the whitespace after
+// them, line breaks included, as TAML gives spaces to the token they follow.
 func authoredTokens(text string) []string {
+	text = norm.NFC.String(text)
 	var out []string
-	start, inWord := 0, false
+	start, inSpace := 0, false
 	for i, r := range text {
-		if isSpace(r) {
-			if inWord {
-				out = append(out, text[start:i])
-				start, inWord = i, false
-			}
-		} else {
-			inWord = true
+		if isSeparator(r) {
+			inSpace = true
+		} else if inSpace {
+			out = append(out, text[start:i])
+			start, inSpace = i, false
 		}
 	}
-	if inWord {
+	if start < len(text) {
 		out = append(out, text[start:])
 	}
 	return out
@@ -40,7 +40,7 @@ func WordsFromCues(cues []captions.TimedCue) []Word {
 	var out []Word
 	var cursor int64
 	for i, cue := range sorted {
-		tokens := authoredTokens(strings.TrimSpace(cue.Text))
+		tokens := authoredTokens(strings.TrimFunc(cue.Text, isSeparator))
 		if len(tokens) == 0 {
 			continue
 		}
@@ -68,16 +68,10 @@ func WordsFromCues(cues []captions.TimedCue) []Word {
 }
 
 // ChunkAuthored applies the same record limits as Chunk without normalizing
-// authored whitespace. Chunk boundaries do not become cue boundaries.
+// authored whitespace, which then needs tokenLengths. Chunk boundaries do not
+// become cue boundaries.
 func ChunkAuthored(words []Word, opts ChunkOptions) []Compact {
-	return chunkTokens(words, opts, func(tokens []Word) Compact {
-		return encodeTokens(tokens, true)
-	})
-}
-
-// DecodeAuthored retains whitespace while decoding the standard timings.
-func DecodeAuthored(c Compact) []Word {
-	return decodeTokens(c, authoredTokens(c.Text))
+	return chunkTokens(words, opts)
 }
 
 // AuthoredCues reconstructs imported/human cue boundaries only at explicit
@@ -89,16 +83,19 @@ func AuthoredCues(words []Word) []captions.TimedCue {
 		if len(out) == 0 || word.StartMs > out[len(out)-1].End.Milliseconds() {
 			out = append(out, captions.TimedCue{
 				ID: strconv.Itoa(len(out) + 1), Start: msDuration(word.StartMs),
-				End: msDuration(word.EndMs), Text: strings.TrimLeftFunc(word.Text, isSpace),
+				End: msDuration(word.EndMs), Text: word.Text,
 			})
 			continue
 		}
 		cue := &out[len(out)-1]
-		if word.Text == strings.TrimLeftFunc(word.Text, isSpace) {
+		if cue.Text == strings.TrimRightFunc(cue.Text, isSeparator) {
 			cue.Text += " "
 		}
 		cue.Text += word.Text
 		cue.End = max(cue.End, msDuration(word.EndMs))
+	}
+	for i := range out {
+		out[i].Text = strings.TrimRightFunc(out[i].Text, isSeparator)
 	}
 	return out
 }

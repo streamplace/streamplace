@@ -7,6 +7,7 @@ import (
 	"time"
 
 	upstream "github.com/streamplace/muxl/go"
+	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/captions/fmp4"
 	"stream.place/streamplace/pkg/muxl"
 )
@@ -60,6 +61,34 @@ func SegmentClock(header, segment []byte) (time.Duration, bool, error) {
 		}
 	}
 	return 0, true, fmt.Errorf("caption reference track missing")
+}
+
+// AudioSegmentCID is the BDASL CID of the canonical segment of the segment's
+// source audio track, the lowest-numbered sound track: one entry of a TAML
+// trackPin. ok is false for a segment without audio.
+func AudioSegmentCID(header, segment []byte) (cid string, ok bool, err error) {
+	tracks, err := fmp4.Tracks(header)
+	if err != nil {
+		return "", false, err
+	}
+	var audio uint32
+	for _, t := range tracks {
+		if t.Handler == "soun" && (audio == 0 || t.ID < audio) {
+			audio = t.ID
+		}
+	}
+	if audio == 0 {
+		return "", false, nil
+	}
+	segs, err := fmp4.CanonicalSegments(segment)
+	if err != nil {
+		return "", false, err
+	}
+	seg, ok := segs[audio]
+	if !ok {
+		return "", false, nil
+	}
+	return bdasl.CID(seg), true, nil
 }
 
 // ReadCanonicalWithClock reads cues after admission has classified the segment.

@@ -5,6 +5,7 @@
 package fmp4
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -423,4 +424,57 @@ func parseTrak(trak []byte) (TrackInfo, error) {
 		return nil
 	})
 	return info, err
+}
+
+// muxlUUID is the usertype of the uuid box that opens a MUXL canonical segment.
+var muxlUUID = []byte{0xe6, 0x40, 0x4e, 0xa2, 0x8f, 0x01, 0x43, 0x05, 0x98, 0xda, 0x7b, 0xec, 0x3c, 0x2a, 0x91, 0x73}
+
+// CanonicalSegments splits one GoP's multi-track MUXL segment into each
+// track's canonical segment: its MUXL uuid box and the fragments after it. A
+// signing prefix (any other uuid box) is not part of the canonical form, so it
+// is left out.
+func CanonicalSegments(b []byte) (map[uint32][]byte, error) {
+	out := map[uint32][]byte{}
+	start, end := -1, -1
+	var track uint32
+	flush := func() {
+		if start >= 0 && track != 0 {
+			out[track] = b[start:end]
+		}
+		start, track = -1, 0
+	}
+	off := 0
+	for off+8 <= len(b) {
+		size, typ, hdr, err := boxHeader(b, off)
+		if err != nil {
+			return nil, err
+		}
+		switch typ {
+		case "uuid":
+			flush()
+			if size >= hdr+16 && bytes.Equal(b[off+hdr:off+hdr+16], muxlUUID) {
+				start = off
+			}
+		case "moof":
+			if start >= 0 && track == 0 {
+				_ = children(b[off+hdr:off+size], func(typ string, _, payload []byte) error {
+					if typ == "traf" {
+						return children(payload, func(typ string, _, p []byte) error {
+							if typ == "tfhd" && len(p) >= 8 {
+								track = binary.BigEndian.Uint32(p[4:8])
+							}
+							return nil
+						})
+					}
+					return nil
+				})
+			}
+		}
+		off += size
+		if start >= 0 {
+			end = off
+		}
+	}
+	flush()
+	return out, nil
 }

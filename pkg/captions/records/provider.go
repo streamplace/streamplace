@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
@@ -26,30 +28,34 @@ var ErrTrackNotFound = errors.New("captions/records: no such caption track")
 // Store is the part of the index a Provider reads. model.Model satisfies it.
 type Store interface {
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
-	GetCaptionTranscriptsBySubject(ctx context.Context, subjectURI string) ([]*model.CaptionTranscript, error)
+	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*model.TamlTranscript, error)
+	GetTamlChunks(ctx context.Context, uris []string) ([]*model.TamlChunk, error)
 }
 
-// Provider is a captions.VideoCaptions backed by indexed
-// place.stream.caption.transcript records.
+// Provider is a captions.VideoCaptions backed by indexed TAML transcripts.
 //
-// # Which records belong to a video
+// # Which transcripts belong to a video
 //
 // In decreasing order of precedence, for each (author, language, kind, source):
 //
-//  1. records whose subject is the video itself, which count from the start of
-//     the video;
-//  2. for a clip (a video whose source is another video's time range), records
-//     whose subject is the clipped video, moved onto the clip's timeline and
-//     cut to it;
+//  1. transcripts whose hosted media is the video itself, which count from the
+//     start of the video;
+//  2. for a clip (a video whose source is another video's time range),
+//     transcripts of the clipped video, moved onto the clip's timeline and cut
+//     to it;
 //  3. for a video recorded from livestreams (the livestreams are in its
-//     `connections`), records whose subject is one of those livestreams, which
-//     count from their mediaStart wall-clock instant. A track that has records
-//     at a higher level uses only those.
+//     `connections`), transcripts of one of those livestreams, whose originMs
+//     is a wall-clock instant in Unix milliseconds. A track that has
+//     transcripts at a higher level uses only those.
 //
-// Only the video owner's records and this node's own (the sidecar captions of
-// its server repo) are shown; anyone can write a transcript record that names
-// someone else's video, and a viewer should not get a stranger's captions on a
-// streamer's video unannounced.
+// Of a video's versions, the latest by record key is current, as TAML says.
+// A livestream can have one transcript per live session, each its own chain
+// of versions, so the latest version of every chain is used.
+//
+// Only the video owner's transcripts and this node's own (the sidecar captions
+// of its server repo) are shown; anyone can write a transcript that names
+// someone else's video, and a viewer should not get a stranger's captions on
+// a streamer's video unannounced.
 //
 // # Placing live captions on the video
 //
@@ -78,9 +84,14 @@ const (
 )
 
 type group struct {
-	track captions.Track
-	rows  []*model.CaptionTranscript
-	class int
+	track    captions.Track
+	versions []*version
+	class    int
+}
+
+type version struct {
+	row *model.TamlTranscript
+	rec ingdasl.TamlTranscript
 }
 
 // videoView is what Tracks and Cues work out about a video.
@@ -190,27 +201,48 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 	type key struct{ author, language, kind, source string }
 	byKey := map[key]*group{}
 	for _, s := range subjects {
-		rows, err := p.Store.GetCaptionTranscriptsBySubject(ctx, s.uri)
+		rows, err := p.Store.GetTamlTranscriptsByMedia(ctx, s.uri)
 		if err != nil {
 			return nil, err
 		}
+		// A version that a later one is derived from is no longer current,
+		// whatever its source: an owner's correction replaces auto captions.
+		superseded := map[string]bool{}
 		for _, row := range rows {
-			if !trusted[row.RepoDID] {
+			if rec, err := row.ToRecord(); err == nil && rec.DerivedFrom != nil {
+				superseded[rec.DerivedFrom.Uri] = true
+			}
+		}
+		collection := ""
+		if u, err := syntax.ParseATURI(s.uri); err == nil {
+			collection = u.Collection().String()
+		}
+		for _, row := range rows {
+			if !trusted[row.RepoDID] || superseded[row.URI] {
 				continue
 			}
-			k := key{row.RepoDID, strings.ToLower(row.Language), row.Kind, row.Source}
+			rec, err := row.ToRecord()
+			if err != nil {
+				log.Warn(ctx, "skipping unreadable transcript", "uri", row.URI, "error", err)
+				continue
+			}
+			t := trackOf(row, &rec, collection)
+			k := key{row.RepoDID, strings.ToLower(row.Language), string(t.Kind), string(t.Source)}
 			g := byKey[k]
 			// Subjects are visited in precedence order, so a track that was
-			// first seen at one class ignores rows of the lower classes.
+			// first seen at one class ignores transcripts of the lower classes.
 			switch {
 			case g == nil:
-				g = &group{track: trackOf(row), class: s.class}
+				g = &group{track: t, class: s.class}
 				byKey[k] = g
 			case s.class > g.class:
 				continue
 			}
-			g.rows = append(g.rows, row)
+			g.versions = append(g.versions, &version{row: row, rec: rec})
 		}
+	}
+	for _, g := range byKey {
+		g.versions = current(g.versions, g.class == classLive)
 	}
 	for _, g := range byKey {
 		v.groups = append(v.groups, g)
@@ -263,22 +295,35 @@ func TrackID(author, language, kind, source string) string {
 	return fmt.Sprintf("record-%s-%s-%s", source, strings.ToLower(language), hex.EncodeToString(sum[:4]))
 }
 
-func trackOf(row *model.CaptionTranscript) captions.Track {
+func trackOf(row *model.TamlTranscript, rec *ingdasl.TamlTranscript, mediaCollection string) captions.Track {
+	kind := captions.KindCaptions
+	if rec.TranslatedFrom != nil {
+		kind = captions.KindSubtitles
+	}
+	source := sourceOf(rec, mediaCollection)
 	t := captions.Track{
-		ID:       TrackID(row.RepoDID, row.Language, row.Kind, row.Source),
+		ID:       TrackID(row.RepoDID, row.Language, string(kind), string(source)),
 		Language: row.Language,
-		Kind:     captions.Kind(row.Kind),
-		Source:   captions.Source(row.Source),
+		Kind:     kind,
+		Source:   source,
 		Origin:   captions.OriginRecord,
 		Author:   row.RepoDID,
 	}
 	t.Label = label(t)
-	if t.Source == captions.SourceAuto {
-		if rec, err := row.ToRecord(); err == nil && rec.Generator != nil && rec.Generator.Model != nil {
-			t.Model = *rec.Generator.Model
-		}
+	if source == captions.SourceAuto && rec.Provenance != nil && rec.Provenance.Engine != nil {
+		t.Model = *rec.Provenance.Engine
 	}
 	return t
+}
+
+// current picks the versions a track shows, in record key order: the latest,
+// or with chains (one per live session), every version no other supersedes.
+func current(versions []*version, chains bool) []*version {
+	sort.Slice(versions, func(i, j int) bool { return versions[i].row.RKey < versions[j].row.RKey })
+	if chains {
+		return versions
+	}
+	return versions[len(versions)-1:]
 }
 
 func label(t captions.Track) string {
@@ -294,37 +339,54 @@ func label(t captions.Track) string {
 	return t.Language + " (" + what + ")"
 }
 
-// words decodes every record of a track into words on the video's timeline,
-// in time order.
+// words decodes the chunks of a track's current versions into words on the
+// video's timeline, in time order. A chunk whose CID is not the one listed is
+// still used, as TAML readers do, and a missing one leaves a gap.
 func (p *Provider) words(ctx context.Context, v *videoView, g *group) ([]transcript.Word, error) {
 	var tl *timeline
 	var out []transcript.Word
-	for _, row := range g.rows {
-		rec, err := row.ToRecord()
+	for _, ver := range g.versions {
+		uris := make([]string, len(ver.rec.Chunks))
+		for i, ref := range ver.rec.Chunks {
+			uris[i] = ref.Uri
+		}
+		rows, err := p.Store.GetTamlChunks(ctx, uris)
 		if err != nil {
-			log.Warn(ctx, "skipping unreadable caption transcript", "uri", row.URI, "error", err)
-			continue
+			return nil, err
 		}
-		compact := transcript.Compact{Text: rec.Text, StartMs: rec.StartMs, Timings: rec.Timings}
-		var ws []transcript.Word
-		if authoredSource(g.track.Source) {
-			ws = transcript.DecodeAuthored(compact)
-		} else {
-			ws = transcript.Decode(compact)
+		byURI := make(map[string]*model.TamlChunk, len(rows))
+		for _, r := range rows {
+			byURI[r.URI] = r
 		}
-		switch g.class {
-		case classVideo:
-			out = append(out, ws...)
-		case classClip:
-			out = append(out, shiftWords(ws, -v.clipStart.Milliseconds(), (v.clipEnd-v.clipStart).Milliseconds())...)
-		case classLive:
-			if row.MediaStart == nil {
+		var origin int64
+		if ver.rec.OriginMs != nil {
+			origin = *ver.rec.OriginMs
+		}
+		for _, ref := range ver.rec.Chunks {
+			row := byURI[ref.Uri]
+			if row == nil {
 				continue
 			}
-			if tl == nil {
-				tl = v.timelineFor(g)
+			if row.CID != ref.Cid {
+				log.Debug(ctx, "transcript chunk is not the listed version", "uri", ref.Uri, "listed", ref.Cid, "indexed", row.CID)
 			}
-			out = append(out, liveWords(ws, row.MediaStart.UTC(), tl)...)
+			chunk, err := row.ToRecord()
+			if err != nil {
+				log.Warn(ctx, "skipping unreadable transcript chunk", "uri", row.URI, "error", err)
+				continue
+			}
+			ws := transcript.Decode(transcript.Compact{Text: chunk.Text, StartMs: chunk.StartMs, Timings: chunk.Timings, TokenLengths: chunk.TokenLengths})
+			switch g.class {
+			case classVideo:
+				out = append(out, shiftWords(ws, origin, math.MaxInt64)...)
+			case classClip:
+				out = append(out, shiftWords(ws, origin-v.clipStart.Milliseconds(), (v.clipEnd-v.clipStart).Milliseconds())...)
+			case classLive:
+				if tl == nil {
+					tl = v.timelineFor(g)
+				}
+				out = append(out, liveWords(ws, time.UnixMilli(origin).UTC(), tl)...)
+			}
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].StartMs < out[j].StartMs })
@@ -351,35 +413,36 @@ func shiftWords(ws []transcript.Word, delta, limit int64) []transcript.Word {
 	return out
 }
 
-// timelineFor is the mapping of a track's livestream records onto the video:
-// through the recording spans when there are any, pinned so that the earliest
-// mediaStart of the track is the first span's start; otherwise an empty
-// timeline, which stands for a video that starts at mediaStart.
+// timelineFor is the mapping of a track's livestream transcripts onto the
+// video: through the recording spans when there are any, pinned so that the
+// earliest originMs of the track is the first span's start; otherwise a video
+// that starts at that originMs.
 func (v *videoView) timelineFor(g *group) *timeline {
-	if len(v.spans) == 0 {
-		return &timeline{}
-	}
 	var anchor *time.Time
-	for _, row := range g.rows {
-		if row.MediaStart != nil && (anchor == nil || row.MediaStart.Before(*anchor)) {
-			anchor = row.MediaStart
+	for _, ver := range g.versions {
+		if ver.rec.OriginMs == nil {
+			continue
+		}
+		if t := time.UnixMilli(*ver.rec.OriginMs); anchor == nil || t.Before(*anchor) {
+			anchor = &t
 		}
 	}
-	if anchor == nil {
-		return &timeline{}
+	if anchor == nil || len(v.spans) == 0 {
+		t := &timeline{}
+		if anchor != nil {
+			t.anchor = *anchor
+		}
+		return t
 	}
 	return newTimeline(v.spans, anchor.UTC())
 }
 
-// liveWords puts the words of one livestream record, whose offsets count from
-// mediaStart, on the video's timeline.
+// liveWords puts the words of one livestream chunk, whose offsets count from
+// mediaStart (the transcript's originMs), on the video's timeline.
 func liveWords(ws []transcript.Word, mediaStart time.Time, tl *timeline) []transcript.Word {
 	out := make([]transcript.Word, 0, len(ws))
 	for _, w := range ws {
-		start := w.StartMs
-		if len(tl.spans) > 0 {
-			start = tl.offset(mediaStart.Add(time.Duration(w.StartMs) * time.Millisecond)).Milliseconds()
-		}
+		start := tl.offset(mediaStart.Add(time.Duration(w.StartMs) * time.Millisecond)).Milliseconds()
 		end := start + (w.EndMs - w.StartMs)
 		if end <= 0 {
 			continue

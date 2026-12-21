@@ -1,102 +1,117 @@
-// Package transcript converts between timed words and the compact transcript
-// encoding of place.stream.caption.transcript, which is the encoding of
-// ionosphere's tv.ionosphere.transcript: `text` holds the words separated by
-// whitespace, `startMs` is where the first word starts, and `timings` is a flat
-// list in which a positive entry is the duration of the next word in
-// milliseconds and a negative entry is a silence gap. Words are contiguous
-// unless a gap says otherwise.
+// Package transcript converts between timed words and the text and timings of
+// a TAML 0.20 chunk (ing.dasl.taml.chunk; see docs/taml.md).
 //
-// Encode and Decode follow ionosphere's reference implementation
-// (formats/tv.ionosphere/ts/transcript-encoding.ts) step for step, including
-// its quirks, so records written here read back identically there and the
-// other way around:
-//
-//   - a gap entry is written only when a word starts after the end of the
-//     previous word; a word that starts early (overlap) just follows the
-//     previous word, so on decode it lands late;
-//   - every word lasts at least 1 ms. The encoder's cursor still advances to the
-//     word's real end, so a zero-length word makes everything after it decode
-//     1 ms late when the next word started exactly where it did;
-//   - decoding pairs the Nth positive entry with the Nth whitespace token and
-//     ignores positive entries beyond the last token; tokens left without a
-//     timing are dropped.
+// Text is Unicode NFC. Tokens are separated by exactly one U+0020, unless the
+// chunk carries tokenLengths, which give each token's length in bytes, with
+// any whitespace belonging to the token it follows. `timings` pairs the Nth
+// positive entry with the Nth token; a negative entry is a silence.
 package transcript
 
 import (
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
-// Compact is the stored form of one transcript chunk.
+// Compact is the stored form of one transcript chunk. TokenLengths is nil
+// under the space rule.
 type Compact struct {
-	Text    string
-	StartMs int64
-	Timings []int64
+	Text         string
+	StartMs      int64
+	Timings      []int64
+	TokenLengths []int64
 }
 
-// Word is one word with its span in milliseconds from the chunk's time base
-// (the subject's media start; see place.stream.caption.transcript).
+// Word is one token with its span in milliseconds from the chunk's time base
+// (the transcript's originMs).
 type Word struct {
 	Text    string
 	StartMs int64
 	EndMs   int64
 }
 
-// isSpace reports whether r is whitespace in the sense of a JavaScript regular
-// expression's \s, which is how ionosphere tokenizes `text`. It differs from
-// unicode.IsSpace on U+0085 (not whitespace in JS) and U+FEFF (whitespace in
-// JS), and keeping to the JS set means every reader agrees on which token is
-// which.
-func isSpace(r rune) bool {
+// isSeparator reports whether a writer collapses r into a single U+0020:
+// tabs, line breaks, and spaces. Non-breaking spaces stay inside tokens.
+func isSeparator(r rune) bool {
 	switch r {
-	case '\t', '\n', '\v', '\f', '\r', ' ', 0x00a0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff:
+	case '\t', '\n', '\v', '\f', '\r', ' ', 0x85, 0x2028, 0x2029:
 		return true
 	}
-	return r >= 0x2000 && r <= 0x200a
+	return false
 }
 
-// Tokens splits text into words the way every reader of a compact transcript
-// must: on runs of whitespace, discarding empty tokens.
+// Tokens splits writer input into tokens: NFC, then on runs of collapsible
+// whitespace, discarding empty tokens.
 func Tokens(text string) []string {
-	return strings.FieldsFunc(text, isSpace)
+	return strings.FieldsFunc(norm.NFC.String(text), isSeparator)
 }
 
-// Encode packs words, which must be in time order, into the compact form. A
-// word whose text holds internal whitespace is several tokens in the stored
-// form, so it is split and its span divided evenly between the pieces; a word
-// with no text is dropped.
+// Encode packs words, which must be in time order, into the space-rule form.
+// A word whose text holds whitespace is several tokens, so it is split and its
+// span divided evenly between the pieces; a word with no text is dropped.
 func Encode(words []Word) Compact {
-	return encodeTokens(tokenize(words), false)
+	return encodeTokens(tokenize(words))
 }
 
-func encodeTokens(tokens []Word, authored bool) Compact {
+// encodeTokens writes tokens back to back. Tokens that end in whitespace (see
+// WordsFromCues) keep it, and the chunk then needs tokenLengths unless every
+// separator is a single space.
+func encodeTokens(tokens []Word) Compact {
 	if len(tokens) == 0 {
 		return Compact{Timings: []int64{}}
 	}
-	text := make([]string, len(tokens))
-	separator := " "
-	if authored {
-		separator = ""
-	}
+	var text strings.Builder
+	lengths := make([]int64, len(tokens))
 	for i, t := range tokens {
-		text[i] = t.Text
-		if authored && i > 0 && t.Text == strings.TrimLeftFunc(t.Text, isSpace) {
-			text[i] = " " + t.Text
+		// A token keeps the whitespace after it, even the chunk's last one
+		// (an authored line break); between tokens there is at least a space.
+		tok := t.Text
+		if i+1 < len(tokens) && tok == strings.TrimRightFunc(tok, isSeparator) {
+			tok += " "
 		}
+		text.WriteString(tok)
+		lengths[i] = int64(len(tok))
 	}
-	startMs := tokens[0].StartMs
-	timings := make([]int64, 0, len(tokens))
-	cursor := startMs
-	for _, t := range tokens {
-		if gap := t.StartMs - cursor; gap > 0 {
-			timings = append(timings, -gap)
-		}
-		timings = append(timings, max(t.EndMs-t.StartMs, 1))
-		cursor = t.EndMs
+	c := Compact{Text: text.String(), StartMs: tokens[0].StartMs, Timings: timings(tokens)}
+	if !spaceRule(c.Text, len(tokens)) {
+		c.TokenLengths = lengths
 	}
-	return Compact{Text: strings.Join(text, separator), StartMs: startMs, Timings: timings}
+	return c
 }
 
-// tokenize makes every Word hold exactly one whitespace-free token.
+// spaceRule reports whether text is n tokens separated by single spaces, with
+// no other collapsible whitespace.
+func spaceRule(text string, n int) bool {
+	parts := strings.Split(text, " ")
+	if len(parts) != n {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || strings.IndexFunc(p, isSeparator) >= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// timings writes each token's duration, at least 1 ms, with a silence before
+// a token that starts after the previous one ended. An overlapping token just
+// follows the previous one.
+func timings(tokens []Word) []int64 {
+	out := make([]int64, 0, len(tokens))
+	cursor := tokens[0].StartMs
+	for _, t := range tokens {
+		if gap := t.StartMs - cursor; gap > 0 {
+			out = append(out, -gap)
+		}
+		out = append(out, max(t.EndMs-t.StartMs, 1))
+		cursor = t.EndMs
+	}
+	return out
+}
+
+// tokenize makes every Word hold exactly one NFC token with no whitespace.
 func tokenize(words []Word) []Word {
 	out := make([]Word, 0, len(words))
 	for _, w := range words {
@@ -129,12 +144,22 @@ func spread(tokens []string, startMs, endMs int64) []Word {
 	return out
 }
 
-// Decode unpacks a compact transcript into words with their spans.
+// Decode unpacks a chunk into words with their spans, recovering from broken
+// chunks as TAML readers do: extra timings are ignored, consecutive silences
+// add up, a zero counts as a token with no duration, and tokens left without a
+// timing are kept, without duration, where the timed ones end. Words decoded
+// from tokenLengths keep their trailing whitespace.
 func Decode(c Compact) []Word {
-	return decodeTokens(c, Tokens(c.Text))
-}
-
-func decodeTokens(c Compact, tokens []string) []Word {
+	var tokens []string
+	if c.TokenLengths != nil {
+		tokens = tokensFromLengths(c.Text, c.TokenLengths)
+	} else {
+		for _, t := range strings.Split(c.Text, " ") {
+			if t != "" {
+				tokens = append(tokens, t)
+			}
+		}
+	}
 	out := make([]Word, 0, len(tokens))
 	cursor := c.StartMs
 	for _, v := range c.Timings {
@@ -147,6 +172,35 @@ func decodeTokens(c Compact, tokens []string) []Word {
 		}
 		out = append(out, Word{Text: tokens[len(out)], StartMs: cursor, EndMs: cursor + v})
 		cursor += v
+	}
+	for _, t := range tokens[len(out):] {
+		out = append(out, Word{Text: t, StartMs: cursor, EndMs: cursor})
+	}
+	return out
+}
+
+// tokensFromLengths cuts text by byte lengths: lengths running past the end
+// are ignored, a token ending inside a character extends to its end, and text
+// the lengths don't cover is one more token.
+func tokensFromLengths(text string, lengths []int64) []string {
+	var out []string
+	pos := 0
+	for _, n := range lengths {
+		if n <= 0 || pos >= len(text) {
+			continue
+		}
+		end := pos + int(n)
+		if end > len(text) {
+			break
+		}
+		for end < len(text) && !utf8.RuneStart(text[end]) {
+			end++
+		}
+		out = append(out, text[pos:end])
+		pos = end
+	}
+	if pos < len(text) {
+		out = append(out, text[pos:])
 	}
 	return out
 }

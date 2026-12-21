@@ -15,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/records"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -91,9 +92,21 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 	const trackURI = "at://did:plc:alice/place.stream.media.track/track"
 	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{Track: placestream.MediaTrack_Track{MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: cid, TrackId: "1", MediaType: "video"}}}, syntax.ATURI(trackURI)))
 	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: []comatproto.RepoStrongRef{{Uri: trackURI, Cid: "bafy"}}}}}, syntax.ATURI(video)))
-	for _, source := range []string{"auto", "imported"} {
-		rec := placestream.CaptionTranscript{Subject: comatproto.RepoStrongRef{Uri: video, Cid: "bafy"}, Text: "The mastered text", StartMs: 0, Timings: []int64{100, 100, 200}, Language: "EN", Source: source, CreatedAt: "2026-09-30T00:00:00Z"}
-		require.NoError(t, m.UpsertCaptionTranscript(ctx, rec, syntax.ATURI("at://did:plc:alice/place.stream.caption.transcript/"+source)))
+	for _, method := range []string{"automatic", ""} {
+		rkey := "3" + method + "x"
+		chunkURI := "at://did:plc:alice/ing.dasl.taml.chunk/" + rkey
+		chunk := ingdasl.TamlChunk{Transcript: "at://did:plc:alice/ing.dasl.taml.transcript/" + rkey, Text: "The mastered text", Timings: []int64{100, 100, 200}, CreatedAt: "2026-09-30T00:00:00Z"}
+		require.NoError(t, m.UpsertTamlChunk(ctx, chunk, syntax.ATURI(chunkURI)))
+		rec := ingdasl.TamlTranscript{
+			Media: ingdasl.TamlTranscript_Media{TamlTranscript_HostedMedia: &ingdasl.TamlTranscript_HostedMedia{Record: video, Audio: ingdasl.TamlTranscript_Audio{
+				Pin: ingdasl.TamlTranscript_Audio_Pin{TamlTranscript_HostPin: &ingdasl.TamlTranscript_HostPin{Id: "audio"}},
+			}}},
+			Language: "EN", Chunks: []comatproto.RepoStrongRef{{Uri: chunkURI, Cid: "bafy"}}, CreatedAt: "2026-09-30T00:00:00Z",
+		}
+		if method != "" {
+			rec.Provenance = &ingdasl.TamlTranscript_Provenance{Method: &method}
+		}
+		require.NoError(t, m.UpsertTamlTranscript(ctx, rec, syntax.ATURI("at://did:plc:alice/ing.dasl.taml.transcript/"+rkey)))
 	}
 	p := &VideoCaptions{Model: m, Store: store, Records: &records.Provider{Store: m}}
 	tracks, err := p.Tracks(ctx, video)

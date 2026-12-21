@@ -141,7 +141,7 @@ Canonical transcript records are written by the origin to the streamer's repo
 using the stored streamer OAuth session. A node publishes only its own sidecar
 transcripts to its server repo, not copies attributed to itself of another
 node's records. See
-[the transcript reference](/docs/lex-reference/caption/place-stream-caption-transcript/).
+[the transcript format](/docs/features-dev/captions/#taml-transcripts).
 
 Routing and policy checks are implemented in
 [`pkg/captions/policy.go`](https://github.com/streamplace/streamplace/blob/main/pkg/captions/policy.go)

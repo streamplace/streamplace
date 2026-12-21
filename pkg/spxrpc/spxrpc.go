@@ -261,11 +261,21 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	if resp.StatusCode == http.StatusLoopDetected {
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
+	body, err := io.ReadAll(resp.Body)
+	if err == nil && resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		// Pass an XRPC error such as RecordNotFound through, so clients can
+		// tell a missing record from a failure.
+		var xe struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(body, &xe) == nil && xe.Error != "" {
+			return echo.NewHTTPError(resp.StatusCode, map[string]string{"error": xe.Error, "message": xe.Message})
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
 	}
-
-	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
 	}

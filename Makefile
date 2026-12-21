@@ -79,11 +79,11 @@ app: install
 	pnpm run build
 
 .PHONY: app-cached
-app-cached: whisper-wasm
+app-cached:
 	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; else echo "frontends already built, run make app to rebuild"; fi
 
-# Worker generation uses the workspace TypeScript compiler. app-cached can
-# reach this target before app/install on a fresh checkout.
+# Worker generation uses the workspace TypeScript compiler, which a fresh
+# checkout may not have installed yet.
 .PHONY: whisper-wasm
 whisper-wasm:
 	test -f node_modules/typescript/package.json || pnpm install

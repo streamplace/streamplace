@@ -225,7 +225,10 @@ for (const frontend of ["app", "web"] as const) {
         const saved = page.waitForResponse(
           (response) =>
             response.request().method() === "POST" &&
-            response.url().includes("/xrpc/com.atproto.repo.putRecord") &&
+            // A first save creates the record; later ones replace it.
+            /\/xrpc\/com\.atproto\.repo\.(put|create)Record/.test(
+              response.url(),
+            ) &&
             response
               .request()
               .postData()

@@ -79,7 +79,7 @@ func NewWebsocketReplicator(cli *config.CLI, bus *bus.Bus, mod model.Model, mm *
 		latest:     make(map[string]latestOrigin),
 		mm:         mm,
 		moqCert:    moqCert,
-		pushOrigin: official.NewOriginProducer(),
+		pushOrigin: newMoqOrigin(cli),
 		live:       map[string]*liveStream{},
 		pushPeers:  map[string]PushPeerStatus{},
 		pushed:     map[string]int{},

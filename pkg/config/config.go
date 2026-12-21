@@ -168,6 +168,7 @@ type CLI struct {
 	MoqURL                      string
 	MoqMaxTracks                int
 	MoqMaxGroupMB               int
+	MoqCacheMB                  int
 	BehindHTTPSProxy            bool
 	SegmentDebugDir             string
 	AdminDIDs                   []string
@@ -1161,6 +1162,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       16,
 				Destination: &cli.MoqMaxGroupMB,
 				Sources:     urfavecli.EnvVars("SP_MOQ_MAX_GROUP_MB"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "moq-cache-mb",
+				Usage:       "most Media over QUIC media cached per origin (the broadcasts this node serves or pushes, and each peer session's), in MiB; past it the oldest groups are dropped. 0 disables the cap, so a long stream's groups are kept until it ends",
+				Value:       256,
+				Destination: &cli.MoqCacheMB,
+				Sources:     urfavecli.EnvVars("SP_MOQ_CACHE_MB"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "behind-https-proxy",

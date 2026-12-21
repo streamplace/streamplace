@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -118,10 +119,12 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 		// The rendition list last sent to this viewer, as its joined names.
 		var sentRenditions atomic.Value
 		sentRenditions.Store("")
+		ch := a.Bus.SubscribeViewer(repoDID, func() {
+			conn.Close()
+			cancel()
+		})
+		defer a.Bus.Unsubscribe(repoDID, ch)
 		go func() {
-
-			ch := a.Bus.Subscribe(repoDID)
-			defer a.Bus.Unsubscribe(repoDID, ch)
 			// The ingest problems last sent to this viewer. Nothing matches
 			// this to begin with, so the first tick always sends the current
 			// list, even an empty one: a reconnecting client may still hold
@@ -173,6 +176,35 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 					for _, ev := range livecue.Recent(a.Bus.Captions, repoDID, livecue.JoinWindow, time.Now()) {
 						sendCaption(ev)
 					}
+				}
+			}
+
+			// Subscribe before reading the snapshot so changes during the lookup
+			// are buffered. Send the snapshot first, then consume those changes so
+			// a cancellation cannot be followed by the stale record.
+			teleport, err := a.Model.GetTeleportForViewer(repoDID,
+				req.URL.Query().Get("teleportUri"), req.URL.Query().Get("teleportCid"))
+			if err != nil {
+				log.Error(ctx, "could not get teleport", "error", err)
+			} else if teleport != nil && teleport.Teleport != nil {
+				var record placestream.LiveTeleport
+				if err := record.UnmarshalCBOR(bytes.NewReader(*teleport.Teleport)); err != nil {
+					log.Error(ctx, "could not decode teleport", "error", err, "uri", teleport.URI)
+				} else {
+					teleportMessage := map[string]any{
+						"$type":    record.RecordTypeID(),
+						"uri":      teleport.URI,
+						"cid":      teleport.CID,
+						"streamer": record.Streamer,
+						"startsAt": record.StartsAt,
+					}
+					if record.DurationSeconds != nil {
+						teleportMessage["durationSeconds"] = *record.DurationSeconds
+					}
+					if record.Livestream != nil {
+						teleportMessage["livestream"] = record.Livestream
+					}
+					send(teleportMessage)
 				}
 			}
 
@@ -250,6 +282,9 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 					if bp.DisplayName != nil && *bp.DisplayName != "" {
 						p["displayName"] = *bp.DisplayName
 					}
+					if bp.Pronouns != nil {
+						p["pronouns"] = *bp.Pronouns
+					}
 					if bp.Avatar != nil {
 						p["avatar"] = fmt.Sprintf("https://cdn.bsky.app/img/avatar/plain/%s/%s@jpeg", repoDID, bp.Avatar.Ref.String())
 					}
@@ -307,6 +342,7 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 				log.Error(ctx, "could not marshal livestream", "error", err)
 				return
 			}
+			a.ATSync.DecorateAuthorProfile(ctx, &lsv.Author)
 			initialBurst <- lsv
 		}()
 
@@ -338,6 +374,7 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 				if err != nil {
 					log.Error(ctx, "failed to add mod badge to message", "error", err)
 				}
+				a.ATSync.DecorateChatProfiles(ctx, &message)
 				a.ATSync.DecorateVerification(ctx, repoDID, &message)
 				if message.Author.Handle == "" || message.Author.Handle == "handle.invalid" {
 					message.Author.Handle = a.ATSync.ResolveAuthorHandle(ctx, message.Author.Did)
@@ -388,6 +425,7 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 					if msgView.Author.Handle == "" || msgView.Author.Handle == "handle.invalid" {
 						msgView.Author.Handle = a.ATSync.ResolveAuthorHandle(ctx, msgView.Author.Did)
 					}
+					a.ATSync.DecorateChatProfiles(ctx, msgView)
 					prv.Message = msgView
 				}
 				if profile != nil {
@@ -467,11 +505,13 @@ func renditionsMessage(names []string) placestream.Defs_Renditions {
 }
 
 // viewerCountMessage is the viewerCount event: who is watching now (the
-// bus) and how many sessions this livestream has had (statedb's running
-// total, when the node keeps one).
+// bus), current channel connections, and how many sessions this livestream
+// has had (statedb's running total, when the node keeps one).
 func (a *StreamplaceAPI) viewerCountMessage(ctx context.Context, repoDID string) placestream.Livestream_ViewerCount {
+	presence := int64(a.Bus.GetPresenceCount(repoDID))
 	msg := placestream.Livestream_ViewerCount{
 		Count:         int64(a.Bus.GetViewerCount(repoDID)),
+		Presence:      &presence,
 		LexiconTypeID: "place.stream.livestream#viewerCount",
 	}
 	if a.StatefulDB == nil {

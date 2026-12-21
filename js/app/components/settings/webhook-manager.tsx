@@ -84,11 +84,7 @@ interface WebhookFormData {
 }
 
 type WebhookEvent =
-  | "livestream"
-  | "chat"
-  | "follow"
-  | "mention"
-  | "stream.received";
+  "livestream" | "chat" | "follow" | "mention" | "stream.received";
 
 const VALID_WEBHOOK_EVENTS: WebhookEvent[] = [
   "livestream",
@@ -861,7 +857,10 @@ export default function WebhookManager() {
 
   return (
     <>
-      <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: "center" }}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ flexGrow: 1, alignItems: "center" }}
+      >
         <View
           style={{
             width: "100%",

@@ -11,8 +11,8 @@ import {
   useTranslation,
   zero,
 } from "@streamplace/components";
+import { formatHandle, useActorTypeahead } from "@streamplace/core";
 import { Image } from "expo-image";
-import useActorTypeahead from "hooks/useActorTypeahead";
 import {
   ArrowRightToLine,
   AtSign,
@@ -48,8 +48,9 @@ export default function LoginForm({
   const [blueskyPermissions, setBlueskyPermissions] = useState(true);
   const { actors } = useActorTypeahead(handle);
 
+  // an unverifiable account formats as its DID, so it can't complete a handle
   const filteredActors = useMemo(
-    () => actors.filter((actor) => actor.handle.startsWith(handle)),
+    () => actors.filter((actor) => formatHandle(actor).startsWith(handle)),
     [actors, handle],
   );
 
@@ -95,11 +96,12 @@ export default function LoginForm({
   };
 
   const isMobile = Platform.OS === "ios" || Platform.OS === "android";
+  const webHandleTextStyle =
+    Platform.OS === "web" ? zero.tokens.typeScale.md : {};
 
+  // Enter is handled by onSubmitEditing.
   const onKeyPress = (e: any) => {
-    if (e.nativeEvent.key === "Enter") {
-      submit();
-    } else if (e.nativeEvent.key === "Tab" && completionText) {
+    if (e.nativeEvent.key === "Tab" && completionText) {
       e.preventDefault();
       acceptSuggestion();
     } else if (e.nativeEvent.key === "ArrowRight" && completionText) {
@@ -163,7 +165,8 @@ export default function LoginForm({
                 {
                   position: "absolute",
                   left: 13 + 28 + 6,
-                  top: isMobile ? 15.25 : 12,
+                  top: isMobile ? 15.25 : 0,
+                  bottom: isMobile ? undefined : 0,
                   zIndex: 1000000,
                   pointerEvents: "none",
                 },
@@ -180,13 +183,17 @@ export default function LoginForm({
                     zIndex: 1000000,
                     fontSize: 16,
                   },
+                  webHandleTextStyle,
                 ]}
               >
                 <Text
-                  style={{
-                    opacity: 0.2,
-                    fontSize: 16,
-                  }}
+                  style={[
+                    {
+                      opacity: 0.2,
+                      fontSize: 16,
+                    },
+                    webHandleTextStyle,
+                  ]}
                 >
                   {handle}
                 </Text>
@@ -286,6 +293,7 @@ export default function LoginForm({
             autoCorrect={false}
             keyboardType="url"
             placeholderTextColor={theme.colors.textMuted}
+            inputStyle={webHandleTextStyle}
             containerStyle={{
               paddingLeft: 46,
             }}

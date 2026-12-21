@@ -103,7 +103,7 @@ func buildFragmentMetafile(ctx context.Context, t *testing.T, store blob.Store, 
 		close(eventCh)
 	}()
 	for ev := range eventCh {
-		if e := mb.Observe(ev); e != nil {
+		if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil {
 			return nil, e
 		}
 	}

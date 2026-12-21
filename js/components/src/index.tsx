@@ -22,6 +22,7 @@ export { usePlayerContext } from "./player-store/player-store";
 
 export { Player, PlayerUI } from "./components/mobile-player/player";
 export { PlayerProps } from "./components/mobile-player/props";
+export { VideoHostProvider } from "./components/mobile-player/video-host";
 
 export * as ui from "./components/ui";
 
@@ -41,6 +42,7 @@ export * from "./lib/theme";
 export * from "./components/chat/chat";
 export * from "./components/chat/chat-box";
 export * from "./components/chat/system-message";
+export { TeleportModal } from "./components/chat/teleport-modal";
 export * from "./components/chat/update-stream-title-dialog";
 export { default as VideoRetry } from "./components/mobile-player/video-retry";
 export * from "./lib/system-messages";
@@ -49,7 +51,6 @@ export * from "./components/stream-notification";
 export * from "./lib/stream-notifications";
 
 export * from "./utils/did";
-export * from "./utils/format-handle";
 
 export { DanmuOverlay } from "./components/danmu/danmu-overlay";
 export { DanmuOverlayOBS } from "./components/danmu/danmu-overlay-obs";

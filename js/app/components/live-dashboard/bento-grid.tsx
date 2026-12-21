@@ -17,7 +17,6 @@ import { EmojiPicker } from "components/emoji-picker/emoji-picker";
 import { ArrowRight } from "lucide-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dimensions, Platform, ScrollView, View } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useEmojiData } from "utils/emoji";
 import LivestreamPanel from "./livestream-panel";
 import MultistreamStatus from "./multistream-status";
@@ -64,7 +63,6 @@ export default function BentoGrid({ isLive, videoRef }: BentoGridProps) {
 
   const isDesktop = screenWidth >= 1200;
 
-  const insets = useSafeAreaInsets();
   const { theme } = useTheme();
 
   // Get data from hooks for Dashboard components
@@ -194,7 +192,6 @@ export default function BentoGrid({ isLive, videoRef }: BentoGridProps) {
     <ProblemsWrapper ref={problemsRef}>
       <>
         <ScrollView
-          contentContainerStyle={{ paddingBottom: insets.bottom }}
           style={[flex.values[1], { backgroundColor: surfaces.dark[0] }]}
         >
           <View style={[gap.all[4], p[4], { paddingTop: 0 }]}>

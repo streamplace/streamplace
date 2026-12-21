@@ -2,7 +2,7 @@
 // surface them as toasts. Call this once at the app level. Uses the
 // web's sonner toast wrapper.
 import { CircleX } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useStore } from "../lib/store";
 import { useToast } from "./use-toast";
 
@@ -22,10 +22,24 @@ export function useBlueskyNotifications() {
   const toast = useToast();
   const notification = useStore((state) => state.notification);
   const clearNotification = useStore((state) => state.clearNotification);
+  const authStatus = useStore((state) => state.authStatus);
+  const loginLoading = useStore((state) => state.loginState.loading);
+  const lastErrorToastIdRef = useRef<string | number | null>(null);
+
+  useEffect(() => {
+    if (
+      (authStatus === "loggedIn" || loginLoading) &&
+      lastErrorToastIdRef.current !== null
+    ) {
+      toast.dismiss(lastErrorToastIdRef.current);
+      lastErrorToastIdRef.current = null;
+    }
+  }, [authStatus, loginLoading, toast]);
 
   useEffect(() => {
     if (!notification) return;
 
+    let toastId: string | number;
     // Missing-params notifications pack the failing URL into the message.
     if (notification.message.startsWith("Missing params, got")) {
       const urlPart = notification.message.replace("Missing params, got: ", "");
@@ -34,7 +48,7 @@ export function useBlueskyNotifications() {
         const error = url.searchParams.get("error") || "Unknown error";
         const errorDescription =
           url.searchParams.get("error_description") || "No description";
-        toast.show(
+        toastId = toast.show(
           notification.type === "success"
             ? "Congrats!"
             : "Login issue: " + titleCase(error.replace("_", " ")),
@@ -52,7 +66,7 @@ export function useBlueskyNotifications() {
           },
         );
       } catch {
-        toast.show(
+        toastId = toast.show(
           notification.type === "success"
             ? "Congrats!"
             : "An issue occurred when logging in",
@@ -67,7 +81,7 @@ export function useBlueskyNotifications() {
         );
       }
     } else {
-      toast.show(
+      toastId = toast.show(
         notification.type === "success"
           ? "Congrats!"
           : "An issue occurred when logging in",
@@ -80,6 +94,9 @@ export function useBlueskyNotifications() {
           },
         },
       );
+    }
+    if (notification.type === "error") {
+      lastErrorToastIdRef.current = toastId;
     }
     clearNotification();
   }, [notification, clearNotification, toast]);

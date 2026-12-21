@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/muxl"
 )
@@ -46,8 +46,7 @@ type streamTranscoder struct {
 	// session rebuilds it (registry-owned: set under transcodersMu before the
 	// transcoder is published to the map, read only by needsReset under the same
 	// lock, so it needs no separate synchronization).
-	cert       []byte
-	keyPEM     []byte
+	signer     trackSigner
 	onComplete func(token any, completed []byte)
 
 	ctx    context.Context
@@ -91,10 +90,40 @@ func ingestSessionFromContext(ctx context.Context) uint64 {
 	return epoch
 }
 
+// trackSigner signs the track a node adds to complete a segment: the segment's
+// own signer when ingested here, else this node's station.
+type trackSigner struct {
+	creator string // the manifest's dc:creator
+	cert    []byte
+	keyPEM  []byte                       // signed with in-wasm when set,
+	sign    func([]byte) ([]byte, error) // else through this host callback
+}
+
+// segmentSignerKey carries an ingest session's signer down the validate path,
+// alongside its epoch.
+type segmentSignerKey struct{}
+
+func withSegmentSigner(ctx context.Context, ms MediaSigner) context.Context {
+	return context.WithValue(ctx, segmentSignerKey{}, ms)
+}
+
+// completionSigner returns the segment's own signer for a local ingest, else
+// this node's station.
+func (mm *MediaManager) completionSigner(ctx context.Context, local bool) (trackSigner, error) {
+	if ms, ok := ctx.Value(segmentSignerKey{}).(*MediaSignerLocal); ok && local {
+		return ms.trackSigner()
+	}
+	cert, keyPEM, err := mm.transcodeSigner()
+	if err != nil {
+		return trackSigner{}, err
+	}
+	return trackSigner{creator: mm.cli.BroadcasterDID(), cert: cert, keyPEM: keyPEM}, nil
+}
+
 // feedStreamTranscoder routes one source segment into the stream's continuous
 // transcoder, creating it on first use. The completed dual-codec segment is
 // distributed asynchronously (≈1 GoP later) via distributeSegment.
-func (mm *MediaManager) feedStreamTranscoder(ctx context.Context, vs *validatedSegment, src []byte, target string, cert, keyPEM []byte) error {
+func (mm *MediaManager) feedStreamTranscoder(ctx context.Context, vs *validatedSegment, src []byte, target string, signer trackSigner) error {
 	did := vs.repoDID
 	sessionID := ingestSessionFromContext(ctx)
 	mm.transcodersMu.Lock()
@@ -127,8 +156,15 @@ func (mm *MediaManager) feedStreamTranscoder(ctx context.Context, vs *validatedS
 		// The transcoder outlives any single request; carry log values but not
 		// cancellation, and cancel explicitly on reap.
 		streamCtx := context.WithoutCancel(ctx)
-		t = mm.newStreamTranscoder(streamCtx, target, cert, keyPEM, func(token any, completed []byte) {
+		t = mm.newStreamTranscoder(streamCtx, target, signer, func(token any, completed []byte) {
 			v := token.(*validatedSegment)
+			// The record lists the audio the delivered bytes carry, the
+			// completed codec included.
+			if events, err := unwrapMuxlEvents(streamCtx, completed); err == nil && v.mediaData != nil {
+				if cat, _ := catalogAndTracks(events); cat != nil {
+					v.mediaData.Audio = audioMediaData(cat)
+				}
+			}
 			if err := mm.distributeSegment(context.WithoutCancel(streamCtx), v, completed); err != nil {
 				log.Error(streamCtx, "distribute completed segment failed", "streamer", v.repoDID, "error", err)
 			}
@@ -192,13 +228,13 @@ func (mm *MediaManager) reapStreamTranscoder(did string, t *streamTranscoder) {
 }
 
 // newStreamTranscoder starts a per-stream continuous transcoder. target is the
-// codec to add. cert/keyPEM are the node's S2PA signer. onComplete is invoked,
+// codec to add; signer signs the track it adds. onComplete is invoked,
 // in order, with each completed dual-codec segment (and its feed token).
-func (mm *MediaManager) newStreamTranscoder(parent context.Context, target string, cert, keyPEM []byte, onComplete func(token any, completed []byte)) *streamTranscoder {
+func (mm *MediaManager) newStreamTranscoder(parent context.Context, target string, signer trackSigner, onComplete func(token any, completed []byte)) *streamTranscoder {
 	ctx, cancel := context.WithCancel(parent)
 	feedR, feedW := io.Pipe()
 	t := &streamTranscoder{
-		mm: mm, target: target, cert: cert, keyPEM: keyPEM, onComplete: onComplete,
+		mm: mm, target: target, signer: signer, onComplete: onComplete,
 		ctx: ctx, cancel: cancel, feedW: feedW,
 		jobs: make(chan transcodeJob, 16), done: make(chan struct{}),
 	}
@@ -249,16 +285,22 @@ func (t *streamTranscoder) Feed(src []byte, token any) error {
 	t.started = true
 	t.mu.Unlock()
 
-	// Native qtdemux sees one immutable init, so a lazily declared text track
-	// cannot enter its input. Keep the original signed source in the completion
-	// job, but decode only video and the audio codec being transcoded.
-	decodeSrc, err := filterSegmentToCodec(t.ctx, src, t.target == "aac")
+	// The pipeline re-encodes the demux's first audio stream, so hand it only
+	// the main group's source track (a stem may precede it in track-id order)
+	// and one video track, its cut clock: the first, the source, whose
+	// keyframes the segments were cut at. The job keeps the whole source to
+	// append the result to.
+	wantOpus := t.target == "aac"
+	input, err := filterSegmentToCodec(t.ctx, src, wantOpus, func(muxl.MuxlVideoConfig, VideoCodec) bool { return true })
 	if err != nil {
-		return fmt.Errorf("filter transcoder input: %w", err)
+		return fmt.Errorf("select transcoder source audio: %w", err)
 	}
+
+	// Synthesize and write the init (ftyp+moov) once, then the segment bytes —
+	// the same init-then-blind-concat the RTMP push feeder uses.
 	if first {
 		var init bytes.Buffer
-		if err := muxl.RunMuxlWrapInit(t.ctx, bytes.NewReader(decodeSrc), &init); err != nil {
+		if err := muxl.RunMuxlWrapInit(t.ctx, bytes.NewReader(input), &init); err != nil {
 			return fmt.Errorf("synthesize transcoder init: %w", err)
 		}
 		if _, err := t.feedW.Write(init.Bytes()); err != nil {
@@ -272,7 +314,7 @@ func (t *streamTranscoder) Feed(src []byte, token any) error {
 	case <-t.ctx.Done():
 		return t.ctx.Err()
 	}
-	if _, err := t.feedW.Write(decodeSrc); err != nil {
+	if _, err := t.feedW.Write(input); err != nil {
 		return err
 	}
 	return nil
@@ -322,27 +364,27 @@ func (t *streamTranscoder) run(feedR *io.PipeReader) error {
 		return err
 	}
 	defer func() {
-		if e := pipeline.SetState(gst.StateNull); e != nil {
-			log.Error(ctx, "stream transcode: set null", "error", e)
+		if pipeline.SetState(gst.StateNull) == gst.StateChangeFailure {
+			log.Error(ctx, "stream transcode: set null failed")
 		}
 	}()
 
-	srcEle, err := pipeline.GetElementByName("src")
-	if err != nil {
-		return err
+	srcEle := pipeline.GetByName("src")
+	if srcEle == nil {
+		return fmt.Errorf("stream transcode: src element not found")
 	}
-	app.SrcFromElement(srcEle).SetCallbacks(&app.SourceCallbacks{
-		NeedDataFunc: ReaderNeedDataIncremental(ctx, feedR),
+	srcEle.(app.AppSrc).SetCallbacks(&app.AppSrcCallbacks{
+		NeedData: ReaderNeedDataIncremental(ctx, feedR),
 	})
 
 	// appsink output → io.Pipe → muxl streaming segmenter.
 	muxR, muxW := io.Pipe()
-	sink, err := pipeline.GetElementByName("sink")
-	if err != nil {
-		return err
+	sink := pipeline.GetByName("sink")
+	if sink == nil {
+		return fmt.Errorf("stream transcode: sink element not found")
 	}
-	app.SinkFromElement(sink).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: WriterNewSample(ctx, muxW),
+	sink.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: WriterNewSample(ctx, muxW),
 	})
 
 	eventCh := make(chan *muxl.MuxlEvent, 16)
@@ -359,8 +401,8 @@ func (t *streamTranscoder) run(feedR *io.PipeReader) error {
 		busErr <- err
 	}()
 
-	if err := pipeline.SetState(gst.StatePlaying); err != nil {
-		return fmt.Errorf("stream transcode: set playing: %w", err)
+	if pipeline.SetState(gst.StatePlaying) == gst.StateChangeFailure {
+		return fmt.Errorf("stream transcode: set playing: state change failed")
 	}
 
 	// Consume per-GoP transcoded segments, pairing each 1:1 (in order) with the
@@ -401,7 +443,7 @@ func (t *streamTranscoder) run(feedR *io.PipeReader) error {
 		// and canonicalize needs the video keyframe as its cut clock to emit one
 		// segment per GoP. Audio by itself has no keyframes to anchor on.
 		transSeg := concatTracksByID(ev.Tracks)
-		completed, err := t.mm.finishTranscodedSegment(ctx, job.src, transSeg, audioTID, t.cert, t.keyPEM)
+		completed, err := t.mm.finishTranscodedSegment(ctx, job.src, transSeg, audioTID, t.signer)
 		if err != nil {
 			log.Error(ctx, "stream transcode: finish segment failed", "error", err)
 			continue
@@ -436,7 +478,7 @@ func (t *streamTranscoder) run(feedR *io.PipeReader) error {
 // the audio cutting out for the back half of each segment). Carrying the
 // passed-through video as the cut clock makes canonicalize emit one segment per
 // GoP, exactly like the source track.
-func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, transSeg []byte, transTID uint32, cert, keyPEM []byte) ([]byte, error) {
+func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, transSeg []byte, transTID uint32, signer trackSigner) ([]byte, error) {
 	events, err := unwrapMuxlEvents(ctx, srcSeg)
 	if err != nil {
 		return nil, fmt.Errorf("unwrap source segment: %w", err)
@@ -445,7 +487,16 @@ func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, tra
 	if cat == nil || cat.Audio == nil {
 		return nil, fmt.Errorf("source segment has no audio track")
 	}
-	var srcAudioTID, maxTID uint32
+	// The transcoder re-encodes the main group's source track (Feed filters
+	// its input to it; completion runs only when the main group lacks a codec,
+	// see completionTarget); the completed track joins that group so the
+	// main-group consumers find it beside the source track.
+	main := mainAudioTracks(audioTracks(cat))
+	if len(main) == 0 {
+		return nil, fmt.Errorf("source segment has no audio track")
+	}
+	srcAudio := main[0]
+	var maxTID uint32
 	if cat.Video != nil {
 		for _, v := range cat.Video.Renditions {
 			maxTID = maxU32(maxTID, v.TrackID())
@@ -453,13 +504,16 @@ func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, tra
 	}
 	for _, a := range cat.Audio.Renditions {
 		maxTID = maxU32(maxTID, a.TrackID())
-		srcAudioTID = a.TrackID()
 	}
-	sourceAudio := tracks[strconv.FormatUint(uint64(srcAudioTID), 10)]
+	sourceAudio := tracks[strconv.FormatUint(uint64(srcAudio.TrackID()), 10)]
 	if len(sourceAudio) == 0 {
-		return nil, fmt.Errorf("source audio track %d missing", srcAudioTID)
+		return nil, fmt.Errorf("source audio track %d missing", srcAudio.TrackID())
 	}
 	freeTID := maxTID + 1
+	var meta []muxl.CanonicalizeOption
+	if srcAudio.AlternateGroup != 0 {
+		meta = append(meta, muxl.WithTrackMeta(map[uint32]muxl.TrackMeta{freeTID: {AlternateGroup: srcAudio.AlternateGroup, Label: srcAudio.Label}}))
+	}
 
 	// Relabel transTID → freeTID: wrap the full segment to fMP4, canonicalize
 	// with the remap (the video keyframe anchors one segment per GoP), extract
@@ -470,7 +524,7 @@ func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, tra
 	if err := muxl.RunMuxlWrap(ctx, bytes.NewReader(transSeg), "fmp4", &fmp4); err != nil {
 		return nil, fmt.Errorf("wrap transcoded segment: %w", err)
 	}
-	canon, err := muxl.RunMuxlCanonicalize(ctx, fmp4.Bytes(), map[uint32]uint32{transTID: freeTID})
+	canon, err := muxl.RunMuxlCanonicalize(ctx, fmp4.Bytes(), map[uint32]uint32{transTID: freeTID}, meta...)
 	if err != nil {
 		return nil, fmt.Errorf("relabel transcoded audio: %w", err)
 	}
@@ -486,9 +540,10 @@ func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, tra
 	signed, err := muxl.RunMuxlSignTranscode(ctx, muxl.TranscodeInput{
 		Output:   output,
 		Source:   sourceAudio,
-		CertPEM:  cert,
-		KeyPEM:   keyPEM,
-		Manifest: transcodeManifest(mm.cli.BroadcasterDID()),
+		CertPEM:  signer.cert,
+		KeyPEM:   signer.keyPEM,
+		Sign:     signer.sign,
+		Manifest: transcodeManifest(signer.creator),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sign transcoded track: %w", err)
@@ -500,13 +555,12 @@ func (mm *MediaManager) finishTranscodedSegment(ctx context.Context, srcSeg, tra
 	return concatTracksByID(tracks), nil
 }
 
-// audioTrackID returns the (single) audio rendition's track id in a catalog.
+// audioTrackID returns the lowest audio track id in a catalog: the transcoded
+// catalog's only audio track.
 func audioTrackID(cat *muxl.MuxlCatalog) (uint32, bool) {
-	if cat == nil || cat.Audio == nil {
+	tracks := audioTracks(cat)
+	if len(tracks) == 0 {
 		return 0, false
 	}
-	for _, a := range cat.Audio.Renditions {
-		return a.TrackID(), true
-	}
-	return 0, false
+	return tracks[0].TrackID(), true
 }

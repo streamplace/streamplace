@@ -15,7 +15,6 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -139,16 +138,18 @@ func (s *Server) serveLiveSubtitleSegment(c echo.Context, streamer, trackID, seg
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, "seg must be a media-sequence number")
 	}
-	w := s.mm.GetLiveWindow(did)
+	w, published := s.mm.LiveWindowState(did)
 	if w == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
 	}
-	sess, err := s.verifySession(ctx, sid, did)
+	sess, err := s.verifySession(ctx, sid, did, requestClient(c))
 	if err != nil {
 		return err
 	}
-	if !s.mm.LiveWindowPublished(did) && !s.cli.WideOpen && sess.Scope != psession.ScopeOwner {
-		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
+	if !published {
+		if err := s.preliveAccess(c, did, sess); err != nil {
+			return err
+		}
 	}
 	s.mm.TouchHLSSession(did, sess.ID)
 

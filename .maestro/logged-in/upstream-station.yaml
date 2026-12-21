@@ -1,0 +1,120 @@
+appId: ${APP_ID}
+tags:
+  - upstream-station
+---
+# The generated plan first runs server-setup and the real OAuth login flow.
+# SERVER_URL is the local HTTP loopback node, not the HTTPS station. Android
+# uses adb reverse; iOS Simulator reaches host loopback directly. Both hop
+# through the station's HTTPS OAuth and the PDS's genuine consent pages.
+# The harness starts this account with no livestream record: its encoder
+# streams pre-live into the local (Desktop-mode) node, which pushes it to the
+# station. Web counterpart: js/e2e-web/flows/upstream-station.spec.ts, which
+# also drives the station's own dashboard; this app is pointed at the local
+# node, so station-side checks run on the host (upstream-station.js).
+- assertTrue: ${E2E_UPSTREAM_STATION == "true"}
+- stopApp
+- runScript:
+    file: upstream-station.js
+    env:
+      STEP: hidden
+# The owner's dashboard plays the unpublished stream on the local node.
+- openLink: "${APP_ID}://live"
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
+    timeout: 90000
+- takeScreenshot: upstream-station-prelive-preview
+# The same form without the tab bar covering its primary action.
+- openLink: "${APP_ID}://widgets/livestream"
+- scrollUntilVisible:
+    element:
+      text: "Enter your stream title..."
+- tapOn:
+    text: "Enter your stream title..."
+- inputText: "e2e test stream"
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      text: "Start Livestream!"
+- tapOn:
+    text: "Start Livestream!"
+    enabled: true
+- extendedWaitUntil:
+    visible:
+      text: "Update Livestream!"
+    timeout: 30000
+# The local node opts out of the age check. The station hides the new account.
+- retry:
+    maxRetries: 3
+    commands:
+      - stopApp
+      - launchApp
+      - extendedWaitUntil:
+          visible:
+            id: "home-stream-card"
+          timeout: 30000
+      - runScript:
+          file: upstream-station.js
+          env:
+            STEP: public
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test stream.*"
+    timeout: 30000
+- extendedWaitUntil:
+    visible:
+      id: "player-video"
+    timeout: 30000
+- tapOn:
+    id: "chat-input"
+- inputText: "upstream station native write"
+- extendedWaitUntil:
+    visible:
+      text: "Send"
+      enabled: true
+    timeout: 30000
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      text: ".*: upstream station native write"
+    timeout: 30000
+- takeScreenshot: upstream-station-write
+# Kill the app process, not merely its navigation. The reloaded history is
+# served by the local index from the selected user's MoQ track, not the
+# optimistic chat bubble. The persisted OAuth client must still write.
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 60000
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*: upstream station native write"
+    timeout: 30000
+- tapOn:
+    id: "chat-input"
+- inputText: "upstream station native write after relaunch"
+- extendedWaitUntil:
+    visible:
+      text: "Send"
+      enabled: true
+    timeout: 30000
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      text: ".*: upstream station native write after relaunch"
+    timeout: 30000
+- stopApp
+- launchApp
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*: upstream station native write after relaunch"
+    timeout: 30000
+- takeScreenshot: upstream-station-history-after-relaunch

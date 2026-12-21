@@ -79,6 +79,12 @@ For the code you change, run targeted checks where practical:
 go test -count=1 ./pkg/<package>/...
 ```
 
+A test binary that links the MoQ transport needs the native library's directory
+(`build-linux-amd64/rust/streamplace-native`) in `CGO_LDFLAGS`: Streamplace's
+`moq.dev/moq-ffi` fork carries no prebuilt library, so this is the only copy.
+Make's targets set it; for a direct `go test`, use the environment the
+[streamplace-docker skill](.claude/skills/streamplace-docker/SKILL.md) shows.
+
 `go vet ./pkg/<package>/...` is a fast sanity check, but it is much weaker than
 the lint in the commit gate (golangci-lint with staticcheck). A change that
 passes `go vet` can still fail CI tests! See [Checking your work](#checking-your-work).
@@ -218,8 +224,8 @@ Run `make check`, or the relevant part of it, before you treat work as done. Do 
 bypass the hook with `--no-verify`. When the hook fails, fix the cause.
 
 `pnpm run check` runs `knip`, the ESLint lint, the `js/app` and `e2e-web`
-typechecks, and a `prettier --check` over all tracked files. `knip` only looks at
-the `js/streamplace` package; see `knip.json` for its narrow reach.
+typechecks, and a `prettier --check` over all tracked files. `knip` only reports
+unlisted dependencies, in the workspaces `knip.json` does not ignore.
 
 ### golangci-lint exclusions
 
@@ -299,6 +305,15 @@ If the diff is much larger than the problem appears to require, reconsider wheth
 Keep this question top-of-mind throughout the task, and always address it _explicitly_ in session summaries:
 
 > Could this change be made smaller or simpler by removing, reusing, or consolidating existing code?
+
+### Comments
+
+We've had this recurring issue where agents publish long, 10+ line comments providing a narrative history of whatever issue is currently
+being worked on. Other agents then see this in the file and mimic the style and the process repeats until the file has a 10:1 comment-to-code
+ratio, making the code very difficult to scan through and parse at a glance.
+
+Please keep comments to 1-2 lines unless absolutely necessary and omit storytelling about how the code got to be where it is. If more extensive
+documentation is absolutely necessary to give other agents context, you may create new documentation in the `/docs` directory.
 
 ### Be deliberate about tests
 

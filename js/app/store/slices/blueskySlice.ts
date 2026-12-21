@@ -1,21 +1,27 @@
 import {
   Agent,
+  AppBskyActorDefs,
   AppBskyFeedPost,
   AppBskyGraphBlock,
   BlobRef,
+  ComAtprotoRepoListRecords,
   RichText,
 } from "@atproto/api";
-import { ProfileViewDetailed } from "@atproto/api/dist/client/types/app/bsky/actor/defs";
-import { OutputSchema } from "@atproto/api/dist/client/types/com/atproto/repo/listRecords";
 import { bytesToMultibase, Secp256k1Keypair } from "@atproto/crypto";
 import { OAuthSession } from "@atproto/oauth-client";
 import { storage } from "@streamplace/components";
+import {
+  formatHandle,
+  formatHandleWithAt,
+  isTerminalAuthError,
+  isTerminalRestoreError,
+} from "@streamplace/core";
 import { Platform } from "react-native";
 import { AppStore } from "store";
 import { place, StreamplaceAgent } from "streamplace";
 import clearQueryParams from "utils/clear-query-params";
-import { privateKeyToAccount } from "viem/accounts";
 import { StateCreator } from "zustand";
+import { getOAuthCallbackKey } from "../../features/bluesky/oauthCallback";
 import createOAuthClient from "../../features/bluesky/oauthClient";
 import { OAuthClient } from "../../features/bluesky/oauthClientImport";
 import { withoutBlueskyScopes } from "../../features/bluesky/scopes";
@@ -36,8 +42,8 @@ export interface BlueskySlice {
   sessionScope: null | string;
   pdsAgent: null | StreamplaceAgent;
   anonPDSAgent: null | StreamplaceAgent;
-  profiles: { [key: string]: ProfileViewDetailed };
-  profileCache: { [key: string]: ProfileViewDetailed };
+  profiles: { [key: string]: AppBskyActorDefs.ProfileViewDetailed };
+  profileCache: { [key: string]: AppBskyActorDefs.ProfileViewDetailed };
   client: null | OAuthClient;
   loginState: {
     loading: boolean;
@@ -54,7 +60,7 @@ export interface BlueskySlice {
   streamKeysResponse: {
     loading: boolean;
     error: null | string;
-    records: null | OutputSchema;
+    records: null | ComAtprotoRepoListRecords.OutputSchema;
   };
   newLivestream: null | NewLivestream;
   chatProfile: {
@@ -131,7 +137,7 @@ const uploadThumbnail = async (
   handle: string,
   u: URL,
   pdsAgent: StreamplaceAgent,
-  profile: ProfileViewDetailed,
+  profile: AppBskyActorDefs.ProfileViewDetailed,
   customThumbnail?: Blob,
 ) => {
   if (customThumbnail) {
@@ -165,6 +171,60 @@ const uploadThumbnail = async (
       throw new Error("Error uploading thumbnail: " + e);
     }
   }
+};
+
+const handledOAuthCallbacks = new Set<string>();
+let oauthCallbackInFlight = 0;
+let oauthCallbackGeneration = 0;
+let oauthSessionGeneration = 0;
+
+const clearStoredOAuthDIDs = async () => {
+  await storage.removeItem(DID_KEY);
+  await storage.removeItem("@@atproto/oauth-client-browser(sub)");
+  await storage.removeItem("@@atproto/oauth-client-react-native:did:(sub)");
+};
+
+const dropOAuthSession = async (
+  set: (partial: Partial<BlueskySlice>) => void,
+  get: () => AppStore,
+  did?: string,
+  options?: {
+    revokeClient?: boolean;
+    expectedGeneration?: number;
+    expectedClient?: BlueskySlice["client"];
+  },
+) => {
+  const revokeClient = options?.revokeClient ?? true;
+  const gen = options?.expectedGeneration ?? oauthSessionGeneration;
+  if (oauthCallbackInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  const state = get() as BlueskySlice;
+  if (
+    options?.expectedClient &&
+    state.client &&
+    state.client !== options.expectedClient
+  ) {
+    return;
+  }
+  const currentDid = state.oauthSession?.did;
+  if (did && currentDid && currentDid !== did) {
+    return;
+  }
+  await clearStoredOAuthDIDs();
+  await storage.removeItem(STORED_KEY_KEY);
+  if (revokeClient && did && state.client) {
+    await state.client.revoke(did).catch(() => {});
+  }
+  if (oauthCallbackInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  set({
+    oauthSession: null,
+    pdsAgent: null,
+    sessionScope: null,
+    authStatus: "loggedOut",
+  });
 };
 
 export const createBlueskySlice: StateCreator<
@@ -212,7 +272,7 @@ export const createBlueskySlice: StateCreator<
   notification: null,
 
   clearNotification: () => {
-    clearQueryParams();
+    clearQueryParams(["iss", "state", "code", "error", "error_description"]);
     set({ notification: null });
   },
 
@@ -248,11 +308,23 @@ export const createBlueskySlice: StateCreator<
   },
 
   loadOAuthClient: async () => {
+    if (oauthCallbackInFlight > 0) {
+      return;
+    }
+    const callbackGen = oauthCallbackGeneration;
     set({ authStatus: "start" });
     try {
       console.log("loadOAuthClient");
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: OAuthClient | null = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
       const anonPDSAgent = new StreamplaceAgent(streamplaceUrl);
       const maybeDIDs = await Promise.all([
         storage.getItem(DID_KEY),
@@ -266,12 +338,13 @@ export const createBlueskySlice: StateCreator<
           session = await client.restore(did);
         } catch (e) {
           console.error("Error restoring session", e);
+          if (!isTerminalRestoreError(e)) {
+            // Keep DID_KEY intact on transient network/boot errors so retry succeeds.
+            throw e;
+          }
           // oh well, delete the session and start fresh
-          await storage.removeItem(DID_KEY);
-          await storage.removeItem("@@atproto/oauth-client-browser(sub)");
-          await storage.removeItem(
-            "@@atproto/oauth-client-react-native:did:(sub)",
-          );
+          await clearStoredOAuthDIDs();
+          await client.revoke(did).catch(() => {});
         }
       }
       console.log("loadOAuthClient fulfilled", {
@@ -281,6 +354,7 @@ export const createBlueskySlice: StateCreator<
       });
       console.log("session?", session);
       if (session) {
+        oauthSessionGeneration++;
         storage.setItem(DID_KEY, session.did).catch((e) => {
           console.error("Error setting did", e);
         });
@@ -292,13 +366,18 @@ export const createBlueskySlice: StateCreator<
           anonPDSAgent,
         });
         void (get() as BlueskySlice).refreshSessionScope();
-      } else {
+      } else if (
+        oauthCallbackInFlight === 0 &&
+        oauthCallbackGeneration === callbackGen
+      ) {
         set({
           oauthSession: session,
           authStatus: "loggedOut",
           client,
           anonPDSAgent,
         });
+      } else {
+        set({ client, anonPDSAgent });
       }
     } catch (error) {
       console.error("loadOAuthClient error", error);
@@ -326,19 +405,46 @@ export const createBlueskySlice: StateCreator<
       set({ sessionScope: null });
       return;
     }
+    const gen = oauthSessionGeneration;
     try {
       const res = await session.fetchHandler("/oauth/introspect", {
         method: "POST",
       });
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
+      if (res.status === 401) {
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
+        return;
+      }
       if (!res.ok) {
         throw new Error(`introspection failed with status ${res.status}`);
       }
       const data = await res.json();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
+      if (data?.active === false) {
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
+        return;
+      }
       set({
-        sessionScope:
-          data?.active && typeof data.scope === "string" ? data.scope : null,
+        sessionScope: typeof data?.scope === "string" ? data.scope : null,
       });
     } catch (error) {
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
+      if (isTerminalAuthError(error)) {
+        await dropOAuthSession(set, get, session.did, {
+          expectedGeneration: gen,
+        });
+        return;
+      }
       // older servers don't serve /oauth/introspect; treat scope as unknown
       console.error("failed to introspect oauth session", error);
       set({ sessionScope: null });
@@ -356,6 +462,7 @@ export const createBlueskySlice: StateCreator<
         loading: true,
         error: null,
       },
+      notification: null,
     });
     try {
       const state = get() as BlueskySlice;
@@ -373,24 +480,18 @@ export const createBlueskySlice: StateCreator<
         }
       }
       const u = await updatedState.client.authorize(handle, authorizeOptions);
-      if (
-        typeof document !== "undefined" &&
-        document.location.href.startsWith("http://127.0.0.1")
-      ) {
-        const hostUrl = new URL(document.location.href);
-        u.host = hostUrl.host;
-        u.protocol = hostUrl.protocol;
-      }
       console.log("Opening link");
       await openLoginLink(u.toString());
-      // cheeky 500ms delay so you don't see the text flash back
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      set({
+      if (Platform.OS === "web") {
+        // Brief delay on web so the button doesn't flash back before navigation.
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+      set((s) => ({
         loginState: {
+          ...s.loginState,
           loading: false,
-          error: null,
         },
-      });
+      }));
     } catch (error) {
       console.error("login rejected", error);
       set({
@@ -407,22 +508,28 @@ export const createBlueskySlice: StateCreator<
   },
 
   logout: async () => {
-    await storage.removeItem("did");
-    await storage.removeItem(STORED_KEY_KEY);
     const state = get() as BlueskySlice;
-    if (!state.oauthSession) {
-      throw new Error("No oauth session");
-    }
-    await state.oauthSession.signOut();
+    const session = state.oauthSession;
+    oauthSessionGeneration++;
+    await clearStoredOAuthDIDs();
+    await storage.removeItem(STORED_KEY_KEY);
     set({
       oauthSession: null,
       pdsAgent: null,
       sessionScope: null,
       authStatus: "loggedOut",
     });
+    if (session) {
+      try {
+        await session.signOut();
+      } catch (e) {
+        console.error("Remote session revocation failed", e);
+      }
+    }
   },
 
   getProfile: async (actor: string) => {
+    const gen = oauthSessionGeneration;
     try {
       const state = get() as BlueskySlice;
       if (!state.pdsAgent) {
@@ -430,6 +537,9 @@ export const createBlueskySlice: StateCreator<
       }
       const result = await state.pdsAgent.getProfile({ actor });
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       set((s) => ({
         authStatus: "loggedIn",
         profiles: {
@@ -439,7 +549,11 @@ export const createBlueskySlice: StateCreator<
       }));
     } catch (error) {
       clearQueryParams();
-      set({ authStatus: "loggedOut" });
+      if (isTerminalAuthError(error)) {
+        await dropOAuthSession(set, get, actor, { expectedGeneration: gen });
+        return;
+      }
+      console.error("getProfile error", error);
     }
   },
 
@@ -473,7 +587,24 @@ export const createBlueskySlice: StateCreator<
   },
 
   oauthCallback: async (url: string) => {
-    set({ authStatus: "start" });
+    const callbackKey = getOAuthCallbackKey(url);
+    if (callbackKey) {
+      if (handledOAuthCallbacks.has(callbackKey)) {
+        return;
+      }
+      handledOAuthCallbacks.add(callbackKey);
+    }
+    oauthCallbackGeneration++;
+    oauthCallbackInFlight++;
+    let callbackAttempted = false;
+    set({
+      authStatus: "start",
+      notification: null,
+      loginState: {
+        loading: false,
+        error: null,
+      },
+    });
     try {
       console.log("oauthCallback", url);
       if (!url.includes("?")) {
@@ -482,6 +613,7 @@ export const createBlueskySlice: StateCreator<
       const params = new URLSearchParams(url.split("?")[1]);
       if (!(params.has("code") && params.has("state") && params.has("iss"))) {
         if (params.has("error")) {
+          callbackAttempted = true;
           const blueskySlice = get() as BlueskySlice;
           blueskySlice.oauthError(
             params.get("error") ?? "",
@@ -491,9 +623,19 @@ export const createBlueskySlice: StateCreator<
         throw new Error("Missing params, got: " + url);
       }
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: OAuthClient | null = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
+      callbackAttempted = true;
       try {
         const ret = await client.callback(params);
+        oauthSessionGeneration++;
         await storage.setItem(DID_KEY, ret.session.did);
         console.log("oauthCallback fulfilled", {
           session: ret.session,
@@ -504,13 +646,19 @@ export const createBlueskySlice: StateCreator<
           oauthSession: ret.session,
           pdsAgent: new StreamplaceAgent(ret.session),
           authStatus: "loggedIn",
+          notification: null,
+          loginState: {
+            loading: false,
+            error: null,
+          },
         });
         void (get() as BlueskySlice).refreshSessionScope();
       } catch (e) {
         let message = e.message;
-        while (e.cause) {
-          message = `${message}: ${e.cause.message}`;
-          e = e.cause;
+        let cause = e.cause;
+        while (cause) {
+          message = `${message}: ${cause.message}`;
+          cause = cause.cause;
         }
         console.error("oauthCallback error", message);
         set({
@@ -520,9 +668,11 @@ export const createBlueskySlice: StateCreator<
             type: "error",
           },
         });
-        throw e;
       }
     } catch (error) {
+      if (callbackKey && !callbackAttempted) {
+        handledOAuthCallbacks.delete(callbackKey);
+      }
       console.error("oauthCallback rejected", error);
       const message = error?.message || "authentication failed";
       set({
@@ -532,6 +682,8 @@ export const createBlueskySlice: StateCreator<
           type: "error",
         },
       });
+    } finally {
+      oauthCallbackInFlight--;
     }
   },
 
@@ -555,9 +707,10 @@ export const createBlueskySlice: StateCreator<
       time: new Date().toISOString(),
     });
 
-    const linkUrl = `${u.protocol}//${u.host}/${profile.handle}?${params.toString()}`;
+    const user = formatHandle(profile);
+    const linkUrl = `${u.protocol}//${u.host}/${user}?${params.toString()}`;
     const prefix = `🔴 LIVE `;
-    const textUrl = `${u.protocol}//${u.host}/${profile.handle}`;
+    const textUrl = `${u.protocol}//${u.host}/${user}`;
     const suffix = ` ${text}`;
     const content = prefix + textUrl + suffix;
 
@@ -580,7 +733,7 @@ export const createBlueskySlice: StateCreator<
       external: {
         description: text,
         thumb: thumbnail,
-        title: `@${profile.handle} is 🔴LIVE on ${u.host}!`,
+        title: `${formatHandleWithAt(profile)} is 🔴LIVE on ${u.host}!`,
         uri: linkUrl,
       },
     };
@@ -636,14 +789,9 @@ export const createBlueskySlice: StateCreator<
       const didBytes = new TextEncoder().encode(did);
       const combinedKey = new Uint8Array([...exportedKey, ...didBytes]);
       const multibaseKey = bytesToMultibase(combinedKey, "base58btc");
-      const hexKey = Array.from(exportedKey)
-        .map((b) => b.toString(16).padStart(2, "0"))
-        .join("");
-      const account = await privateKeyToAccount(`0x${hexKey}`);
       const newKey = {
         privateKey: multibaseKey,
         did: keypair.did(),
-        address: account.address.toLowerCase(),
       };
 
       let platform: string = Platform.OS;
@@ -852,10 +1000,10 @@ export const createBlueskySlice: StateCreator<
           for (; tries < 3; tries++) {
             try {
               console.log(
-                `Fetching thumbnail from ${u.protocol}//${u.host}/api/playback/${profile.handle}/stream.png`,
+                `Fetching thumbnail from ${u.protocol}//${u.host}/api/playback/${formatHandle(profile)}/stream.png`,
               );
               const thumbnailRes = await fetch(
-                `${u.protocol}//${u.host}/api/playback/${profile.handle}/stream.png`,
+                `${u.protocol}//${u.host}/api/playback/${formatHandle(profile)}/stream.png`,
               );
               if (!thumbnailRes.ok) {
                 throw new Error(

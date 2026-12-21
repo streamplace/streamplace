@@ -134,6 +134,9 @@ func (atsync *ATProtoSynchronizer) feedUnresolved(ctx context.Context, items []s
 	g.SetLimit(identityResolveConcurrency)
 	for _, item := range items {
 		g.Go(func() error {
+			if !atsync.indexEventAllowed(gctx, item.DID) {
+				return nil
+			}
 			// On cancellation, still hand the item over (with a lane of its
 			// own): the scheduler's workers notice the dead context themselves,
 			// and every item accounted for exactly once is the simpler
@@ -517,11 +520,11 @@ func (atsync *ATProtoSynchronizer) sweepLoop(ctx context.Context, bootDelay, int
 // queued: the next one is another interval away, which is exactly when a sweep
 // that just finished should run again.
 func (atsync *ATProtoSynchronizer) sweepOnce(ctx context.Context, sweep func(context.Context) error) {
-	if !atsync.sweeping.CompareAndSwap(false, true) {
+	if !atsync.sweeping.TryLock() {
 		log.Log(ctx, "skipping scheduled sweep; the previous one is still running")
 		return
 	}
-	defer atsync.sweeping.Store(false)
+	defer atsync.sweeping.Unlock()
 	if err := sweep(ctx); err != nil && ctx.Err() == nil {
 		log.Error(ctx, "backfill sweep failed", "err", err)
 	}
@@ -582,6 +585,24 @@ func (atsync *ATProtoSynchronizer) sweep(ctx context.Context, ladders bool) erro
 	if err != nil {
 		return err
 	}
+	return atsync.sweepRepos(ctx, dids, ladders)
+}
+
+// repairSubscribedRepo must run after any active head-check pass, not be
+// discarded like a periodic tick: sparse tracks cannot replay a reconnect gap.
+// The gap may hold a handle change or a PDS move too, so it resolves the
+// identity afresh rather than checking the head on a cached PDS.
+func (atsync *ATProtoSynchronizer) repairSubscribedRepo(ctx context.Context, did string) error {
+	atsync.sweeping.Lock()
+	defer atsync.sweeping.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	atsync.purgeIdentCache(ctx, did)
+	return atsync.sweepRepos(ctx, []string{did}, false)
+}
+
+func (atsync *ATProtoSynchronizer) sweepRepos(ctx context.Context, dids []string, ladders bool) error {
 	log.Log(ctx, "starting backfill sweep", "totalRepos", len(dids),
 		"concurrency", atsync.sweepConcurrency(), "deepening", ladders)
 
@@ -649,7 +670,7 @@ func (atsync *ATProtoSynchronizer) sweep(ctx context.Context, ladders bool) erro
 // it now has history to deepen.
 func (atsync *ATProtoSynchronizer) sweepSync(ctx context.Context, progress *sweepProgress, attempted, failed *atomic.Int64, step sweepStep) bool {
 	attempted.Add(1)
-	repo, err := atsync.SyncBlueskyRepoCached(ctx, step.DID)
+	repo, err := atsync.SyncBlueskyRepoCached(withIndexDepth(ctx, unknownDepth), step.DID)
 	if err != nil {
 		log.Error(ctx, "failed to sync repo", "did", step.DID, "handle", step.Handle, "err", err)
 		failed.Add(1)
@@ -669,7 +690,7 @@ func (atsync *ATProtoSynchronizer) sweepSync(ctx context.Context, progress *swee
 // sweepWindow walks one window of a repo's history and reports whether it wants
 // another.
 func (atsync *ATProtoSynchronizer) sweepWindow(ctx context.Context, progress *sweepProgress, step sweepStep) bool {
-	done, floor, err := atsync.DeepenRepo(ctx, step.DID)
+	done, floor, err := atsync.DeepenRepo(withIndexDepth(ctx, unknownDepth), step.DID)
 	if err != nil {
 		log.Error(ctx, "failed to deepen repo history", "did", step.DID, "handle", step.Handle, "err", err)
 		return false
@@ -696,9 +717,38 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 	for _, did := range terminalDIDs {
 		terminal[did] = struct{}{}
 	}
+	if atsync.upstreamMode() {
+		if atsync.StatefulDB == nil {
+			return nil, fmt.Errorf("cannot list local OAuth users without the state database")
+		}
+		dids, err := atsync.StatefulDB.IndexingDIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list local OAuth users: %w", err)
+		}
+		eligible := dids[:0]
+		for _, did := range dids {
+			if _, parked := terminal[did]; !parked {
+				eligible = append(eligible, did)
+			}
+		}
+		return eligible, nil
+	}
 
+	// A JIT node sweeps only its roots and what is within --index-depth of them.
+	var sessionDIDs []string
+	var sessions map[string]bool
+	if atsync.jitIndexing() {
+		sessionDIDs, err = atsync.StatefulDB.IndexingDIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to list local OAuth users: %w", err)
+		}
+		sessions = make(map[string]bool, len(sessionDIDs))
+		for _, did := range sessionDIDs {
+			sessions[did] = true
+		}
+	}
 	var allDIDs []string
-	skipped := 0
+	skipped, outside := 0, 0
 	offset := 0
 	for {
 		repos, err := atsync.StatefulDB.ListRepos(100, offset)
@@ -713,13 +763,27 @@ func (atsync *ATProtoSynchronizer) sweepCandidates(ctx context.Context) ([]strin
 				skipped++
 				continue
 			}
+			if sessions != nil && !atsync.inIndexDepth(repo, sessions) {
+				outside++
+				continue
+			}
 			allDIDs = append(allDIDs, repo.DID)
+			delete(sessions, repo.DID)
 		}
 		offset += len(repos)
+	}
+	// A login whose first sync failed has no state row yet; the sweep retries it.
+	for _, did := range sessionDIDs {
+		if _, parked := terminal[did]; sessions[did] && !parked {
+			allDIDs = append(allDIDs, did)
+		}
 	}
 
 	if skipped > 0 {
 		log.Log(ctx, "skipping repos with terminal status", "skipped", skipped)
+	}
+	if outside > 0 {
+		log.Log(ctx, "skipping repos past --index-depth", "skipped", outside)
 	}
 	return prioritizeDIDs(allDIDs, atsync.CLI.ServerDID(), atsync.CLI.BroadcasterDID()), nil
 }

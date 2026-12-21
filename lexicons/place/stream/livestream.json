@@ -36,6 +36,10 @@
             "format": "datetime",
             "description": "Client-declared timestamp when this livestream ended. Ended livestreams are not supposed to start up again."
           },
+          "endedByTeleport": {
+            "type": "boolean",
+            "description": "True when a teleport ended this livestream."
+          },
           "idleTimeoutSeconds": {
             "type": "integer",
             "description": "Time in seconds after which this livestream should be automatically ended if idle. Zero means no timeout."
@@ -131,6 +135,11 @@
         "count": {
           "type": "integer",
           "description": "Viewers watching right now."
+        },
+        "presence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Current channel WebSocket connections on this node, including while offline. Counts connections, not unique people, separately from playback viewers."
         },
         "total": {
           "type": "integer",

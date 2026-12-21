@@ -2,8 +2,10 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"time"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"stream.place/streamplace/pkg/comatproto"
 )
@@ -39,14 +41,30 @@ func (m *DBModel) CreateLabel(label *Label) error {
 			{Name: "uri"},
 			{Name: "val"},
 		},
+		Where:     clause.Where{Exprs: []clause.Expression{gorm.Expr("excluded.cts >= labels.cts")}},
 		UpdateAll: true,
 	}).Create(label).Error
 }
 
+func (m *DBModel) activeLabels(now time.Time) *gorm.DB {
+	// The label firehose stores a missing expiration as the zero time.
+	return m.DB.Model(&Label{}).Where("neg = ? AND (exp IS NULL OR exp = ? OR exp > ?)", false, time.Time{}, now.UTC())
+}
+
+func (m *DBModel) VerifiedAccounts(ctx context.Context, dids, labelers []string, now time.Time) ([]string, error) {
+	if len(labelers) == 0 || len(dids) == 0 {
+		return nil, nil
+	}
+	var verified []string
+	err := m.activeLabels(now).WithContext(ctx).
+		Where("uri IN ? AND src IN ? AND val = ?", dids, labelers, "verified").
+		Distinct().Pluck("uri", &verified).Error
+	return verified, err
+}
+
 func (m *DBModel) GetActiveLabels(uri string) ([]*comatproto.LabelDefs_Label, error) {
-	now := time.Now().UTC()
 	var labels []Label
-	err := m.DB.Where("uri = ? AND (exp IS NULL OR exp < ?) AND neg = ?", uri, now, false).Find(&labels).Error
+	err := m.activeLabels(time.Now()).Where("uri = ?", uri).Find(&labels).Error
 	if err != nil {
 		return nil, err
 	}

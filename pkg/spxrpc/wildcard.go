@@ -45,6 +45,11 @@ func (s *Server) HandleWildcard(c echo.Context) error {
 		if err := c.Bind(&body); err != nil {
 			return c.JSON(http.StatusBadRequest, xrpc.XRPCError{ErrStr: "BadRequest", Message: fmt.Sprintf("invalid body: %s", err)})
 		}
+		if (lastSegment == "com.atproto.repo.createRecord" || lastSegment == "com.atproto.repo.putRecord") && body["collection"] == "place.stream.key" {
+			if err := s.cli.StreamIsAllowed(session.DID); err != nil {
+				return echo.NewHTTPError(http.StatusForbidden, "user is not allowed to stream on this node")
+			}
+		}
 		err = client.Do(ctx, xrpcType, "application/json", lastSegment, nil, body, &out)
 	}
 

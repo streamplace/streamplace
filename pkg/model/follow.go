@@ -9,10 +9,11 @@ import (
 	"stream.place/streamplace/pkg/aqtime"
 )
 
+// idx_follows_user_rkey serves DeleteFollow; without it SQLite (no ANALYZE stats) scans the user's whole follow list.
 type Follow struct {
-	UserDID    string `gorm:"primaryKey;index:user_idx;column:user_did"`
+	UserDID    string `gorm:"primaryKey;index:user_idx;index:idx_follows_user_rkey,priority:1;column:user_did"`
 	SubjectDID string `gorm:"primaryKey;index:subject_idx;column:subject_did"`
-	RKey       string `gorm:"index;column:rkey"`
+	RKey       string `gorm:"index:idx_follows_user_rkey,priority:2;column:rkey"`
 	CreatedAt  time.Time
 }
 

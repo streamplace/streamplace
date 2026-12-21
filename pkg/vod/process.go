@@ -26,6 +26,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/sync/errgroup"
 
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
@@ -38,11 +39,6 @@ import (
 )
 
 var vodTracer = otel.Tracer("vod")
-
-// vodProgressLogInterval is how often consumeConcatTraced emits an
-// info-level heartbeat while segments flow, so a long-running mux is
-// visible in the logs rather than silent between start and finish.
-const vodProgressLogInterval = 5 * time.Second
 
 const (
 	// vodStageHeartbeat is how often runVODStage logs a "still working"
@@ -151,126 +147,23 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 
 	stagingKey := StagingPrefix + in.UploadID + ".mp4"
 	span.SetAttributes(attribute.String("staging_key", stagingKey))
-	staging, err := store.NewWriter(ctx, stagingKey, "video/mp4")
-	if err != nil {
-		recordErr(span, stageStaging, err)
-		return "", fmt.Errorf("start staging upload: %w", err)
-	}
-	defer staging.Close() // Abort is idempotent; no-op once Complete ran
-
-	hasher := bdasl.NewWriter()
-	counter := &countingWriter{}
-	final := io.MultiWriter(hasher, counter, staging)
 
 	// Start a progress reporter that polls the byte counter and writes
 	// percentage updates to the DB every 2 seconds. It stops when the
 	// pipeline completes (progressDone closed) or the context is cancelled.
+	counter := &countingWriter{}
 	progressDone := make(chan struct{})
 	defer close(progressDone)
 	go reportProgress(ctx, state, in.UploadID, counter, size, progressDone, 2*time.Second)
 
-	// Ephemeral per-upload signing key. Generated here as muxing starts,
-	// used to C2PA-sign every segment, and dropped when this function
-	// returns — so once the upload is processed nobody can mint more
-	// signatures under its did:key.
-	signer, err := newUploadSigner(startTime)
+	res, err := buildContentBlob(ctx, span, store, src, size, stagingKey, counter, func(pct int) {
+		_ = state.SetUploadProgress(ctx, in.UploadID, pct)
+	})
 	if err != nil {
-		recordErr(span, stageSigner, err)
-		return "", fmt.Errorf("create upload signer: %w", err)
-	}
-	span.SetAttributes(attribute.String("signing_did", signer.DIDKey))
-
-	// Fragment metafile builder: dst (the staging blob) is the bare canonical
-	// fragments alone — no leading init — so its hash is the MUXL CID and the
-	// metafile offsets are fragment-relative. The init is re-synthesized as a
-	// flat-MP4 faststart header below and prepended at assembly.
-	metaBuilder := newFragmentMetafileBuilder(ctx, store)
-	probe, err := streamThroughMuxl(ctx, src, size, final, metaBuilder, signer.SignerInput)
-	if err != nil {
-		recordErr(span, stagePipeline, err)
 		return "", err
 	}
-	_ = state.SetUploadProgress(ctx, in.UploadID, 85)
-	span.SetAttributes(
-		attribute.Int64("output_size_bytes", counter.load()),
-		attribute.Int64("probe_duration_ms", probe.DurationMS),
-	)
-	if probe.Video != nil {
-		span.SetAttributes(
-			attribute.String("probe_video_codec", probe.Video.Codec),
-			attribute.Int("probe_video_width", probe.Video.Width),
-			attribute.Int("probe_video_height", probe.Video.Height),
-		)
-	}
-	if probe.Audio != nil {
-		span.SetAttributes(
-			attribute.String("probe_audio_codec", probe.Audio.Codec),
-			attribute.Int("probe_audio_rate", probe.Audio.Rate),
-			attribute.Int("probe_audio_channels", probe.Audio.Channels),
-		)
-	}
-	spmetrics.VODOutputBytes.Observe(float64(counter.load()))
-
-	if counter.load() == 0 {
-		err := errors.New("muxl produced zero bytes")
-		recordErr(span, stageEmptyOutput, err)
-		return "", err
-	}
-
-	if err := runVODStage(ctx, stageStagingComplete, func(ctx context.Context) error {
-		return completeStaging(ctx, staging, stagingKey)
-	}); err != nil {
-		recordErr(span, stageStagingComplete, err)
-		return "", fmt.Errorf("complete staging upload: %w", err)
-	}
-	_ = state.SetUploadProgress(ctx, in.UploadID, 90)
-
-	// The staging blob is the bare canonical fragments; its BDASL hash is the
-	// MUXL CID — the stable, header-independent VOD id. Keying the content blob
-	// off it means a better flat header can later be re-synthesized and
-	// rewritten in place without changing the VOD's id or any published record.
-	muxlCID := hasher.CID()
-	fragSize := counter.load()
+	muxlCID, blobSize, fragSize, probe := res.CID, res.BlobSize, res.FragSize, res.Probe
 	contentKey := BlobsPrefix + muxlCID + ".mp4"
-
-	// Synthesize the flat-MP4 faststart header from the fragments' metafile,
-	// then assemble [flat-header][fragments] at the content key and drop the
-	// staging blob. muxl owns all co64 offsets over the [header][fragments]
-	// layout, so the result is a real flat MP4 served whole, with HLS reading
-	// byte-ranges at flatHeaderSize+offset into the same blob.
-	flatHeader, err := synthFlatHeaderForObjects(ctx, store, []string{stagingKey})
-	if err != nil {
-		recordErr(span, stageContentAddressCopy, err)
-		return "", fmt.Errorf("synthesize flat header: %w", err)
-	}
-	blobSize := int64(len(flatHeader)) + fragSize
-	span.SetAttributes(
-		attribute.String("cid", muxlCID),
-		attribute.String("content_key", contentKey),
-		attribute.String("content_url", store.URL(contentKey)),
-		attribute.Int("flat_header_bytes", len(flatHeader)),
-		attribute.Int64("blob_size", blobSize),
-	)
-
-	if err := runVODStage(ctx, stageContentAddressCopy, func(ctx context.Context) error {
-		if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, contentKey); err != nil {
-			return err
-		}
-		return store.Delete(ctx, stagingKey)
-	}); err != nil {
-		recordErr(span, stageContentAddressCopy, err)
-		return "", fmt.Errorf("finalize: %w", err)
-	}
-	_ = state.SetUploadProgress(ctx, in.UploadID, 95)
-
-	metafile := metaBuilder.Finalize(muxlCID, fragSize)
-	metafile.FlatHeaderSize = int64(len(flatHeader))
-	if err := runVODStage(ctx, stageMetafile, func(ctx context.Context) error {
-		return writeMetafile(ctx, store, muxlCID, metafile)
-	}); err != nil {
-		recordErr(span, stageMetafile, err)
-		return "", fmt.Errorf("write metafile: %w", err)
-	}
 
 	// Thumbnail generation is deferred: the place.stream.video record is
 	// created client-side now, so there's no server-side record to attach
@@ -285,7 +178,7 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 			size:       blobSize,
 			mimeType:   "video/mp4",
 			probe:      probe,
-			signingKey: signer.DIDKey,
+			signingKey: res.SigningKey,
 		})
 	}); err != nil {
 		recordErr(span, stagePublish, err)
@@ -303,6 +196,129 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 		"duration_ms", time.Since(startTime).Milliseconds(),
 	)
 	return muxlCID, nil
+}
+
+// ImportResult is what a finished pipeline-to-store run yields: the MUXL CID the
+// content blob is keyed by, and what publishing records for it needs.
+type ImportResult struct {
+	CID        string
+	BlobSize   int64
+	FragSize   int64
+	Probe      media.VODResult
+	SigningKey string
+}
+
+// buildContentBlob runs src through the pipeline into store: staged fragments,
+// flat header, content blob at BlobsPrefix+<cid>.mp4, and the metafile. counter
+// tallies bytes written (for a progress reporter); progress is told 85/90/95.
+func buildContentBlob(ctx context.Context, span trace.Span, store blob.Store, src io.ReaderAt, size int64, stagingKey string, counter *countingWriter, progress func(pct int)) (*ImportResult, error) {
+	staging, err := store.NewWriter(ctx, stagingKey, "video/mp4")
+	if err != nil {
+		recordErr(span, stageStaging, err)
+		return nil, fmt.Errorf("start staging upload: %w", err)
+	}
+	defer staging.Close() // Abort is idempotent; no-op once Complete ran
+
+	hasher := bdasl.NewWriter()
+	final := io.MultiWriter(hasher, counter, staging)
+
+	// Ephemeral per-upload signing key. Generated here as muxing starts,
+	// used to C2PA-sign every segment, and dropped when this function
+	// returns — so once the upload is processed nobody can mint more
+	// signatures under its did:key.
+	signer, err := newUploadSigner(time.Now())
+	if err != nil {
+		recordErr(span, stageSigner, err)
+		return nil, fmt.Errorf("create upload signer: %w", err)
+	}
+	span.SetAttributes(attribute.String("signing_did", signer.DIDKey))
+
+	// Fragment metafile builder: dst (the staging blob) is the bare canonical
+	// fragments alone — no leading init — so its hash is the MUXL CID and the
+	// metafile offsets are fragment-relative. The init is re-synthesized as a
+	// flat-MP4 faststart header below and prepended at assembly.
+	metaBuilder := newFragmentMetafileBuilder(ctx, store)
+	probe, err := streamThroughMuxl(ctx, src, size, final, metaBuilder, signer.SignerInput)
+	if err != nil {
+		recordErr(span, stagePipeline, err)
+		return nil, err
+	}
+	progress(85)
+	span.SetAttributes(
+		attribute.Int64("output_size_bytes", counter.load()),
+		attribute.Int64("probe_duration_ms", probe.DurationMS),
+		attribute.Int("probe_audio_tracks", len(probe.Audio)),
+	)
+	if probe.Video != nil {
+		span.SetAttributes(
+			attribute.String("probe_video_codec", probe.Video.Codec),
+			attribute.Int("probe_video_width", probe.Video.Width),
+			attribute.Int("probe_video_height", probe.Video.Height),
+		)
+	}
+	spmetrics.VODOutputBytes.Observe(float64(counter.load()))
+
+	if counter.load() == 0 {
+		err := errors.New("muxl produced zero bytes")
+		recordErr(span, stageEmptyOutput, err)
+		return nil, err
+	}
+
+	if err := runVODStage(ctx, stageStagingComplete, func(ctx context.Context) error {
+		return completeStaging(ctx, staging, stagingKey)
+	}); err != nil {
+		recordErr(span, stageStagingComplete, err)
+		return nil, fmt.Errorf("complete staging upload: %w", err)
+	}
+	progress(90)
+
+	// The staging blob is the bare canonical fragments; its BDASL hash is the
+	// MUXL CID — the stable, header-independent VOD id. Keying the content blob
+	// off it means a better flat header can later be re-synthesized and
+	// rewritten in place without changing the VOD's id or any published record.
+	muxlCID := hasher.CID()
+	fragSize := counter.load()
+	contentKey := BlobsPrefix + muxlCID + ".mp4"
+
+	// Synthesize the flat-MP4 faststart header from the fragments' metafile,
+	// then assemble [flat-header][fragments] at the content key and drop the
+	// staging blob. muxl owns all co64 offsets over the [header][fragments]
+	// layout, so the result is a real flat MP4 served whole, with HLS reading
+	// byte-ranges at flatHeaderSize+offset into the same blob.
+	flatHeader, err := synthFlatHeaderForObjects(ctx, store, []string{stagingKey})
+	if err != nil {
+		recordErr(span, stageContentAddressCopy, err)
+		return nil, fmt.Errorf("synthesize flat header: %w", err)
+	}
+	blobSize := int64(len(flatHeader)) + fragSize
+	span.SetAttributes(
+		attribute.String("cid", muxlCID),
+		attribute.String("content_key", contentKey),
+		attribute.String("content_url", store.URL(contentKey)),
+		attribute.Int("flat_header_bytes", len(flatHeader)),
+		attribute.Int64("blob_size", blobSize),
+	)
+
+	if err := runVODStage(ctx, stageContentAddressCopy, func(ctx context.Context) error {
+		if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, contentKey); err != nil {
+			return err
+		}
+		return store.Delete(ctx, stagingKey)
+	}); err != nil {
+		recordErr(span, stageContentAddressCopy, err)
+		return nil, fmt.Errorf("finalize: %w", err)
+	}
+	progress(95)
+
+	metafile := metaBuilder.Finalize(muxlCID, fragSize)
+	metafile.FlatHeaderSize = int64(len(flatHeader))
+	if err := runVODStage(ctx, stageMetafile, func(ctx context.Context) error {
+		return writeMetafile(ctx, store, muxlCID, metafile)
+	}); err != nil {
+		recordErr(span, stageMetafile, err)
+		return nil, fmt.Errorf("write metafile: %w", err)
+	}
+	return &ImportResult{CID: muxlCID, BlobSize: blobSize, FragSize: fragSize, Probe: probe, SigningKey: signer.DIDKey}, nil
 }
 
 // runVODStage runs a post-pipeline stage with the default stage timeout.
@@ -476,201 +492,89 @@ func recordErr(span trace.Span, stage string, err error) {
 	spmetrics.VODProcessErrorsTotal.WithLabelValues(stage).Inc()
 }
 
-// streamThroughMuxl wires up the goroutines that connect:
-//
-//	[gstreamer pipeline] -> mp4mux output (io.Pipe)
-//	                                      -> muxl sign-segment -> dst
-//
-// gstreamer writes the fMP4 stream to one end of an io.Pipe; a goroutine
-// forwards those bytes into muxl-sign's sign-segment subcommand, which
-// segments per-GoP and C2PA-signs each canonical segment; another
-// goroutine drains the init+seg channels and writes them to dst. The
-// segment bytes that land in dst are therefore signed
-// ([c2pa-uuid][muxl-uuid][moof][mdat] per track).
-//
-// If metaBuilder is non-nil, a third goroutine consumes the rich event
-// channel and feeds events to it — used to build the per-blob metafile
-// sidecar (segment offsets/sizes/durations and per-track init blobs)
-// without re-parsing the bytes.
-//
-// The returned media.VODResult is the probe metadata gathered during
-// the pipeline run (codec/dimensions/duration). The CID is computed
-// by the caller from the bdasl.Writer tee'd into dst, since the hash
-// is only final once the last byte lands.
+// streamThroughMuxl streams the remuxed fMP4 into the signer, then writes each
+// signed track chunk in the same order used for the flat header and HLS index.
 func streamThroughMuxl(ctx context.Context, src io.ReaderAt, size int64, dst io.Writer, metaBuilder *metafileBuilder, signerInput muxl.SignerInput) (media.VODResult, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.streamThroughMuxl", trace.WithAttributes(
 		attribute.Int64("source_size_bytes", size),
 	))
 	defer span.End()
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+	g, ctx := errgroup.WithContext(ctx)
 	pr, pw := io.Pipe()
-
-	// muxStats: bytes counted at the muxer output (input to muxl), and at
-	// the concatenator output (final fMP4). Reported in span attributes
-	// at the end so we can see the per-stage byte amplification.
-	var mp4muxBytes int64
-	var initBytes int64
-	var segBytes int64
-	var initEmits int64
-	var segEmits int64
-
-	// Forwarder: gstreamer mp4mux output -> muxl sign-segment stdin.
-	// Run as a goroutine because both ends are pipes; both sides need to
-	// be live for either to make progress.
-	concat := muxl.NewSigningSegmenter(ctx, signerInput)
-	feedDone := make(chan error, 1)
-	go func() {
-		defer close(feedDone)
-		buf := make([]byte, 64*1024)
-		for {
-			n, err := pr.Read(buf)
-			if n > 0 {
-				mp4muxBytes += int64(n)
-				if werr := concat.Write(buf[:n]); werr != nil {
-					feedDone <- werr
-					return
-				}
-			}
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					log.Debug(ctx, "muxl feed: EOF, closing concatenator", "mp4mux_bytes", mp4muxBytes)
-					feedDone <- concat.Close()
-				} else {
-					feedDone <- err
-				}
-				return
-			}
-		}
-	}()
-
-	// Consumer: muxl concatenator output channels -> dst. The metafile
-	// builder's offset model dictates the blob layout: leadingInitInBlob
-	// means dst is [init][segments] (the legacy/transfer shape), otherwise
-	// dst is the bare fragments alone (the flat-MP4 shape, init synthesized
-	// separately). A nil builder keeps the legacy behavior.
-	writeInit := metaBuilder == nil || metaBuilder.leadingInitInBlob
-	consumeDone := make(chan error, 1)
-	go func() {
-		consumeDone <- consumeConcatTraced(ctx, concat, dst, writeInit, &initBytes, &segBytes, &initEmits, &segEmits)
-	}()
-
-	// Optional metafile builder: parallel consumer on the event channel.
-	// Buffered enough that a stall in the metafile path doesn't backpressure
-	// the byte consumer. EventCh always exists on the concatenator; if no
-	// builder was provided we still need to drain it so the wasm parser
-	// doesn't block.
-	metaDone := make(chan error, 1)
-	go func() {
+	stop := context.AfterFunc(ctx, func() { _ = pr.CloseWithError(context.Cause(ctx)) })
+	defer stop()
+	var result media.VODResult
+	g.Go(func() error {
 		var err error
-		for ev := range concat.EventCh {
-			if metaBuilder == nil {
-				continue
-			}
-			if oerr := metaBuilder.Observe(ev); oerr != nil {
-				err = oerr
-				// Keep draining the channel so upstream doesn't block;
-				// the first error wins.
-			}
+		result, err = media.RunVODPipeline(ctx, src, size, pw)
+		_ = pw.CloseWithError(err)
+		if err != nil {
+			return fmt.Errorf("gstreamer pipeline: %w", err)
 		}
-		metaDone <- err
-	}()
-
-	// Run gstreamer on this goroutine; mp4mux output bytes land at pw.
-	result, pipelineErr := media.RunVODPipeline(ctx, src, size, pw)
-	// Close pw so the forwarder sees EOF and can close the concat.
-	_ = pw.Close()
-
-	// Wait for all downstream goroutines. We collect any error but
-	// prefer surfacing the pipeline error since downstream errors are
-	// often a consequence of it.
-	feedErr := <-feedDone
-	consumeErr := <-consumeDone
-	metaErr := <-metaDone
-
-	span.SetAttributes(
-		attribute.Int64("mp4mux_output_bytes", mp4muxBytes),
-		attribute.Int64("muxl_init_bytes", initBytes),
-		attribute.Int64("muxl_seg_bytes", segBytes),
-		attribute.Int64("muxl_init_emits", initEmits),
-		attribute.Int64("muxl_seg_emits", segEmits),
-	)
-
-	if pipelineErr != nil {
-		span.RecordError(pipelineErr)
-		span.SetStatus(codes.Error, "pipeline")
-		return result, fmt.Errorf("gstreamer pipeline: %w", pipelineErr)
-	}
-	if feedErr != nil {
-		span.RecordError(feedErr)
-		span.SetStatus(codes.Error, "feed")
-		return result, fmt.Errorf("muxl feed: %w", feedErr)
-	}
-	if consumeErr != nil {
-		span.RecordError(consumeErr)
-		span.SetStatus(codes.Error, "consume")
-		return result, fmt.Errorf("muxl consume: %w", consumeErr)
-	}
-	if metaErr != nil {
-		span.RecordError(metaErr)
-		span.SetStatus(codes.Error, "metafile")
-		return result, fmt.Errorf("muxl metafile builder: %w", metaErr)
-	}
-	return result, nil
-}
-
-// consumeConcatTraced drains the concatenator's two output channels and
-// writes their contents (init, then segments) to dst in order of
-// arrival. Increments the supplied counters so the parent span can
-// report them. If the init segment changes mid-stream (multi-input
-// concatenation), the new init is written too — for VOD with a single
-// input that doesn't happen, but the loop handles it for free.
-//
-// writeInit controls whether the init segment(s) land in dst. The flat-MP4
-// model wants dst to be the bare canonical fragments alone (the init is
-// re-synthesized as a faststart header at finalize time and prepended
-// separately); writeInit=false drains and counts the init for tracing but
-// keeps it out of the blob — so dst hashes to the MUXL CID of the fragments.
-func consumeConcatTraced(ctx context.Context, c *muxl.Concatenator, dst io.Writer, writeInit bool, initBytes, segBytes, initEmits, segEmits *int64) error {
-	initCh, segCh := c.InitCh, c.SegCh
-	start := time.Now()
-	ticker := time.NewTicker(vodProgressLogInterval)
-	defer ticker.Stop()
-	for initCh != nil || segCh != nil {
-		select {
-		case <-ticker.C:
-			log.Log(ctx, "muxl progress",
-				"seg_emits", *segEmits, "seg_bytes", *segBytes,
-				"elapsed_seconds", time.Since(start).Seconds())
-		case init, ok := <-initCh:
-			if !ok {
-				initCh = nil
-				continue
-			}
-			*initEmits++
-			*initBytes += int64(len(init))
-			log.Debug(ctx, "muxl init segment", "size", len(init), "emit_n", *initEmits, "in_blob", writeInit)
-			if writeInit {
-				if _, err := dst.Write(init); err != nil {
-					return err
+		return nil
+	})
+	events := make(chan *muxl.MuxlEvent, 1)
+	g.Go(func() error {
+		defer close(events)
+		// Stop the signer via its input, never by abandoning its event parser mid-write.
+		err := muxl.RunMuxlSignSegment(context.WithoutCancel(ctx), pr, signerInput, nil, nil, events)
+		_ = pr.CloseWithError(err)
+		if err != nil {
+			return fmt.Errorf("muxl sign-segment: %w", err)
+		}
+		return nil
+	})
+	writeErr := func() error {
+		var initBytes, segBytes, initEmits, segEmits int64
+		defer func() {
+			span.SetAttributes(attribute.Int64("muxl_init_bytes", initBytes), attribute.Int64("muxl_seg_bytes", segBytes),
+				attribute.Int64("muxl_init_emits", initEmits), attribute.Int64("muxl_seg_emits", segEmits))
+		}()
+		for ev := range events {
+			ids := sortedTrackIDs(ev)
+			if metaBuilder != nil {
+				if err := metaBuilder.Observe(ev, ids); err != nil {
+					return fmt.Errorf("muxl metafile: %w", err)
 				}
 			}
-		case seg, ok := <-segCh:
-			if !ok {
-				segCh = nil
-				continue
-			}
-			*segEmits++
-			*segBytes += int64(len(seg))
-			if _, err := dst.Write(seg); err != nil {
-				return err
+			switch ev.Type {
+			case "init":
+				initBytes += int64(len(ev.Data))
+				initEmits++
+				if metaBuilder == nil || metaBuilder.leadingInitInBlob {
+					if _, err := dst.Write(ev.Data); err != nil {
+						return err
+					}
+				}
+			case "signed-segment", "segment":
+				for _, id := range ids {
+					chunk := ev.Tracks[id]
+					if _, err := dst.Write(chunk); err != nil {
+						return err
+					}
+					segBytes += int64(len(chunk))
+				}
+				segEmits++
 			}
 		}
+		return nil
+	}()
+	if writeErr != nil {
+		_ = pr.CloseWithError(writeErr)
+		for range events {
+			// The signer flushes buffered fragments before closing its output.
+		}
 	}
-	log.Debug(ctx, "muxl drain complete", "init_emits", *initEmits, "seg_emits", *segEmits, "init_bytes", *initBytes, "seg_bytes", *segBytes)
-	return nil
+	err := g.Wait()
+	if writeErr != nil {
+		err = writeErr
+	}
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "pipeline")
+	}
+	return result, err
 }
 
 // openSource returns a Reader + size for the upload via the supplied

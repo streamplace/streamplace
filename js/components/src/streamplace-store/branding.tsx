@@ -1,5 +1,7 @@
+import { formatHandle } from "@streamplace/core";
 import { useCallback, useEffect, useMemo } from "react";
 import { place } from "streamplace";
+import { brandDefaults } from "../lib/theme/tokens";
 import storage from "../storage";
 import {
   getStreamplaceStoreFromContext,
@@ -34,6 +36,8 @@ const PropsInHeader = [
   "defaultStreamer",
   "mainLogo",
   "favicon",
+  "faviconLight",
+  "faviconDark",
   "sidebarBg",
   "legalLinks",
 ];
@@ -323,9 +327,11 @@ async function fetchAssetDataUrl(
 
 // hook to get a specific branding asset by key
 export function useBrandingAsset(key: string): BrandingAsset | undefined {
-  // The hook runs unconditionally; the fallbacks are plain values.
   const fromStore = useStreamplaceStore((state) => state.branding?.[key]);
-  return fromStore || getMetaContent(key) || undefined;
+  const loaded = useStreamplaceStore((state) => !!state.branding);
+  // A refreshed store is authoritative, including deletions. Page meta is only
+  // the initial snapshot; falling back to it would resurrect a deleted asset.
+  return loaded ? fromStore : getMetaContent(key) || undefined;
 }
 
 /** What the app calls the social network (branding key networkName). */
@@ -348,7 +354,9 @@ export function useNetworkProfileUrl(): (author: {
     template
       .replace(
         "{handle}",
-        encodeURIComponent(author.handle || author.did || ""),
+        encodeURIComponent(
+          formatHandle({ did: author.did ?? "", handle: author.handle }),
+        ),
       )
       .replace("{did}", encodeURIComponent(author.did || ""));
 }
@@ -386,13 +394,13 @@ export function useSiteDescription(): string {
 // convenience hook for primary color
 export function usePrimaryColor(): string {
   const asset = useBrandingAsset("primaryColor");
-  return asset?.data || "#6366f1"; // eslint-disable-line streamplace/no-token-literals -- branding config default value
+  return asset?.data || brandDefaults.primary;
 }
 
 // convenience hook for accent color
 export function useAccentColor(): string {
   const asset = useBrandingAsset("accentColor");
-  return asset?.data || "#8b5cf6"; // eslint-disable-line streamplace/no-token-literals -- branding config default value
+  return asset?.data || brandDefaults.secondary;
 }
 
 // convenience hook for default streamer

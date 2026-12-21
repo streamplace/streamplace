@@ -126,6 +126,11 @@ func (swarm *IrohSwarm) BuildOriginRecord(origin *placestream.BroadcastOrigin) e
 	return nil
 }
 
+// ReceivesPush: the swarm has no push; a stream is local or gossiped.
+func (swarm *IrohSwarm) ReceivesPush(string) bool {
+	return false
+}
+
 func (swarm *IrohSwarm) Start(ctx context.Context, cli *config.CLI) error {
 	if len(cli.Tickets) > 0 {
 		err := swarm.Node.JoinPeers(cli.Tickets)
@@ -254,6 +259,7 @@ func decodeIrohMessage(key, value []byte) (any, error) {
 func (swarm *IrohSwarm) startBusSubscribe(ctx context.Context) error {
 	// start subscription first so we're buffering new origins
 	busCh := swarm.bus.Subscribe("")
+	defer swarm.bus.Unsubscribe("", busCh)
 	originViews, err := swarm.mod.GetRecentBroadcastOrigins(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get recent broadcast origins: %w", err)

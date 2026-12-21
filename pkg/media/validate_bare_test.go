@@ -3,57 +3,28 @@ package media
 import (
 	"bytes"
 	"context"
-	"crypto"
-	"crypto/ecdsa"
 	"fmt"
 	"os"
 	"sort"
 	"testing"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/atcrypto"
-	"github.com/decred/dcrd/dcrec/secp256k1"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/comatproto"
-	"stream.place/streamplace/pkg/crypto/aqpub"
-	"stream.place/streamplace/pkg/crypto/signers"
 	"stream.place/streamplace/pkg/livehls"
+	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/muxl"
 )
 
-// newBareSegmentSigner builds a MediaSignerLocal with a fresh ES256K key +
-// self-signed cert and a cawg.metadata-bearing prebuilt manifest — enough to
-// drive SignSegmentStream in tests.
+// newBareSegmentSigner is an ephemeral signer with the test streamer name,
+// enough to drive SignSegmentStream in tests.
 func newBareSegmentSigner(t *testing.T) *MediaSignerLocal {
 	t.Helper()
-	atPriv, err := atcrypto.GeneratePrivateKeyK256()
+	ms, err := NewEphemeralMediaSigner("test-streamer")
 	require.NoError(t, err)
-	secpPriv, _ := secp256k1.PrivKeyFromBytes(atPriv.Bytes())
-	require.NotNil(t, secpPriv)
-	var signer crypto.Signer = secpPriv.ToECDSA()
-	cert, err := signers.GenerateES256KCert(signer)
-	require.NoError(t, err)
-	pub, err := aqpub.FromPublicKey(secpPriv.ToECDSA().Public().(*ecdsa.PublicKey))
-	require.NoError(t, err)
-	return &MediaSignerLocal{
-		StreamerName: "test-streamer",
-		Signer:       signer,
-		AQPub:        pub,
-		Cert:         cert,
-		PrebuiltManifest: []byte(`{
-			"title": "bare segment test",
-			"assertions": [
-				{"label":"c2pa.actions","data":{"actions":[{"action":"c2pa.created"}]}},
-				{"label":"cawg.metadata","data":{
-					"@context":{"dc":"http://purl.org/dc/elements/1.1/"},
-					"dc:creator":"did:example","dc:title":"t",
-					"dc:date":"1970-01-01T00:00:00.000Z"
-				}}
-			]
-		}`),
-	}
+	return ms
 }
 
 // TestValidateMP4MediaBareSegment exercises the full .m4s-native validate
@@ -74,7 +45,7 @@ func TestValidateMP4MediaBareSegment(t *testing.T) {
 	eventCh := make(chan *muxl.MuxlEvent, 16)
 	errCh := make(chan error, 1)
 	go func() {
-		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh)
+		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh, false)
 		close(eventCh)
 		errCh <- err
 	}()
@@ -90,10 +61,37 @@ func TestValidateMP4MediaBareSegment(t *testing.T) {
 	res, err := ValidateMP4Media(ctx, m4s)
 	require.NoError(t, err)
 	require.NotNil(t, res.MediaData)
-	require.NotEmpty(t, res.MediaData.Video, "should parse a video track")
+	require.Len(t, res.MediaData.Video, 1, "should parse a video track")
+	require.Equal(t, "h264", res.MediaData.Video[0].Codec)
 	require.Greater(t, res.MediaData.Video[0].Width, 0, "video width from qtdemux")
 	require.Greater(t, res.MediaData.Video[0].Height, 0, "video height from qtdemux")
 	require.NotEmpty(t, res.MediaData.Audio, "should parse an audio track")
+}
+
+// An AV1 4K120 stream validates and records what it is: codec, size and
+// frame rate, and no B-frames.
+func TestValidateMP4MediaAV1_4K120(t *testing.T) {
+	ctx := context.Background()
+	segs := allSignedBareSegments(t, ctx, newBareSegmentSigner(t), getFixture("av1-4k120-opus-frag.mp4"))
+	require.GreaterOrEqual(t, len(segs), 2, "a 2s stream with 1s GoPs signs into several segments")
+	for i, seg := range segs {
+		res, err := ValidateMP4Media(ctx, seg)
+		require.NoError(t, err, "segment %d", i)
+		require.Equal(t, []*localdb.SegmentMediadataVideo{{Codec: "av1", Width: 3840, Height: 2160, FPSNum: 120, FPSDen: 1}}, res.MediaData.Video, "segment %d", i)
+		require.Greater(t, res.MediaData.Duration, int64(0), "segment %d", i)
+	}
+}
+
+// A peer naming one streamer must not get another creator's otherwise valid
+// segment ingested as theirs.
+func TestValidateReplicatedMP4BindsStreamer(t *testing.T) {
+	ctx := context.Background()
+	segment := sourceSegmentForTest(t)
+	mm, _ := getStaticTestMediaManager(t)
+	err := mm.ValidateReplicatedMP4(ctx, bytes.NewReader(segment), "did:plc:different-streamer")
+	require.ErrorContains(t, err, "not did:plc:different-streamer")
+	require.Nil(t, mm.GetLiveWindow("did:plc:different-streamer"))
+	require.ErrorContains(t, mm.ValidateReplicatedMP4(ctx, bytes.NewReader(segment), ""), "no named streamer")
 }
 
 // TestFeedLiveWindow signs the fixture per-segment, folds the resulting bare
@@ -109,7 +107,7 @@ func TestFeedLiveWindow(t *testing.T) {
 	eventCh := make(chan *muxl.MuxlEvent, 16)
 	errCh := make(chan error, 1)
 	go func() {
-		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh)
+		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh, false)
 		close(eventCh)
 		errCh <- err
 	}()
@@ -141,16 +139,24 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.False(t, mm.LiveWindowPublished("did:test:streamer"), "…but it is not public")
 
 	preLive := mm.GetLiveWindow("did:test:streamer")
+	got, published := mm.LiveWindowState("did:test:streamer")
+	require.Same(t, preLive, got)
+	require.False(t, published, "the preview window pairs with the preview flag")
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(2*time.Second), true)
 	require.True(t, mm.LiveWindowPublished("did:test:streamer"))
 
 	w := mm.GetLiveWindow("did:test:streamer")
 	require.NotNil(t, w, "window created on feed")
 	require.NotSame(t, preLive, w, "going public starts the window over: the preview segments are not served to the public")
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, w, got)
+	require.True(t, published, "the public window pairs with the public flag, never the preview")
 	tids := w.TrackIDs()
 	require.NotEmpty(t, tids, "window has tracks")
 	for _, tid := range tids {
-		require.Len(t, w.Track(tid).Segments, len(preLive.Track(tid).Segments), "track %s: only the published segment, none of the pre-live ones", tid)
+		preview, public := preLive.Track(tid).Segments, w.Track(tid).Segments
+		require.Len(t, public, len(preview), "track %s: only the published segment, none of the pre-live ones", tid)
+		require.Greater(t, public[0].Seq, preview[len(preview)-1].Seq)
 	}
 	// Once public, further segments extend the same window.
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(4*time.Second), true)
@@ -179,9 +185,28 @@ func TestFeedLiveWindow(t *testing.T) {
 	require.Len(t, w.Track(tids[0]).Segments, segs, "…nor does it add to it")
 
 	// A pre-live segment newer than the window is the stream going back to
-	// preview (the streamer ended it but is still sending), and does flip it.
+	// preview (the streamer ended it but is still sending), and does flip it
+	// — into a new window: a request still holding the public one never
+	// reads preview bytes appended after it was authorized.
 	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(6*time.Second), false)
-	require.False(t, mm.LiveWindowPublished("did:test:streamer"), "a newer pre-live segment takes the stream back to preview")
+	back, published := mm.LiveWindowState("did:test:streamer")
+	require.False(t, published, "a newer pre-live segment takes the stream back to preview")
+	require.NotSame(t, w, back)
+	require.Len(t, w.Track(tids[0]).Segments, segs, "the held public window gained nothing")
+	for _, tid := range tids {
+		public := w.Track(tid).Segments
+		require.Greater(t, back.Track(tid).Segments[0].Seq, public[len(public)-1].Seq)
+	}
+
+	// …and a published segment older than that preview is just as late.
+	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, t0.Add(5*time.Second), true)
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, back, got)
+	require.False(t, published, "a late public segment does not turn the preview public")
+	mm.feedLiveWindow(ctx, "did:test:streamer", m4s, time.Time{}, true)
+	got, published = mm.LiveWindowState("did:test:streamer")
+	require.Same(t, back, got)
+	require.False(t, published, "an addendum with no timestamp cannot make a preview public")
 }
 
 // seedBanLabel writes an active ban label for did into the model.

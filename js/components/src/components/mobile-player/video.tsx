@@ -1,26 +1,53 @@
-import Hls from "hls.js";
-import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
+import { AtUri } from "@atproto/syntax";
+import type Hls from "hls.js";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { startBrowserCaptioner } from "streamplace";
 import {
   IngestMediaSource,
   PlayerProtocol,
   PlayerStatus,
+  useAudioTrackLevels,
   useEffectiveVolume,
   useMuted,
   usePlayerStore,
   useSetMuted,
   useStreamplaceStore,
+  useVolume,
 } from "../..";
-import { useTheme } from "../../lib/theme";
 import { borderRadius, mt } from "../../lib/theme/atoms";
-import { statusColors, surfaces, typeScale } from "../../lib/theme/tokens";
+import {
+  spacing,
+  statusColors,
+  surfaces,
+  textAlphas,
+  typeScale,
+} from "../../lib/theme/tokens";
+import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import {
+  allowedHlsAutoLevels,
+  clampHlsAutoLevel,
+  exceedsDefaultAbrCap,
+  hlsLevelFrameRate,
+  levelDisplayName,
+} from "../../player-store/abr";
 import { usePossiblyUnauthedPDSAgent } from "../../streamplace-store/xrpc";
 import { useTextTrackCaptions } from "../captions/use-text-track-captions";
 import { Text, View } from "../ui/index";
 import { Loader } from "../ui/loader";
 import { srcToUrl } from "./shared";
 import useWebRTC, { useWebRTCIngest } from "./use-webrtc";
+import type { VodEngine, VodGlobals } from "./vod-engine/engine";
+import { mediaSourceClass } from "./vod-engine/mse";
+import { vodLevelsFromHls } from "./vod-levels";
 import {
   logWebRTCDiagnostics,
   useWebRTCDiagnostics,
@@ -85,11 +112,13 @@ export default function WebVideo(props?: {
   pictureInPictureEnabled?: boolean;
 }) {
   const inProto = usePlayerStore((x) => x.protocol);
+  const mode = usePlayerStore((x) => x.mode);
   const isIngesting = usePlayerStore((x) => x.ingestConnectionState !== null);
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
   const src = usePlayerStore((x) => x.src);
   const setPlayerWidth = usePlayerStore((x) => x.setPlayerWidth);
   const setPlayerHeight = usePlayerStore((x) => x.setPlayerHeight);
+  const playbackRate = usePlayerStore((x) => x.playbackRate);
   const { url, protocol } = srcToUrl({ src: src, selectedRendition }, inProto);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -101,6 +130,10 @@ export default function WebVideo(props?: {
       setPlayerHeight(dimensions.height);
     }
   }, [dimensions, setPlayerWidth, setPlayerHeight]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.playbackRate = playbackRate;
+  }, [playbackRate, protocol, url]);
 
   const playerProps = {
     url,
@@ -118,7 +151,11 @@ export default function WebVideo(props?: {
       ) : protocol === PlayerProtocol.PROGRESSIVE_WEBM ? (
         <ProgressiveWebMPlayer {...playerProps} />
       ) : protocol === PlayerProtocol.HLS ? (
-        <HLSPlayer {...playerProps} />
+        mode === "vod" && src.startsWith("at://") ? (
+          <VodEnginePlayer key={src} {...playerProps} />
+        ) : (
+          <HLSPlayer {...playerProps} />
+        )
       ) : protocol === PlayerProtocol.WEBRTC ? (
         <WebRTCPlayer {...playerProps} />
       ) : (
@@ -130,7 +167,7 @@ export default function WebVideo(props?: {
   );
 }
 
-const updateEvents = {
+const updateEvents: Record<string, boolean> = {
   playing: true,
   waiting: true,
   stalled: true,
@@ -140,42 +177,78 @@ const updateEvents = {
   error: true,
 };
 
-const VideoElement = forwardRef<
-  HTMLVideoElement,
-  VideoProps & { videoRef?: React.RefObject<HTMLVideoElement | null> }
->((props, ref) => {
+function observeVideoPlayhead(
+  video: HTMLVideoElement,
+  onTime: (time: number) => void,
+) {
+  let frame: number | undefined;
+  const sample = () => {
+    frame = undefined;
+    onTime(video.currentTime);
+    if (
+      !video.paused &&
+      !video.ended &&
+      !video.seeking &&
+      video.readyState >= video.HAVE_FUTURE_DATA
+    ) {
+      frame = requestAnimationFrame(sample);
+    }
+  };
+  const sync = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    sample();
+  };
+  const events = [
+    "playing",
+    "pause",
+    "waiting",
+    "seeking",
+    "seeked",
+    "ended",
+    "emptied",
+  ];
+  const listeners = new AbortController();
+  for (const type of events) {
+    video.addEventListener(type, sync, { signal: listeners.signal });
+  }
+  sample();
+  return () => {
+    listeners.abort();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+  };
+}
+
+// The player store wiring every web <video> gets (status and player events,
+// volume, PiP, autoplay), as DOM event handlers keyed by event type.
+function useVideoBehavior(
+  localVideoRef: React.RefObject<HTMLVideoElement | null>,
+) {
   const x = usePlayerStore((x) => x);
   const mode = usePlayerStore((x) => x.mode);
   const url = useStreamplaceStore((x) => x.url);
   const playerEvent = usePlayerStore((x) => x.playerEvent);
   const setMuteWasForced = usePlayerStore((x) => x.setMuteWasForced);
-  const ingest = usePlayerStore((x) => x.ingestConnectionState !== null);
   const volume = useEffectiveVolume();
   const muted = useMuted();
   const setMuted = useSetMuted();
   const setStatus = usePlayerStore((x) => x.setStatus);
   const setVideoRef = usePlayerStore((x) => x.setVideoRef);
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
+  const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
   const setDuration = usePlayerStore((x) => x.setDuration);
   const setBufferedEnd = usePlayerStore((x) => x.setBufferedEnd);
 
-  const event = (evType) => (e) => {
+  const event = (evType: string) => () => {
     console.log(evType);
     const now = new Date();
     if (updateEvents[evType]) {
-      x.setStatus(evType);
+      x.setStatus(evType as PlayerStatus);
     }
     console.log("Sending", evType, "status to", url);
     playerEvent(url, now.toISOString(), evType, {});
   };
-  const [firstAttempt, setFirstAttempt] = useState(true);
+  const firstAttempt = useRef(true);
   const setAutoplayFailed = usePlayerStore((x) => x.setAutoplayFailed);
-
-  const localVideoRef = props.videoRef ?? useRef<HTMLVideoElement | null>(null);
-
-  // HLS subtitle renditions and Safari's native HLS text tracks feed the
-  // caption overlay.
-  useTextTrackCaptions(localVideoRef);
 
   // setPipAction comes from Zustand store
   useEffect(() => {
@@ -201,47 +274,67 @@ const VideoElement = forwardRef<
     };
   }, []);
 
-  const canPlayThrough = (e) => {
-    console.log("canPlayThrough called", {
-      firstAttempt,
-      videoRef: !!localVideoRef.current,
-    });
-    setStatus(PlayerStatus.PLAYING);
-    event("canplaythrough")(e);
-    if (firstAttempt && localVideoRef.current) {
-      setFirstAttempt(false);
-      console.log("Attempting to play video");
-      localVideoRef.current.play().catch((err) => {
-        console.log("error playing video", err.name);
-        if (err.name === "NotAllowedError") {
-          if (mode === "vod") {
-            setAutoplayFailed(true);
-          } else if (localVideoRef.current) {
-            console.log("Setting muted and retrying");
-            setMuted(true);
-            localVideoRef.current.muted = true;
-            localVideoRef.current
-              .play()
-              .then(() => {
-                console.log("Muted play succeeded");
-                setMuteWasForced(true);
-              })
-              .catch((err) => {
-                console.error("Muted play also failed", err);
-                setAutoplayFailed(true);
-              });
-          }
-        } else {
-          // For other errors (not NotAllowedError), also show play button
+  const attemptInitialPlayback = () => {
+    const video = localVideoRef.current;
+    if (!firstAttempt.current || !video) return;
+
+    firstAttempt.current = false;
+    console.log("Attempting to play video");
+    video.play().catch((err) => {
+      console.log("error playing video", err.name);
+      if (err.name === "NotAllowedError") {
+        if (mode === "vod") {
           setAutoplayFailed(true);
+        } else if (localVideoRef.current) {
+          console.log("Setting muted and retrying");
+          setMuted(true);
+          localVideoRef.current.muted = true;
+          localVideoRef.current
+            .play()
+            .then(() => {
+              console.log("Muted play succeeded");
+              setMuteWasForced(true);
+            })
+            .catch((err) => {
+              console.error("Muted play also failed", err);
+              setAutoplayFailed(true);
+            });
         }
-      });
-    }
+      } else {
+        // For other errors (not NotAllowedError), also show play button
+        setAutoplayFailed(true);
+      }
+    });
   };
 
-  const handlePlaying = (e) => {
+  const canPlay = () => {
+    if (localVideoRef.current && !localVideoRef.current.paused) {
+      setStatus(PlayerStatus.PLAYING);
+    }
+    event("canplay")();
+    attemptInitialPlayback();
+  };
+
+  const canPlayThrough = () => {
+    console.log("canPlayThrough called", {
+      firstAttempt: firstAttempt.current,
+      videoRef: !!localVideoRef.current,
+    });
+    if (!localVideoRef.current?.paused) {
+      setStatus(PlayerStatus.PLAYING);
+    }
+    event("canplaythrough")();
+    attemptInitialPlayback();
+  };
+
+  const handlePlaying = () => {
     setAutoplayFailed(false);
-    event("playing")(e);
+    event("playing")();
+  };
+
+  const handlePause = () => {
+    firstAttempt.current = false;
+    event("pause")();
   };
 
   useEffect(() => {
@@ -262,6 +355,73 @@ const VideoElement = forwardRef<
     setVideoRef(localVideoRef);
   }, [setVideoRef, localVideoRef]);
 
+  useEffect(() => {
+    const video = localVideoRef.current;
+    if (mode !== "vod" || !video) return;
+    setObservePlayhead((onTime) => observeVideoPlayhead(video, onTime));
+    return () => setObservePlayhead(undefined);
+  }, [localVideoRef, mode, setObservePlayhead]);
+
+  // HLS subtitle renditions and Safari's native HLS text tracks feed the
+  // caption overlay.
+  useTextTrackCaptions(localVideoRef);
+
+  const handlers = {
+    abort: event("abort"),
+    canplay: canPlay,
+    canplaythrough: canPlayThrough,
+    emptied: event("emptied"),
+    encrypted: event("encrypted"),
+    ended: event("ended"),
+    error: event("error"),
+    loadeddata: event("loadeddata"),
+    loadedmetadata: event("loadedmetadata"),
+    loadstart: event("loadstart"),
+    pause: handlePause,
+    play: event("play"),
+    playing: handlePlaying,
+    ratechange: event("ratechange"),
+    seeked: () => {
+      const el = localVideoRef.current;
+      if (el) {
+        setStatus(el.paused ? PlayerStatus.PAUSE : PlayerStatus.PLAYING);
+      }
+      event("seeked")();
+    },
+    seeking: () => {
+      setStatus(PlayerStatus.WAITING);
+      event("seeking")();
+    },
+    stalled: event("stalled"),
+    suspend: event("suspend"),
+    timeupdate: () => {
+      const el = localVideoRef.current;
+      if (el) setPlayTime(el.currentTime);
+    },
+    durationchange: () => {
+      const d = localVideoRef.current?.duration;
+      if (d !== undefined && isFinite(d)) setDuration(d);
+    },
+    progress: () => {
+      const el = localVideoRef.current;
+      if (el && el.buffered.length > 0) {
+        setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+      }
+    },
+    volumechange: event("volumechange"),
+    waiting: event("waiting"),
+  } satisfies Record<string, () => void>;
+  return { handlers, muted };
+}
+
+const VideoElement = forwardRef<
+  HTMLVideoElement,
+  VideoProps & { videoRef?: React.RefObject<HTMLVideoElement | null> }
+>((props, ref) => {
+  const ingest = usePlayerStore((x) => x.ingestConnectionState !== null);
+  const localVideoRef = props.videoRef ?? useRef<HTMLVideoElement | null>(null);
+  const { handlers: on, muted } = useVideoBehavior(localVideoRef);
+
   const handleVideoRef = (videoElement: HTMLVideoElement | null) => {
     if (typeof ref === "function") {
       ref(videoElement);
@@ -270,16 +430,6 @@ const VideoElement = forwardRef<
         videoElement;
     }
     (localVideoRef as any).current = videoElement;
-  };
-
-  const eventLogger = (evType) => (e) => {
-    console.log("📺 Video event:", evType);
-    const now = new Date();
-    if (updateEvents[evType]) {
-      x.setStatus(evType);
-    }
-    console.log("Sending", evType, "status to", url);
-    playerEvent(url, now.toISOString(), evType, {});
   };
 
   return (
@@ -291,41 +441,31 @@ const VideoElement = forwardRef<
       src={ingest ? undefined : props.url}
       muted={muted}
       crossOrigin="anonymous"
-      onAbort={event("abort")}
-      onCanPlay={eventLogger}
-      onCanPlayThroughCapture={eventLogger}
-      onCanPlayThrough={canPlayThrough}
-      onEmptied={event("emptied")}
-      onEncrypted={event("encrypted")}
-      onEnded={event("ended")}
-      onError={event("error")}
-      onLoadedData={event("loadeddata")}
-      onLoadedMetadata={event("loadedmetadata")}
-      onLoadStart={event("loadstart")}
-      onPause={event("pause")}
-      onPlay={event("play")}
-      onPlaying={handlePlaying}
-      onRateChange={event("ratechange")}
-      onSeeked={event("seeked")}
-      onSeeking={event("seeking")}
-      onStalled={event("stalled")}
-      onSuspend={event("suspend")}
-      onTimeUpdate={(e) => {
-        setPlayTime((e.target as HTMLVideoElement).currentTime);
-      }}
-      onDurationChange={(e) => {
-        const d = (e.target as HTMLVideoElement).duration;
-        if (isFinite(d)) setDuration(d);
-      }}
-      onProgress={(e) => {
-        const el = e.target as HTMLVideoElement;
-        if (el.buffered.length > 0) {
-          setBufferedEnd(el.buffered.end(el.buffered.length - 1));
-        }
-      }}
-      onVolumeChange={event("volumechange")}
-      onWaiting={event("waiting")}
+      onAbort={on.abort}
+      onCanPlay={on.canplay}
+      onCanPlayThrough={on.canplaythrough}
+      onEmptied={on.emptied}
+      onEncrypted={on.encrypted}
+      onEnded={on.ended}
+      onError={on.error}
+      onLoadedData={on.loadeddata}
+      onLoadedMetadata={on.loadedmetadata}
+      onLoadStart={on.loadstart}
+      onPause={on.pause}
+      onPlay={on.play}
+      onPlaying={on.playing}
+      onRateChange={on.ratechange}
+      onSeeked={on.seeked}
+      onSeeking={on.seeking}
+      onStalled={on.stalled}
+      onSuspend={on.suspend}
+      onTimeUpdate={on.timeupdate}
+      onDurationChange={on.durationchange}
+      onProgress={on.progress}
+      onVolumeChange={on.volumechange}
+      onWaiting={on.waiting}
       style={{
+        display: "block",
         objectFit: props.objectFit || "contain",
         backgroundColor: "transparent",
         width: "100%",
@@ -355,23 +495,58 @@ export function HLSPlayer(props: VideoProps) {
     (x) => x.setPlayingVODRendition,
   );
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const setHasHighQualityVariant = usePlayerStore(
+    (x) => x.setHasHighQualityVariant,
+  );
+  const segmentVideos = useLivestreamStoreOptional((x) => x.segment?.video);
   const mode = usePlayerStore((x) => x.mode);
   const startTime = usePlayerStore((x) => x.startTime);
-  // The latest pick, for the manifest handler below: choosing a rendition
+  // The latest picks, for the manifest handler below: choosing a rendition
   // changes the source URL, which recreates hls.js, and the new instance
-  // must pin the level once it knows the levels.
+  // must apply the cap or pin the level before starting segment downloads.
   const selectedRenditionRef = useRef(selectedRendition);
   selectedRenditionRef.current = selectedRendition;
-  const levelFor = (hls: Hls, rendition: string | undefined) => {
-    if (!rendition || rendition === "source" || rendition === "auto") {
-      return -1;
-    }
-    return hls.levels.findIndex((l) => {
-      const name =
-        l.height > 0 ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`;
-      return name === rendition;
-    });
-  };
+  const allowHighQualityRef = useRef(allowHighQuality);
+  allowHighQualityRef.current = allowHighQuality;
+  const segmentVideosRef = useRef(segmentVideos);
+  segmentVideosRef.current = segmentVideos;
+  const applyHlsLevel = useCallback(
+    (
+      hls: Hls,
+      rendition: string | undefined,
+      highQuality: boolean,
+      videos: typeof segmentVideos,
+      isInitial = false,
+    ) => {
+      const namedLevels = hls.levels.map((l) => ({
+        name: levelDisplayName(l),
+      }));
+      const pinned = levelIndex(namedLevels, rendition);
+      const levelInfos = hls.levels.map((l) => ({
+        width: l.width,
+        height: l.height,
+        frameRate: hlsLevelFrameRate(l, videos),
+      }));
+      setHasHighQualityVariant(levelInfos.some(exceedsDefaultAbrCap));
+      if (pinned === -1) {
+        if (highQuality) {
+          hls.autoLevelCapping = -1;
+        } else {
+          const allowed = allowedHlsAutoLevels(levelInfos);
+          hls.autoLevelCapping = allowed ? allowed[allowed.length - 1] : -1;
+        }
+        hls.currentLevel = -1;
+      } else {
+        hls.autoLevelCapping = -1;
+        if (isInitial) {
+          hls.startLevel = pinned;
+        }
+        hls.currentLevel = pinned;
+      }
+    },
+    [setHasHighQualityVariant],
+  );
 
   // other players set some status on start, HLS doesn't, so
   // do this to make sure we we reset off of "error" state
@@ -381,17 +556,60 @@ export function HLSPlayer(props: VideoProps) {
   }, [setStatus]);
 
   useEffect(() => {
-    if (!localRef.current) {
+    const video = localRef.current;
+    if (!video) {
       return;
     }
-    if (Hls.isSupported()) {
-      var hls = new Hls({
+    // hls.js is loaded on demand so it stays out of the main bundle. The
+    // effect may be cleaned up before the import resolves; `cancelled`
+    // stops a late setup, and `cleanup` tears down whatever was started.
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
+    let importRetry: NodeJS.Timeout | undefined;
+    const startHlsJs = (HlsClass: typeof Hls) => {
+      const startPos =
+        mode === "vod" && startTime !== null && startTime > 0
+          ? startTime
+          : undefined;
+      const BaseAbrController = HlsClass.DefaultConfig.abrController;
+      class CappedAbrController extends BaseAbrController {
+        private readonly hlsInstance: Hls;
+        constructor(hlsInstance: Hls) {
+          super(hlsInstance);
+          this.hlsInstance = hlsInstance;
+        }
+        private levelInfos() {
+          return this.hlsInstance.levels.map((l) => ({
+            width: l.width,
+            height: l.height,
+            frameRate: hlsLevelFrameRate(l, segmentVideosRef.current),
+          }));
+        }
+        override get nextAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.nextAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+        override set nextAutoLevel(nextLevel: number) {
+          super.nextAutoLevel = nextLevel;
+        }
+        override get firstAutoLevel(): number {
+          return clampHlsAutoLevel(
+            super.firstAutoLevel,
+            this.levelInfos(),
+            allowHighQualityRef.current,
+          );
+        }
+      }
+      const hls = new HlsClass({
         maxAudioFramesDrift: 20,
+        autoStartLoad: false,
+        abrController: CappedAbrController,
         // A `?t=` link starts a VOD partway in; hls.js clamps a position
         // past the end onto the last fragment.
-        ...(mode === "vod" && startTime !== null && startTime > 0
-          ? { startPosition: startTime }
-          : {}),
+        ...(startPos !== undefined ? { startPosition: startPos } : {}),
       });
       // Load the subtitle group's cues, but let CaptionOverlay draw them
       // (useTextTrackCaptions keeps the chosen track "hidden").
@@ -399,38 +617,32 @@ export function HLSPlayer(props: VideoProps) {
       hlsRef.current = hls;
       hls.loadSource(props.url);
       try {
-        hls.attachMedia(localRef.current);
+        hls.attachMedia(video);
       } catch (e) {
-        console.error("error on attachMedia");
-        hls.stopLoad();
+        console.error("error on attachMedia", e);
+        hls.destroy();
+        hlsRef.current = null;
+        video.dispatchEvent(new Event("error"));
         return;
       }
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
         if (!localRef.current) {
           return;
         }
-        localRef.current.play();
-        const pinned = levelFor(hls, selectedRenditionRef.current);
-        if (pinned !== -1) {
-          hls.currentLevel = pinned;
-        }
-        if (mode === "vod" && hls.levels.length > 1) {
-          setVodLevels(
-            hls.levels.map((l) => ({
-              name:
-                l.height > 0
-                  ? `${l.height}p`
-                  : `${Math.round(l.bitrate / 1000)}k`,
-            })),
-          );
-        }
+        applyHlsLevel(
+          hls,
+          selectedRenditionRef.current,
+          allowHighQualityRef.current,
+          segmentVideosRef.current,
+          true,
+        );
+        hls.startLoad(startPos ?? -1);
+        setVodLevels(vodLevelsFromHls(mode, hls.levels));
       });
-      hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+      hls.on(HlsClass.Events.LEVEL_SWITCHED, (_, data) => {
         const l = hls.levels[data.level];
         if (!l) return;
-        const name =
-          l.height > 0 ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`;
-        setPlayingVODRendition(name);
+        setPlayingVODRendition(levelDisplayName(l));
       });
       // Before a stream is live its playlist is a 404, and a live window
       // can briefly have nothing to serve; hls.js treats both as fatal and
@@ -438,17 +650,18 @@ export function HLSPlayer(props: VideoProps) {
       // there, so a viewer waiting on the page starts playing when it
       // begins — the same "pre-live" wait WebRTC gets from its reconnects.
       let retry: ReturnType<typeof setTimeout> | null = null;
-      hls.on(Hls.Events.ERROR, (_, data) => {
+      hls.on(HlsClass.Events.ERROR, (_, data) => {
         if (!data.fatal || hlsRef.current !== hls) return;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (data.type === HlsClass.ErrorTypes.NETWORK_ERROR) {
+          // Tells usePlaybackSession its sid may have been rejected.
+          setStatus(PlayerStatus.ERROR);
           if (retry) clearTimeout(retry);
           retry = setTimeout(() => {
             retry = null;
             if (hlsRef.current !== hls) return;
             hls.loadSource(props.url);
-            hls.startLoad();
           }, 2000);
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        } else if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
         }
       });
@@ -459,11 +672,12 @@ export function HLSPlayer(props: VideoProps) {
         hlsRef.current = null;
         setVodLevels([]);
         setPlayingVODRendition(null);
+        setHasHighQualityVariant(false);
       };
-    } else if (localRef.current.canPlayType("application/vnd.apple.mpegurl")) {
-      // Native HLS (iPhone Safari): the element gives up on a 404 too, so
-      // re-point it at the playlist until it plays.
-      const video = localRef.current;
+    };
+    // Native HLS (iPhone Safari): the element gives up on a 404 too, so
+    // re-point it at the playlist until it plays.
+    const startNative = () => {
       video.src = props.url;
       // Native HLS has no hls.js config to carry the start position, so
       // seek once the element knows how long the media is.
@@ -472,9 +686,6 @@ export function HLSPlayer(props: VideoProps) {
         video.currentTime = Number.isFinite(video.duration)
           ? Math.min(startTime, Math.max(0, video.duration - 0.1))
           : startTime;
-      };
-      const onCanPlay = () => {
-        video.play();
       };
       let retry: ReturnType<typeof setTimeout> | null = null;
       const onError = () => {
@@ -486,28 +697,259 @@ export function HLSPlayer(props: VideoProps) {
         }, 2000);
       };
       video.addEventListener("loadedmetadata", onLoadedMetadata);
-      video.addEventListener("canplay", onCanPlay);
       video.addEventListener("error", onError);
       return () => {
         if (retry) clearTimeout(retry);
         video.removeEventListener("loadedmetadata", onLoadedMetadata);
-        video.removeEventListener("canplay", onCanPlay);
         video.removeEventListener("error", onError);
       };
-    }
+    };
+    const canPlayNative = () =>
+      video.canPlayType("application/vnd.apple.mpegurl") !== "";
+    const loadHls = () => {
+      import("hls.js").then(
+        ({ default: HlsClass }) => {
+          if (cancelled) return;
+          if (HlsClass.isSupported()) {
+            cleanup = startHlsJs(HlsClass);
+          } else if (canPlayNative()) {
+            cleanup = startNative();
+          }
+        },
+        (e) => {
+          if (cancelled) return;
+          console.error("failed to load hls.js", e);
+          if (canPlayNative()) {
+            cleanup = startNative();
+          } else {
+            video.dispatchEvent(new Event("error"));
+            // VODs do not use the live player's remount retries.
+            importRetry = setTimeout(loadHls, 2000);
+          }
+        },
+      );
+    };
+    loadHls();
+    return () => {
+      cancelled = true;
+      clearTimeout(importRetry);
+      cleanup?.();
+    };
   }, [props.url, mode, startTime]);
 
-  // The quality menu drives hls.js levels: "auto"/"source" leave ABR to
-  // hls.js (it picks by measured bandwidth from the master playlist's
-  // variants), a named rendition pins that level. Live too, now that a
-  // live master playlist carries the node's transcoded renditions.
+  // The quality menu drives hls.js levels: "auto" leaves ABR to hls.js
+  // (capped to 1080p60-ish unless allowHighQuality is set), "source" pins
+  // the highest variant, and a named rendition pins that level.
   useEffect(() => {
     const hls = hlsRef.current;
-    if (!hls) return;
-    hls.currentLevel = levelFor(hls, selectedRendition);
-  }, [selectedRendition, mode]);
+    if (!hls || hls.levels.length === 0) return;
+    applyHlsLevel(hls, selectedRendition, allowHighQuality, segmentVideos);
+  }, [selectedRendition, allowHighQuality, mode, segmentVideos, applyHlsLevel]);
 
   return <VideoElement {...props} ref={localRef} />;
+}
+
+// The level a quality-menu pick pins, or -1 to leave the choice to ABR.
+function levelIndex(levels: { name: string }[], rendition?: string) {
+  if (!rendition || rendition === "auto") {
+    return -1;
+  }
+  if (rendition === "source") {
+    return levels.length > 0 ? levels.length - 1 : -1;
+  }
+  return levels.findIndex((l) => l.name === rendition);
+}
+
+// Whether the engine plays the record at `src`, which may name its repo by handle.
+function playsRecord(engine: VodEngine, src: string) {
+  const playing = new AtUri(engine.manifest.uri);
+  const wanted = new AtUri(src);
+  return (
+    playing.rkey === wanted.rkey &&
+    (playing.hostname === wanted.hostname ||
+      !wanted.hostname.startsWith("did:"))
+  );
+}
+
+const vodGlobals = () => window as Window & VodGlobals;
+
+// Web VOD on the MSE engine: the video page's booted engine when it plays this
+// record, else a fresh one; hls.js without MediaSource or on an early failure.
+function VodEnginePlayer(props: VideoProps) {
+  const src = usePlayerStore((x) => x.src);
+  const startTime = usePlayerStore((x) => x.startTime);
+  const node = useStreamplaceStore((x) => x.url);
+  const [fallback, setFallback] = useState(false);
+  // The boot handover is one-shot: whoever clears __spVodBoot owns the engine.
+  const [engine, setEngine] = useState(() => {
+    const g = vodGlobals();
+    const booted = g.__spVod;
+    if (!g.__spVodBoot || !booted || booted.error) return null;
+    if (!playsRecord(booted, src)) return null;
+    g.__spVodBoot = undefined;
+    return booted;
+  });
+
+  useEffect(() => {
+    if (engine || fallback) return;
+    let cancelled = false;
+    (async () => {
+      const g = vodGlobals();
+      const boot = g.__spVodBoot;
+      g.__spVodBoot = undefined;
+      const booted = await boot;
+      // No later run can claim a boot this one took, so a cancelled run releases it.
+      if (!cancelled && booted && !booted.error && playsRecord(booted, src)) {
+        setEngine(booted);
+        return;
+      }
+      booted?.destroy();
+      document.getElementById("sp-vod-boot")?.remove();
+      if (cancelled) return;
+      if (!mediaSourceClass()) return setFallback(true);
+      const { VodEngine } = await import("./vod-engine/engine");
+      const fresh = await VodEngine.start(
+        `${node}/xrpc/place.stream.playback.getVideoManifest?uri=${encodeURIComponent(src)}`,
+        document.createElement("video"),
+        { startTime: startTime ?? 0 },
+      );
+      if (cancelled) fresh.destroy();
+      else setEngine(fresh);
+    })().catch((err) => {
+      console.error("VOD engine failed to start, using HLS", err);
+      if (!cancelled) setFallback(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, fallback, src, node, startTime]);
+
+  // A new ?t= on the open video seeks the running engine; its seeking handler refetches.
+  const seekedTo = useRef(startTime);
+  useEffect(() => {
+    if (!engine || startTime === seekedTo.current) return;
+    seekedTo.current = startTime;
+    if (startTime !== null && startTime >= 0) {
+      engine.video.currentTime = startTime;
+    }
+  }, [engine, startTime]);
+
+  // An engine that fails before playing gives way to HLS; later, it's a media error.
+  useEffect(() => {
+    if (!engine) return;
+    const onError = () => {
+      if (engine.video.played.length > 0) {
+        engine.video.dispatchEvent(new Event("error"));
+      } else {
+        setEngine(null);
+        setFallback(true);
+      }
+    };
+    if (engine.error) onError();
+    engine.addEventListener("error", onError);
+    return () => {
+      engine.removeEventListener("error", onError);
+      engine.destroy();
+    };
+  }, [engine]);
+
+  if (fallback) return <HLSPlayer {...props} />;
+  return engine ? <EngineVideo {...props} engine={engine} /> : null;
+}
+
+// The engine's <video>, moved into the player with VideoElement's store wiring.
+function EngineVideo({ engine, ...props }: VideoProps & { engine: VodEngine }) {
+  const box = useRef<HTMLDivElement>(null);
+  const ownRef = useRef<HTMLVideoElement | null>(null);
+  const videoRef = props.videoRef ?? ownRef;
+  const { handlers, muted } = useVideoBehavior(videoRef);
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  const setVodLevels = usePlayerStore((x) => x.setVodLevels);
+  const setPlayingVODRendition = usePlayerStore(
+    (x) => x.setPlayingVODRendition,
+  );
+  const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const playbackRate = usePlayerStore((x) => x.playbackRate);
+
+  // Moved before paint, in one task, so a playing boot video keeps playing.
+  useLayoutEffect(() => {
+    const { video } = engine;
+    box.current!.appendChild(video);
+    document.getElementById("sp-vod-boot")?.remove();
+    assignVideoRef(videoRef, video);
+    return () => {
+      video.remove();
+      assignVideoRef(videoRef, null);
+    };
+  }, [engine]);
+
+  useLayoutEffect(() => {
+    const { video } = engine;
+    video.playsInline = true;
+    video.controls = false;
+    video.disablePictureInPicture = props.pictureInPictureEnabled === false;
+    Object.assign(video.style, {
+      display: "block",
+      objectFit: props.objectFit || "contain",
+      backgroundColor: "transparent",
+      width: "100%",
+      height: "100%",
+      maxWidth: "100%",
+      maxHeight: "100%",
+    });
+  }, [engine, props.objectFit, props.pictureInPictureEnabled]);
+
+  useEffect(() => {
+    engine.video.muted = muted;
+  }, [engine, muted]);
+
+  useEffect(() => {
+    engine.video.playbackRate = playbackRate;
+  }, [engine, playbackRate]);
+
+  // Listen, then catch up on what the element did before it was adopted.
+  useEffect(() => {
+    const { video } = engine;
+    const ac = new AbortController();
+    const types = Object.keys(latest.current) as (keyof typeof handlers)[];
+    for (const type of types) {
+      video.addEventListener(type, () => latest.current[type](), {
+        signal: ac.signal,
+      });
+    }
+    const on = latest.current;
+    on.durationchange();
+    on.timeupdate();
+    on.progress();
+    if (!video.paused) on.playing();
+    if (video.readyState >= video.HAVE_FUTURE_DATA) on.canplaythrough();
+    return () => ac.abort();
+  }, [engine]);
+
+  useEffect(() => {
+    if (engine.levels.length > 0) setVodLevels(engine.levels);
+    const onLevel = () =>
+      setPlayingVODRendition(engine.levels[engine.level]?.name ?? null);
+    onLevel();
+    engine.addEventListener("level", onLevel);
+    return () => {
+      engine.removeEventListener("level", onLevel);
+      setVodLevels([]);
+      setPlayingVODRendition(null);
+    };
+  }, [engine]);
+
+  useEffect(() => {
+    engine.setAutoCap(!allowHighQuality);
+  }, [engine, allowHighQuality]);
+
+  useEffect(() => {
+    engine.setLevel(levelIndex(engine.levels, selectedRendition));
+  }, [engine, selectedRendition]);
+
+  return <div ref={box} style={{ width: "100%", height: "100%" }} />;
 }
 
 export function WebRTCPlayer(
@@ -600,7 +1042,39 @@ export function WebRTCPlayerInner({
   const playerEvent = usePlayerStore((x) => x.playerEvent);
   const spurl = useStreamplaceStore((x) => x.url);
 
-  const [mediaStream, stuck] = useWebRTC(src, selectedRendition);
+  const [mediaStream, stuck, audioTracks, audioGroups] = useWebRTC(
+    src,
+    selectedRendition,
+  );
+  const levels = useAudioTrackLevels(audioGroups);
+  const playbackVideoRef = useRef<HTMLVideoElement | null>(null);
+  const setPlaybackVideoRef = useCallback(
+    (element: HTMLVideoElement | null) => {
+      playbackVideoRef.current = element;
+      assignVideoRef(videoRef, element);
+    },
+    [videoRef],
+  );
+  const [fullMix, ...stems] = audioTracks;
+
+  // The video element gets the video and the full mix; each stem the viewer
+  // mixes in plays from its own audio element below. A new array of audio
+  // tracks also means the stream has gained a track.
+  const videoStream = useMemo(
+    () =>
+      mediaStream &&
+      new MediaStream([
+        ...mediaStream.getVideoTracks(),
+        ...(fullMix ? [fullMix] : []),
+      ]),
+    [mediaStream, audioTracks],
+  );
+
+  useEffect(() => {
+    if (fullMix) {
+      fullMix.enabled = levels[0] > 0;
+    }
+  }, [fullMix, levels]);
 
   useEffect(() => {
     if (stuck) {
@@ -656,11 +1130,10 @@ export function WebRTCPlayerInner({
   }, [mediaStream]);
 
   useEffect(() => {
-    if (!videoRef || !videoRef.current) {
-      return;
+    if (playbackVideoRef.current) {
+      playbackVideoRef.current.srcObject = videoStream;
     }
-    videoRef.current.srcObject = mediaStream;
-  }, [mediaStream]);
+  }, [videoStream]);
 
   if (!mediaStream) {
     const isError = connectionStatus === "connection-failed";
@@ -691,7 +1164,74 @@ export function WebRTCPlayerInner({
       </View>
     );
   }
-  return <VideoElement url={url} ref={videoRef} />;
+  return (
+    <>
+      <VideoElement url={url} ref={setPlaybackVideoRef} />
+      {stems.map(
+        (track, i) =>
+          track &&
+          levels[i + 1] > 0 && (
+            <StemAudio
+              key={track.id}
+              track={track}
+              level={levels[i + 1]}
+              videoRef={playbackVideoRef}
+            />
+          ),
+      )}
+    </>
+  );
+}
+
+// One stem, playing at its own level under the player's volume and mute.
+function StemAudio({
+  track,
+  level,
+  videoRef,
+}: {
+  track: MediaStreamTrack;
+  level: number;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+}) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  const volume = useVolume();
+  const muted = useMuted();
+
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.srcObject = new MediaStream([track]);
+    }
+  }, [track]);
+
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.volume = volume * level;
+    }
+  }, [volume, level]);
+
+  // The video is the player's playback clock. In particular, pausing a live
+  // video must pause its separately rendered stem audio too.
+  useEffect(() => {
+    const video = videoRef.current;
+    const audio = ref.current;
+    if (!video || !audio) return;
+    const syncPlayback = () => {
+      if (video.paused) {
+        audio.pause();
+      } else {
+        audio.play().catch(console.error);
+      }
+    };
+    video.addEventListener("play", syncPlayback);
+    video.addEventListener("pause", syncPlayback);
+    syncPlayback();
+    return () => {
+      video.removeEventListener("play", syncPlayback);
+      video.removeEventListener("pause", syncPlayback);
+    };
+  }, [videoRef]);
+
+  return <audio ref={ref} muted={muted} data-testid="player-stem-audio" />;
 }
 
 export function WebcamIngestPlayer(props: VideoProps) {
@@ -701,7 +1241,6 @@ export function WebcamIngestPlayer(props: VideoProps) {
   const { t } = useTranslation();
 
   const [error, setError] = useState<Error | null>(null);
-  const { theme } = useTheme();
   const captionAgent = usePossiblyUnauthedPDSAgent();
   const oauthSession = useStreamplaceStore((state) => state.oauthSession);
   const [deviceCaptions, setDeviceCaptions] = useState(
@@ -861,20 +1400,20 @@ export function WebcamIngestPlayer(props: VideoProps) {
       <div
         style={{
           position: "absolute",
-          bottom: theme.spacing[4],
-          left: theme.spacing[4],
-          right: theme.spacing[4],
-          padding: theme.spacing[3],
-          borderRadius: theme.borderRadius.md,
-          background: theme.colors.surface0,
-          color: theme.colors.text1,
+          bottom: spacing[4],
+          left: spacing[4],
+          right: spacing[4],
+          padding: spacing[3],
+          borderRadius: borderRadius.md,
+          background: surfaces.dark[0],
+          color: textAlphas.dark[1],
           fontSize: typeScale.sm.fontSize,
         }}
       >
         <label
           style={{
             display: "flex",
-            gap: theme.spacing[2],
+            gap: spacing[2],
             alignItems: "center",
           }}
         >

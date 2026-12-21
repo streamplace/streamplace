@@ -21,7 +21,6 @@ import (
 	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
-	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -91,26 +90,8 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	}
 	did := parsedDID.String()
 
-	// Labeler enforcement. If this CID is a known content blob, gate it on
-	// its content owners — the track owners — not on the requesting `did`.
-	// The blob is content-addressed and shared: a clip of another user's
-	// video references the same blob with the clipper's did, which doesn't
-	// own a track. So `did` is for egress accounting only; if any of the
-	// blob's track owners is banned, the content is unavailable. (A clip's
-	// own labels/ban are enforced at getVideoPlaylist, the playback entry
-	// point.) CIDs with no MediaTrack — per-track init segments, or simply
-	// unknown CIDs — serve unguarded.
-	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
-	if err != nil {
-		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	}
-	for _, t := range tracks {
-		if banned, err := s.accountBanned(t.RepoDID); err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		} else if banned {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-		}
+	if err := s.gateVideoBlob(ctx, cid); err != nil {
+		return err
 	}
 
 	if s.playbackStore == nil {
@@ -127,8 +108,26 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	}
 	defer r.Close()
 	rangeStart, rangeEnd := parseRangeForLog(c.Request().Header.Get("Range"), r.Size())
-	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did), rangeStart, rangeEnd)
+	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did, sessionClient(c)), rangeStart, rangeEnd)
 	return serveBlobRange(c, r, "video/mp4")
+}
+
+// Gate shared content on its track owners, not the clipper or requesting DID.
+// Init segments and unknown CIDs have no tracks and serve unguarded.
+func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
+	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+	if err != nil {
+		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	for _, t := range tracks {
+		if banned, err := s.accountBanned(t.RepoDID); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		} else if banned {
+			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+		}
+	}
+	return nil
 }
 
 // parseRangeForLog is the lenient counterpart of parseSingleRange used
@@ -244,93 +243,20 @@ func parseSingleRange(header string, size int64) (int64, int64, error) {
 // store plus the metafile — no extra round trips back to atproto
 // after this single resolve.
 func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
-	ctx := c.Request().Context()
-	rawURI := c.QueryParam("uri")
-	if rawURI == "" {
-		return echo.NewHTTPError(http.StatusBadRequest, "uri is required")
-	}
-	aturi, err := s.normalizeURI(ctx, rawURI)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid AT-URI: "+err.Error())
-	}
-	if aturi.Collection() != videoCollection {
-		return echo.NewHTTPError(http.StatusBadRequest,
-			fmt.Sprintf("UnsupportedCollection: %s", aturi.Collection()))
-	}
-	if s.playbackStore == nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
-	}
-
 	track := c.QueryParam("track")
 	captionTrack := c.QueryParam("captions")
-	startMS, err := optionalInt64Param(c, "start")
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	endMS, err := optionalInt64Param(c, "end")
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	if startMS != nil && endMS != nil && *startMS >= *endMS {
-		return echo.NewHTTPError(http.StatusBadRequest, "start must be less than end")
-	}
-
-	// Reuse the caller's sid when present (i.e. the player followed a
-	// URL we previously handed it) so the master/media/segment requests
-	// of one playback session share an identifier. Generate a fresh one
-	// when the player is making its first request.
-	// A sid that is not even the shape of a session is refused up front,
-	// before the lookups below; the signature is checked once the video is
-	// known to be servable.
-	if sid := c.QueryParam("sid"); sid != "" && !psession.WellFormed(sid) {
-		return errBadSession
-	}
-
-	uri := aturi.String()
-
-	// Labeler enforcement: any label on the video record, or a ban on
-	// the owning account, makes the VOD unavailable. This is the
-	// playback entry point, so gating here blocks the whole flow before
-	// any blob URLs are handed out.
-	if labeled, err := s.recordLabeled(uri); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if labeled {
-		return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-	}
-	if banned, err := s.accountBanned(aturi.Authority().String()); err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if banned {
-		return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-	}
-
-	// The viewer's playback session, once the video is known to be
-	// servable: verified against the owner, renewed while they watch,
-	// minted for a first request (a media playlist without one is
-	// redirected to carry it, so the player's follow-ups share a session).
-	ps, err := s.resolveSession(ctx, c.QueryParam("sid"), aturi.Authority().String(), track != "" || captionTrack != "")
+	playback, err := s.resolvePlaybackRequest(c, track != "" || captionTrack != "")
 	if err != nil {
 		return err
 	}
-	if ps.Redirect {
-		return redirectWithSession(c, ps.SID)
+	if playback.session.Redirect {
+		return redirectWithSession(c, playback.session.SID)
 	}
-	sid := ps.SID
-
-	resolved, err := s.resolveVideoBlob(ctx, uri)
-	if err != nil {
-		return err
-	}
-	meta, err := s.fetchMetafile(ctx, resolved.blobCID)
-	if err != nil {
-		return err
-	}
-
-	// Compose query-param start/end with any record-level clip bounds.
-	// Query params live in the *clip's* local timeline (0 == start of
-	// the clip); filterSegments wants bounds in the parent video's
-	// timeline. For non-clip records clipStartMS == 0 and clipEndMS ==
-	// nil, so the math collapses to identity.
-	effectiveStartMS, effectiveEndMS := composeClipBounds(resolved.clipStartMS, resolved.clipEndMS, startMS, endMS)
+	ctx := c.Request().Context()
+	uri, sid := playback.uri, playback.session.SID
+	meta := playback.meta
+	startMS, endMS := playback.queryStart, playback.queryEnd
+	effectiveStartMS, effectiveEndMS := playback.start, playback.end
 
 	var body string
 	kind := "master"
@@ -338,7 +264,7 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 	case captionTrack != "":
 		// The subtitle playlist is clip-local like the media playlists:
 		// segment times and cue offsets count from the clip's start.
-		body, err = s.vodSubtitlePlaylist(ctx, meta, uri, captionTrack, resolved.clipStartMS, effectiveStartMS, effectiveEndMS)
+		body, err = s.vodSubtitlePlaylist(ctx, meta, uri, captionTrack, playback.resolved.clipStartMS, effectiveStartMS, effectiveEndMS)
 		if err != nil {
 			return err
 		}
@@ -349,7 +275,7 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 		// server side, so the propagation stays in clip-local time.
 		body = masterPlaylist(meta, uri, sid, startMS, endMS, s.vodSubtitleRenditions(ctx, uri, sid, startMS, endMS))
 	default:
-		body, err = mediaPlaylist(meta, track, aturi.Authority().String(), sid, s.vodCDN(), effectiveStartMS, effectiveEndMS)
+		body, err = mediaPlaylist(meta, track, playback.did, sid, s.vodCDN(), effectiveStartMS, effectiveEndMS)
 		if err != nil {
 			return err
 		}
@@ -357,7 +283,7 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 	}
 	// A subtitle playlist is not a view: the video's own playlists are.
 	if captionTrack == "" {
-		s.logManifestRequest(c, uri, ps.ID, track, kind)
+		s.logManifestRequest(c, uri, playback.session.ID, track, kind)
 	}
 
 	c.Response().Header().Set("Content-Type", "application/vnd.apple.mpegurl")
@@ -652,16 +578,18 @@ func trackPlaylistURL(uri, track, sid string, startMS, endMS *int64) string {
 func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64, subs []livehls.SubtitleRendition) string {
 	lines := []string{"#EXTM3U", "#EXT-X-VERSION:6", ""}
 
-	// Collect audio tracks in deterministic order, pick a default
-	// (prefer AAC since Safari is fussy about it).
-	audioIDs := tracksOfType(meta, "audio")
+	// Collect the full mix's audio tracks (stems are WebRTC-only, as in
+	// live HLS) in deterministic order, pick a default (prefer AAC since
+	// Safari is fussy about it).
+	audioIDs := mainAudioIDs(meta, tracksOfType(meta, "audio"))
 	defaultAudio := pickDefaultAudio(meta, audioIDs)
 	for _, tid := range audioIDs {
 		t := meta.Tracks[tid]
 		isDefault := tid == defaultAudio
 		lines = append(lines, fmt.Sprintf(
-			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME=%q,DEFAULT=%s,AUTOSELECT=YES,CHANNELS=%q,URI=%q`,
-			t.Codec,
+			`#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME=%q,DEFAULT=%s,AUTOSELECT=%s,CHANNELS=%q,URI=%q`,
+			fmt.Sprintf("Track %s (%s)", tid, t.Codec),
+			yesNo(isDefault),
 			yesNo(isDefault),
 			fmt.Sprintf("%d", channelsOrDefault(t.Channels)),
 			trackPlaylistURL(uri, tid, sid, startMS, endMS),
@@ -683,7 +611,7 @@ func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64, 
 		audioCodec = meta.Tracks[audioIDs[0]].Codec
 	}
 
-	videoIDs := tracksOfType(meta, "video")
+	videoIDs := videoTrackIDs(meta)
 	for _, tid := range videoIDs {
 		t := meta.Tracks[tid]
 		bandwidth, frameRate := computeBandwidth(t)
@@ -900,8 +828,42 @@ func tracksOfType(meta *vod.Metafile, t string) []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
+	// IDs are unpadded decimal uint32s; track 2 precedes track 10.
+	sort.Slice(out, func(i, j int) bool {
+		if len(out[i]) != len(out[j]) {
+			return len(out[i]) < len(out[j])
+		}
+		return out[i] < out[j]
+	})
 	return out
+}
+
+func videoTrackIDs(meta *vod.Metafile) []string {
+	ids := tracksOfType(meta, "video")
+	bandwidths := make(map[string]uint64, len(ids))
+	for _, id := range ids {
+		bandwidths[id], _ = computeBandwidth(meta.Tracks[id])
+	}
+	sort.SliceStable(ids, func(i, j int) bool {
+		return bandwidths[ids[i]] < bandwidths[ids[j]]
+	})
+	return ids
+}
+
+// mainAudioIDs keeps the full mix's tracks among audioIDs: those in the
+// lowest audio group.
+func mainAudioIDs(meta *vod.Metafile, audioIDs []string) []string {
+	var main []string
+	for _, id := range audioIDs {
+		g := meta.Tracks[id].Group
+		switch {
+		case len(main) == 0 || g < meta.Tracks[main[0]].Group:
+			main = []string{id}
+		case g == meta.Tracks[main[0]].Group:
+			main = append(main, id)
+		}
+	}
+	return main
 }
 
 // pickDefaultAudio prefers an AAC track (Safari requires it) and

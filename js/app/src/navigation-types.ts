@@ -20,11 +20,11 @@ export type SettingsStackParamList = {
   BadgeSelection: undefined;
   BadgeIssuer: undefined;
   BrandingAdmin: undefined;
+  AccessAdmin: undefined;
 };
 
 export type HomeStackParamList = {
   HomeMain: undefined;
-  About: undefined;
   Download: undefined;
   LiveDashboard: undefined;
   Login: undefined;
@@ -43,10 +43,16 @@ export type VideosStackParamList = {
   UserVideoList: { did: string };
 };
 
+// Search tab navigator
+export type SearchStackParamList = {
+  Search: undefined;
+};
+
 // Main tab navigator
 export type TabParamList = {
   HomeTab: NavigatorScreenParams<HomeStackParamList>;
   VideosTab: NavigatorScreenParams<VideosStackParamList>;
+  SearchTab: NavigatorScreenParams<SearchStackParamList>;
   GoLiveTab: undefined;
   SettingsTab: NavigatorScreenParams<SettingsStackParamList>;
 };
@@ -64,6 +70,7 @@ export type RootStackParamList = {
   InfoWidgetEmbed: undefined;
   DanmuOBS: { user: string };
   PopoutStreamMonitor: undefined;
+  Desktop: undefined;
   PopoutInfoWidget: undefined;
   PopoutMultistream: undefined;
   PopoutLivestream: undefined;

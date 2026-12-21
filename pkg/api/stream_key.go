@@ -9,6 +9,15 @@ import (
 	"stream.place/streamplace/pkg/media"
 )
 
+const desktopPlaceholderKey = "streamplace-desktop"
+
+func (a *StreamplaceAPI) resolveIngestKey(ctx context.Context, key string) (string, error) {
+	if key == desktopPlaceholderKey && a.CLI.UpstreamStation != "" {
+		return a.StatefulDB.DesktopIngestKey(ctx)
+	}
+	return key, nil
+}
+
 func (a *StreamplaceAPI) MakeMediaSigner(ctx context.Context, keyStr string) (media.MediaSigner, error) {
 	did, signer, err := media.AuthenticateStreamKey(ctx, a.CLI, a.Model, a.ATSync, keyStr, false)
 	if err != nil {

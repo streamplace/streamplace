@@ -4,13 +4,14 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 )
 
 type RecordingTrackRemote struct {
-	track  *webrtc.TrackRemote
-	stream *RecorderStream
-	pc     *RecordingPeerConnection
+	track      *webrtc.TrackRemote
+	stream     *RecorderStream
+	pc         *RecordingPeerConnection
+	recordSSRC webrtc.SSRC
 }
 
 func (t *RecordingTrackRemote) Read(p []byte) (n int, attrs interceptor.Attributes, err error) {
@@ -26,7 +27,7 @@ func (t *RecordingTrackRemote) Read(p []byte) (n int, attrs interceptor.Attribut
 		t.stream.Event(WebRTCEvent{
 			TrackRead: &TrackRead{
 				Data:  b2,
-				SSRC:  t.track.SSRC(),
+				SSRC:  t.recordSSRC,
 				Count: n,
 				// Attrs:   attrs,
 				Err: errString,
@@ -43,7 +44,7 @@ func (t *RecordingTrackRemote) Codec() webrtc.RTPCodecParameters {
 	t.pc.Do(func() {
 		t.stream.Event(WebRTCEvent{
 			TrackCodec: &TrackCodec{
-				SSRC:  t.track.SSRC(),
+				SSRC:  t.recordSSRC,
 				Codec: codec,
 			},
 			Time: now,
@@ -62,7 +63,7 @@ func (t *RecordingTrackRemote) Kind() webrtc.RTPCodecType {
 	t.pc.Do(func() {
 		t.stream.Event(WebRTCEvent{
 			TrackKind: &TrackKind{
-				SSRC: t.track.SSRC(),
+				SSRC: t.recordSSRC,
 				Kind: kind,
 			},
 			Time: now,
@@ -77,7 +78,7 @@ func (t *RecordingTrackRemote) PayloadType() webrtc.PayloadType {
 	t.pc.Do(func() {
 		t.stream.Event(WebRTCEvent{
 			TrackPayloadType: &TrackPayloadType{
-				SSRC:        t.track.SSRC(),
+				SSRC:        t.recordSSRC,
 				PayloadType: payloadType,
 			},
 			Time: now,

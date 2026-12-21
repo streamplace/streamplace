@@ -36,7 +36,7 @@ export function useToast() {
           : variant === "success"
             ? sonnerToast.success
             : sonnerToast;
-      toastFn(message, {
+      return toastFn(message, {
         ...(description !== undefined ? { description } : {}),
         ...(IconLeft
           ? { icon: createElement(IconLeft, { className: "size-4" }) }
@@ -46,6 +46,9 @@ export function useToast() {
           : {}),
         ...rest,
       });
+    },
+    dismiss: (id?: string | number) => {
+      sonnerToast.dismiss(id);
     },
   };
 }

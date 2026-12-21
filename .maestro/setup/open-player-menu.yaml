@@ -1,0 +1,37 @@
+appId: ${APP_ID}
+---
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          point: 50%,20%
+      # On the CI Pixel 6, an ID lookup can outlast the controls' 3s timeout.
+      - runFlow:
+          when:
+            platform: Android
+          commands:
+            - tapOn:
+                point: 91%,5%
+            - extendedWaitUntil:
+                visible:
+                  text: ${MENU_ITEM}
+                timeout: 3000
+                optional: true
+      - runFlow:
+          when:
+            notVisible:
+              text: ${MENU_ITEM}
+          commands:
+            - runFlow:
+                when:
+                  notVisible:
+                    id: "player-menu"
+                commands:
+                  - tapOn:
+                      point: 50%,20%
+            - tapOn:
+                id: "player-menu"
+      - extendedWaitUntil:
+          visible:
+            text: ${MENU_ITEM}
+          timeout: 10000

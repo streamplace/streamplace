@@ -13,7 +13,7 @@ import (
 )
 
 type Block struct {
-	RKey       string `gorm:"primaryKey;column:rkey"`
+	URI        string `gorm:"primaryKey;not null;column:uri"`
 	CID        string `gorm:"column:cid"`
 	RepoDID    string `json:"repoDID"              gorm:"column:repo_did;index:idx_repo_did_subject_did,priority:1"`
 	Repo       *Repo  `json:"repo,omitempty"       gorm:"foreignKey:DID;references:RepoDID"`
@@ -45,21 +45,21 @@ func (b *Block) ToStreamplaceBlock() (placestream.Defs_BlockView, error) {
 		Cid:       b.CID,
 		IndexedAt: b.CreatedAt.Format(time.RFC3339),
 		Record:    block,
-		Uri:       fmt.Sprintf(`at://%s/app.bsky.graph.block/%s`, b.RepoDID, b.RKey),
+		Uri:       b.URI,
 	}, nil
 }
 
 func (m *DBModel) CreateBlock(ctx context.Context, block *Block) error {
-	return createOrVerify(ctx, m, block, map[string]any{"rkey": block.RKey})
+	return createOrVerify(ctx, m, block, map[string]any{"uri": block.URI})
 }
 
-func (m *DBModel) DeleteBlock(ctx context.Context, rkey string) error {
-	return m.DB.Where("rkey = ?", rkey).Delete(&Block{}).Error
+func (m *DBModel) DeleteBlock(ctx context.Context, uri string) error {
+	return m.DB.Where("uri = ?", uri).Delete(&Block{}).Error
 }
 
-func (m *DBModel) GetBlock(ctx context.Context, rkey string) (*Block, error) {
+func (m *DBModel) GetBlock(ctx context.Context, uri string) (*Block, error) {
 	var block Block
-	err := m.DB.Preload("Repo").Where("rkey = ?", rkey).First(&block).Error
+	err := m.DB.Preload("Repo").Where("uri = ?", uri).First(&block).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}

@@ -1,12 +1,12 @@
 {
   "name": "@streamplace/brand",
   "private": true,
-  "version": "0.12.1",
+  "version": "0.13.10",
   "type": "module",
   "scripts": {
     "generate": "node generate.mjs"
   },
   "dependencies": {
-    "sharp": "^0.34.3"
+    "sharp": "^0.35.5"
   }
 }

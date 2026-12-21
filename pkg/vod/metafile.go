@@ -58,6 +58,9 @@ type MetafileTrack struct {
 	// Text-track encoding: language is BCP 47, label is captions.Source.
 	Language string `json:"language,omitempty"`
 	Label    string `json:"label,omitempty"`
+	// Group is the track's alternateGroup: the lowest is the full mix,
+	// higher ones are stems (absent on older metafiles: all one group).
+	Group uint32 `json:"group,omitempty"`
 }
 
 // MetafileSegment is one GOP-sized byte range within the blob.
@@ -150,10 +153,25 @@ func newFragmentMetafileBuilder(ctx context.Context, store blob.Store) *metafile
 	return b
 }
 
+// The flat MP4 sample tables address signed chunks in numeric MP4 track ID order.
+func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
+	ids := make([]string, 0, len(ev.Tracks))
+	for id := range ev.Tracks {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		if len(ids[i]) != len(ids[j]) {
+			return len(ids[i]) < len(ids[j])
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
+}
+
 // Observe processes one MuxlEvent. Order matters — events must arrive
 // in the same order they're written to the output stream, since that's
 // how byte offsets get computed.
-func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent) error {
+func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 	switch ev.Type {
 	case "init":
 		if ev.Catalog != nil && ev.Catalog.Text != nil {
@@ -197,22 +215,7 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent) error {
 		if scale != 0 {
 			captionOffset = b.referenceOffset + captionTicks(b.referenceTicks, scale)
 		}
-		// Within a single segment event, per-track byte slices are
-		// concatenated in sorted key order (matching ParseMuxlEvents'
-		// byte-channel dispatch). Track that order here so offsets
-		// match the actual byte layout. For "signed-segment" events
-		// each chunk carries a leading c2pa-uuid box; the offset math
-		// is unchanged since it derives from the actual chunk length.
-		keys := make([]string, 0, len(ev.Tracks))
-		for k := range ev.Tracks {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool {
-			a, _ := strconv.ParseUint(keys[i], 10, 32)
-			c, _ := strconv.ParseUint(keys[j], 10, 32)
-			return a < c
-		})
-		for _, tid := range keys {
+		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
 			if b.canonicalHash != nil {
 				if _, err := b.canonicalHash.Write(chunk); err != nil {
@@ -302,6 +305,7 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 							track.Timescale = c.Timescale()
 							track.Channels = c.NumberOfChannels
 							track.SampleRate = c.SampleRate
+							track.Group = c.AlternateGroup
 							break
 						}
 					}

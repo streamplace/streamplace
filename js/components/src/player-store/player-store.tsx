@@ -1,10 +1,12 @@
 import { ComAtprotoModerationCreateReport } from "@atproto/api";
-import { useContext, useEffect, useState } from "react";
+import { audioTrackLevels, type AudioTrackGroup } from "@streamplace/core";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { ChatMessageViewHydrated } from "streamplace";
 import { createStore, StoreApi, useStore } from "zustand";
-import { useLivestreamStore } from "../livestream-store";
+import { useAudioStems, useLivestreamStore } from "../livestream-store";
 import storage from "../storage";
 import { useStreamplaceStore } from "../streamplace-store";
+import { HIGH_QUALITY_STORAGE_KEY, readAllowHighQualitySync } from "./abr";
 import { PlayerContext } from "./context";
 import {
   IngestMediaSource,
@@ -19,10 +21,25 @@ const PROTOCOL_STORAGE_KEY = "player-protocol";
 export type PlayerStore = StoreApi<PlayerState>;
 
 export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
+  let highQualitySetByUser = false;
   const store = createStore<PlayerState>()((set) => ({
     id: id || Math.random().toString(36).slice(8),
     mode: "live",
-    setMode: (mode) => set(() => ({ mode })),
+    setMode: (mode) =>
+      set((state) => ({
+        mode,
+        playbackRate: mode === "live" ? 1 : state.playbackRate,
+        feedback: null,
+      })),
+    playbackRate: 1,
+    setPlaybackRate: (rate) =>
+      set((state) => {
+        if (state.mode !== "vod" || !Number.isFinite(rate)) return {};
+        return { playbackRate: Math.max(0.25, Math.min(2, rate)) };
+      }),
+    feedback: null,
+    showFeedback: (feedback) => set(() => ({ feedback })),
+    clearFeedback: () => set(() => ({ feedback: null })),
     duration: 0,
     setDuration: (duration) => set(() => ({ duration })),
     bufferedEnd: 0,
@@ -47,9 +64,20 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     captionTrackId: null,
     setCaptionTrackId: (captionTrackId) => set(() => ({ captionTrackId })),
 
-    selectedRendition: "source",
+    selectedRendition: "auto",
     setSelectedRendition: (rendition: string) =>
       set(() => ({ selectedRendition: rendition })),
+    allowHighQuality: readAllowHighQualitySync(),
+    setAllowHighQuality: (allow: boolean) => {
+      highQualitySetByUser = true;
+      storage
+        .setItem(HIGH_QUALITY_STORAGE_KEY, allow ? "true" : "false")
+        .catch(console.error);
+      set(() => ({ allowHighQuality: allow }));
+    },
+    hasHighQualityVariant: false,
+    setHasHighQualityVariant: (hasHighQualityVariant: boolean) =>
+      set(() => ({ hasHighQualityVariant })),
     protocol: PlayerProtocol.WEBRTC,
     setProtocol: (protocol: PlayerProtocol) => {
       storage.setItem(PROTOCOL_STORAGE_KEY, protocol).catch(console.error);
@@ -85,11 +113,23 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         .catch(console.error);
     },
 
+    stemVolumes: null,
+    setStemVolumes: (stemVolumes) => set(() => ({ stemVolumes })),
+
     src: "",
-    setSrc: (src: string) => set(() => ({ src })),
+    setSrc: (src: string) =>
+      set((state) =>
+        state.src === src ? {} : { src, playbackStartedElsewhere: false },
+      ),
     playbackSession: undefined,
     setPlaybackSession: (playbackSession: string | undefined) =>
       set(() => ({ playbackSession })),
+    playbackStartedElsewhere: false,
+    setPlaybackStartedElsewhere: (playbackStartedElsewhere: boolean) =>
+      set(() => ({ playbackStartedElsewhere })),
+    playbackSessionActions: undefined,
+    setPlaybackSessionActions: (playbackSessionActions) =>
+      set(() => ({ playbackSessionActions })),
 
     ingestMediaSource: undefined,
     setIngestMediaSource: (ingestMediaSource: IngestMediaSource | undefined) =>
@@ -138,6 +178,7 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
 
     playTime: 0,
     setPlayTime: (playTime: number) => set(() => ({ playTime })),
+    setObservePlayhead: (observePlayhead) => set({ observePlayhead }),
     seekTo: (time: number) =>
       set((state) => {
         const ref = state.videoRef;
@@ -146,6 +187,7 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
         }
         return { playTime: time };
       }),
+    setSeekTo: (fn) => set(() => ({ seekTo: fn })),
 
     startTime: null,
     setStartTime: (startTime: number | null) => set(() => ({ startTime })),
@@ -272,6 +314,20 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     } catch (error) {
       console.error("Failed to load player protocol from storage:", error);
     }
+    try {
+      const storedHighQuality = await storage.getItem(HIGH_QUALITY_STORAGE_KEY);
+      if (
+        !highQualitySetByUser &&
+        (storedHighQuality === "true" || storedHighQuality === "false")
+      ) {
+        store.setState({ allowHighQuality: storedHighQuality === "true" });
+      }
+    } catch (error) {
+      console.error(
+        "Failed to load high-quality preference from storage:",
+        error,
+      );
+    }
   })();
 
   return store;
@@ -376,4 +432,15 @@ export const useIsMyStream = () => {
   return () => {
     return myHandle === channelId || myDid === channelId;
   };
+};
+
+// The level of each received WebRTC audio track, given the tracks' groups
+// (see useWebRTC), for the viewer's stem volumes; see audioTrackLevels.
+export const useAudioTrackLevels = (trackGroups: AudioTrackGroup[]) => {
+  const stems = useAudioStems();
+  const stemVolumes = usePlayerStore((x) => x.stemVolumes);
+  return useMemo(
+    () => audioTrackLevels(trackGroups, stems, stemVolumes),
+    [trackGroups, stems, stemVolumes],
+  );
 };

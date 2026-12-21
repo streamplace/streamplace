@@ -11,6 +11,12 @@ export enum PlayerProtocol {
 
 export type PlayerMode = "live" | "vod";
 
+export type PlayerFeedback =
+  | { type: "speed"; playbackRate: number }
+  | { type: "frame"; direction: "back" | "forward" };
+
+export type VodLevel = { name: string; frameRate?: number };
+
 export enum PlayerStatus {
   START = "start",
   PLAYING = "playing",
@@ -19,6 +25,7 @@ export enum PlayerStatus {
   WAITING = "waiting",
   PAUSE = "pause",
   MUTE = "mute",
+  ERROR = "error",
 }
 
 export type PlayerStatusTracker = Partial<Record<PlayerStatus, number>>;
@@ -32,16 +39,28 @@ export interface PlayerState {
   id: string;
   mode: PlayerMode;
   setMode: (mode: PlayerMode) => void;
+  playbackRate: number;
+  setPlaybackRate: (rate: number) => void;
+  feedback: PlayerFeedback | null;
+  showFeedback: (feedback: PlayerFeedback) => void;
+  clearFeedback: () => void;
   duration: number;
   setDuration: (duration: number) => void;
   bufferedEnd: number;
   setBufferedEnd: (bufferedEnd: number) => void;
   selectedRendition: string;
   setSelectedRendition: (rendition: string) => void;
+  /** Whether ABR may automatically pick renditions above 1080p60-ish.
+   *  Defaults to false; persisted locally when the viewer picks a higher rendition. */
+  allowHighQuality: boolean;
+  setAllowHighQuality: (allow: boolean) => void;
+  /** True when the active HLS/VOD manifest carries a variant above 1080p60-ish. */
+  hasHighQualityVariant: boolean;
+  setHasHighQualityVariant: (has: boolean) => void;
 
   /** Quality levels parsed from HLS manifest (VOD only) */
-  vodLevels: Array<{ name: string }>;
-  setVodLevels: (levels: Array<{ name: string }>) => void;
+  vodLevels: VodLevel[];
+  setVodLevels: (levels: VodLevel[]) => void;
 
   /** Actual rendition name currently playing when in auto/source mode (web HLS only) */
   playingVODRendition: string | null;
@@ -73,12 +92,29 @@ export interface PlayerState {
   streamForcesHLS: boolean;
   setStreamForcesHLS: (forced: boolean) => void;
 
+  /** The viewer's volume (0-1) for each audio stem, keyed by its
+   *  alternateGroup: null plays the full mix, otherwise the stems play
+   *  instead (1 for a stem without an entry). WebRTC playback only. */
+  stemVolumes: Record<number, number> | null;
+  setStemVolumes: (stemVolumes: Record<number, number> | null) => void;
+
   /** Source (streamer did) */
   src: string;
   /** The streamer's own playback session (getPlaybackSession) for their
    *  unpublished stream, threaded onto the HLS playlist URL. */
   playbackSession?: string;
   setPlaybackSession: (sid: string | undefined) => void;
+  /** A newer owner session took over pre-live playback; this player stays
+   *  stopped until the viewer picks "Play here". Cleared on a new src. */
+  playbackStartedElsewhere: boolean;
+  setPlaybackStartedElsewhere: (elsewhere: boolean) => void;
+  /** Set by usePlaybackSession while it holds the owner's session: playHere
+   *  mints a fresh one and resumes after eviction; remint replaces a rejected
+   *  one (rate-limited). */
+  playbackSessionActions?: { playHere: () => void; remint: () => void };
+  setPlaybackSessionActions: (
+    actions: { playHere: () => void; remint: () => void } | undefined,
+  ) => void;
 
   /** Function to set the source URL */
   setSrc: (src: string) => void;
@@ -126,11 +162,16 @@ export interface PlayerState {
   /** Current playback time in seconds */
   playTime: number;
 
-  /** Function to set the current playback time */
+  /** Report playback progress; use seekTo to request a seek. */
   setPlayTime: (playTime: number) => void;
+
+  /** Observe the playback clock for the visible seek bar, without updating the store every frame. */
+  observePlayhead?: (onTime: (time: number) => void) => () => void;
+  setObservePlayhead: (observe: PlayerState["observePlayhead"]) => void;
 
   /** Seek the video element to a specific time */
   seekTo: (time: number) => void;
+  setSeekTo: (fn: (time: number) => void) => void;
 
   /**
    * Seconds into a VOD to start playback at, set from a `?t=` URL param.

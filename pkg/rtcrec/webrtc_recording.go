@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/log"
 )
 

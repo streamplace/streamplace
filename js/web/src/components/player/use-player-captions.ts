@@ -34,8 +34,7 @@ import { useStore } from "zustand";
  * a place.stream.video record.
  */
 export type PlayerCaptionSource =
-  | { streamer: string; store?: LivestreamStore }
-  | { video: string };
+  { streamer: string; store?: LivestreamStore } | { video: string };
 
 export interface PlayerCaptions {
   tracks: CaptionTrackOption[];

@@ -1,4 +1,4 @@
-import { SessionManager } from "@atproto/api/dist/session-manager";
+import type { Agent } from "@atproto/api";
 import {
   CaptionDisplayPrefs,
   DEFAULT_CAPTION_PREFS,
@@ -9,7 +9,11 @@ import { place } from "streamplace";
 import { createStore, StoreApi, useStore } from "zustand";
 import storage from "../storage";
 import { StreamplaceContext } from "../streamplace-provider/context";
+import type { AccessStatus } from "./access";
 import { BrandingAsset } from "./branding";
+
+// @atproto/api does not export SessionManager itself.
+export type SessionManager = Agent["sessionManager"];
 
 export interface ContentMetadataResult {
   record: any;
@@ -73,6 +77,11 @@ export interface StreamplaceState {
   branding: Record<string, BrandingAsset> | null;
   brandingLoading: boolean;
   brandingError: string | null;
+
+  // Access control state
+  accessStatus: AccessStatus | null;
+  accessStatusLoaded: boolean;
+  accessStatusError: string | null;
 
   // Volume state
   volume: number;
@@ -169,6 +178,11 @@ export const makeStreamplaceStore = ({
     branding: null,
     brandingLoading: false,
     brandingError: null,
+
+    // Access control state
+    accessStatus: null,
+    accessStatusLoaded: false,
+    accessStatusError: null,
 
     // Volume state - start with defaults
     volume: 1.0,

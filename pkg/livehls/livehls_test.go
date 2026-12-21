@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -83,6 +84,37 @@ func TestWriterStoresSegmentsInMemory(t *testing.T) {
 	}
 	if !bytes.Equal(w.SegmentData("2", 0), a1) || !bytes.Equal(w.SegmentData("2", 1), a2) {
 		t.Errorf("track2 SegmentData did not return the verbatim segment bytes")
+	}
+}
+
+func TestCutoverKeepsMediaSequence(t *testing.T) {
+	old := NewWriter(WithRetention(time.Minute), WithMinFragment(time.Second))
+	require.NoError(t, old.Observe(initEvent()))
+	require.NoError(t, old.Observe(segEvent([]byte("public"), []byte("public"))))
+
+	next := old.Cutover()
+	if hasSegments, expired := next.Status(); hasSegments || expired {
+		t.Fatal("a fresh window is empty but must not be discarded")
+	}
+	require.NoError(t, old.Observe(segEvent([]byte("late public"), []byte("late public"))))
+	if got := old.SegmentData("1", 1); got != nil {
+		t.Fatalf("an in-flight feed added to the sealed window: %q", got)
+	}
+	require.NoError(t, next.Observe(initEvent()))
+	part := segEvent([]byte("pre"), []byte("pre"))
+	part.Durations["1"] /= 2
+	part.Durations["2"] /= 2
+	require.NoError(t, next.Observe(part))
+	pending := next.MediaPlaylist("1", "init.mp4", segURI)
+	require.Contains(t, pending, "#EXT-X-MEDIA-SEQUENCE:1\n")
+	require.NotContains(t, pending, "seg1.m4s", "the first fragment is not yet complete")
+	require.NoError(t, next.Observe(segEvent([]byte("view"), []byte("view"))))
+	pl := next.MediaPlaylist("1", "init.mp4", segURI)
+	if !strings.Contains(pl, "#EXT-X-MEDIA-SEQUENCE:1\n") || !strings.Contains(pl, "\nseg1.m4s\n") {
+		t.Fatalf("preview reuses the public playlist's sequence or URL:\n%s", pl)
+	}
+	if got := next.SegmentData("1", 1); string(got) != "preview" || next.SegmentData("1", 0) != nil {
+		t.Fatalf("preview must serve only the new sequence, got %q", got)
 	}
 }
 
@@ -213,8 +245,8 @@ func TestRetentionEvictsStaleSegments(t *testing.T) {
 
 	// t=1035, cutoff t=1005: seg0 (t=1000) ages out, seg1 (t=1020) survives.
 	clk = time.Unix(1035, 0)
-	if w.Empty() {
-		t.Fatal("window with a fresh segment must not be empty")
+	if hasSegments, expired := w.Status(); !hasSegments || expired {
+		t.Fatal("window with a fresh segment must not be expired")
 	}
 	tr := w.Track("1")
 	if len(tr.Segments) != 1 || tr.Segments[0].Seq != 1 {
@@ -227,8 +259,8 @@ func TestRetentionEvictsStaleSegments(t *testing.T) {
 	// t=1060: both past retention (a stalled/ended stream) → window empties, so
 	// a retrying player stops replaying the stale tail.
 	clk = time.Unix(1060, 0)
-	if !w.Empty() {
-		t.Error("all segments past retention → window must be empty")
+	if hasSegments, expired := w.Status(); hasSegments || !expired {
+		t.Error("all segments past retention → window must be empty and expired")
 	}
 	if pl := w.MediaPlaylist("1", "i", segURI); strings.Contains(pl, "seg1.m4s") {
 		t.Errorf("aged-out segment must not appear in the playlist:\n%s", pl)
@@ -247,6 +279,42 @@ func TestMasterPlaylist(t *testing.T) {
 		"#EXT-X-STREAM-INF:",
 		"RESOLUTION=1280x720",
 		"track1.m3u8",
+	} {
+		if !strings.Contains(m, want) {
+			t.Errorf("master playlist missing %q:\n%s", want, m)
+		}
+	}
+}
+
+// A multi-track push (AV1 source plus an H.264 fallback) is two variants, each
+// with its own codec, so a player that can't decode AV1 picks the H.264 one.
+func TestMasterPlaylistAV1AndH264(t *testing.T) {
+	w := NewWriter()
+	ev := initEvent()
+	ev.TrackInits = map[string][]byte{"1": []byte("AV1INIT"), "2": []byte("VINIT"), "3": []byte("AINIT")}
+	ev.Catalog.Video.Renditions = map[string]muxl.MuxlVideoConfig{
+		"av1":  {Codec: "av01.0.12M.08", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 1}, CodedWidth: 3840, CodedHeight: 2160},
+		"h264": {Codec: "avc1.640028", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 90000, TrackID: 2}, CodedWidth: 1920, CodedHeight: 1080},
+	}
+	ev.Catalog.Audio.Renditions = map[string]muxl.MuxlAudioConfig{
+		"a": {Codec: "opus", Container: muxl.MuxlContainer{Kind: "cmaf", Timescale: 48000, TrackID: 3}, SampleRate: 48000, NumberOfChannels: 2},
+	}
+	if err := w.Observe(ev); err != nil {
+		t.Fatal(err)
+	}
+	seg := &muxl.MuxlEvent{
+		Type:         "segment",
+		Tracks:       map[string][]byte{"1": {1}, "2": {2}, "3": {3}},
+		Durations:    map[string]uint64{"1": 90000, "2": 90000, "3": 48000},
+		SampleCounts: map[string]uint32{"1": 120, "2": 60, "3": 50},
+	}
+	if err := w.Observe(seg); err != nil {
+		t.Fatal(err)
+	}
+	m := w.MasterPlaylist(func(tid string) string { return "track" + tid + ".m3u8" })
+	for _, want := range []string{
+		`CODECS="av01.0.12M.08,opus",RESOLUTION=3840x2160` + "\ntrack1.m3u8",
+		`CODECS="avc1.640028,opus",RESOLUTION=1920x1080` + "\ntrack2.m3u8",
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("master playlist missing %q:\n%s", want, m)

@@ -6,6 +6,8 @@ import { Platform } from "react-native";
 import { useStore } from "store";
 import { useIsReady, useOAuthSession, useUserProfile } from "store/hooks";
 import { navigateToRoute } from "utils/navigation";
+import { getDesktopAuth, pollDesktopLogin } from "./desktop-auth";
+import { isOAuthCallbackURL } from "./oauthCallback";
 
 export default function BlueskyProvider({
   children,
@@ -22,6 +24,10 @@ export default function BlueskyProvider({
 
   useEffect(() => {
     loadOAuthClient();
+    // Resume a Desktop login a reload interrupted; a no-op when none is pending.
+    if (getDesktopAuth()) {
+      void pollDesktopLogin(useStore.getState().url, oauthCallback);
+    }
 
     // load return route from storage on mount
     if (Platform.OS !== "web") {
@@ -45,11 +51,16 @@ export default function BlueskyProvider({
   useEffect(() => {
     if (!isReady) {
       const handle = setInterval(() => {
-        loadOAuthClient();
+        const state = useStore.getState();
+        if (state.oauthSession) {
+          void getProfile(state.oauthSession.did);
+        } else {
+          void loadOAuthClient();
+        }
       }, 5000);
       return () => clearInterval(handle);
     }
-  }, [isReady]);
+  }, [isReady, getProfile, loadOAuthClient]);
 
   const oauthSession = useOAuthSession();
   const userProfile = useUserProfile();
@@ -74,11 +85,8 @@ export default function BlueskyProvider({
   useEffect(() => {
     if (url !== lastLink && url) {
       setLastLink(url);
-      if (url.includes("?")) {
-        const params = new URLSearchParams(url.split("?")[1]);
-        if (params.has("error") || params.has("code")) {
-          oauthCallback(url);
-        }
+      if (isOAuthCallbackURL(url, Platform.OS)) {
+        void oauthCallback(url);
       }
     }
   }, [url, lastLink, oauthCallback]);

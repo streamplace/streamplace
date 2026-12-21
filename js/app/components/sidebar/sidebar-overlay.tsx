@@ -6,6 +6,7 @@ import {
 import {
   Button,
   Text,
+  Icon as ThemedIcon,
   useBrandingAsset,
   useDID,
   useSidebarBackgroundImage,
@@ -16,6 +17,7 @@ import {
 import { BlueskyIcon } from "@streamplace/components/src/components/icons/bluesky-icon";
 import { DiscordIcon } from "@streamplace/components/src/components/icons/discord-icon";
 import { colors, spacing } from "@streamplace/components/src/lib/theme/tokens";
+import { formatHandle } from "@streamplace/core";
 import { decodeDataUrlText, SiteTitleLockup } from "components/brand/logo";
 import { LogoBrandMenu } from "components/brand/logo-brand-menu";
 import { Image } from "expo-image";
@@ -29,6 +31,7 @@ import {
   Download,
   Hash,
   Home,
+  Info,
   Library,
   Link as LinkIcon,
   List,
@@ -184,7 +187,12 @@ export function resolveNavUrl(
     }
   }
   return url
-    .replace("{handle}", encodeURIComponent(viewer.handle || viewer.did))
+    .replace(
+      "{handle}",
+      encodeURIComponent(
+        formatHandle({ did: viewer.did, handle: viewer.handle }),
+      ),
+    )
     .replace("{did}", encodeURIComponent(viewer.did));
 }
 
@@ -221,7 +229,8 @@ export function SidebarToggle({
         <View
           style={{ width: 24, alignItems: "center", justifyContent: "center" }}
         >
-          <Menu
+          <ThemedIcon
+            icon={Menu}
             size={24}
             color={hover ? theme.colors.text1 : theme.colors.text2}
           />
@@ -272,7 +281,7 @@ function UploadedSocialIcon({
       />
     );
   }
-  return <LinkIcon size={size} color={color} />;
+  return <ThemedIcon icon={LinkIcon} size={size} color={color} />;
 }
 
 function SocialIconButton({
@@ -314,9 +323,13 @@ function SocialIconButton({
         ]}
       >
         {slot ? (
-          <UploadedSocialIcon slot={slot} size={24} color={color} />
+          <ThemedIcon
+            icon={<UploadedSocialIcon slot={slot} size={24} color={color} />}
+            size={24}
+            color={color}
+          />
         ) : (
-          <Icon size={24} color={color} />
+          <ThemedIcon icon={Icon} size={24} color={color} />
         )}
       </View>
     </Pressable>
@@ -371,9 +384,7 @@ function getTargetTabAndScreen(href: string): {
 
 export interface SidebarNavItem {
   icon:
-    | React.ComponentType<any>
-    | React.ReactElement
-    | (() => React.ReactElement);
+    React.ComponentType<any> | React.ReactElement | (() => React.ReactElement);
   label: string;
   href: string;
   hidden?: boolean;
@@ -467,6 +478,7 @@ export function SidebarOverlay() {
       href: "/video",
       matchPrefix: "/video",
     },
+    { icon: Search, label: "Search", href: "/search" },
   ];
 
   // Creator Dashboard — the creator-side counterparts to the public feed, under
@@ -494,6 +506,15 @@ export function SidebarOverlay() {
   // the sidebar — this row is just the logged-out "Log in" entry.
   const secondaryItems: SidebarNavItem[] = [
     { icon: LogIn, label: "Log in", href: "/login", hidden: !!did },
+    {
+      icon: Info,
+      // Signed out, About gets a top-level entry instead of hiding two levels
+      // deep under Settings; signed in it stays in the settings menu, where the
+      // rest of the account chrome lives.
+      label: "About",
+      href: "/settings/about",
+      hidden: !!did,
+    },
     {
       icon: SettingsIcon,
       label: "Settings",
@@ -553,8 +574,13 @@ export function SidebarOverlay() {
       </Text>
     );
 
-  const renderItems = (items: SidebarNavItem[]) =>
-    items.map((item) => {
+  const renderItems = (items: SidebarNavItem[]) => {
+    // A prefix match (Settings spans /settings/*) yields when a sibling entry
+    // matches the current path exactly, so only the page you're on lights up.
+    const onExactEntry = items.some(
+      (item) => !item.hidden && item.href === currentPath,
+    );
+    return items.map((item) => {
       if (item.hidden) return null;
       return (
         <SidebarItem
@@ -562,7 +588,11 @@ export function SidebarOverlay() {
           icon={item.icon}
           href={item.href}
           label={item.label}
-          active={isItemActive(item.href, item.matchPrefix)}
+          active={
+            onExactEntry && item.href !== currentPath
+              ? false
+              : isItemActive(item.href, item.matchPrefix)
+          }
           collapsed={collapsed}
           onPress={(e) => {
             e.preventDefault();
@@ -571,6 +601,7 @@ export function SidebarOverlay() {
         />
       );
     });
+  };
 
   return (
     <Animated.View

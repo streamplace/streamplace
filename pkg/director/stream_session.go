@@ -1,14 +1,15 @@
 package director
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -18,6 +19,7 @@ import (
 	glex "github.com/streamplace/glex/runtime"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"golang.org/x/sync/errgroup"
+	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/aqtime"
@@ -35,6 +37,7 @@ import (
 	"stream.place/streamplace/pkg/renditions"
 	"stream.place/streamplace/pkg/replication"
 	"stream.place/streamplace/pkg/s3"
+	"stream.place/streamplace/pkg/spaces"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/thumbnail"
@@ -74,6 +77,7 @@ type StreamSession struct {
 
 	lastLivestreamTime time.Time
 	lastViewCountTime  time.Time
+	s3Mu               sync.Mutex
 	s3Uploader         *s3.S3Uploader
 	s3Prev             chan struct{} // closed when the latest S3 operation is done; see s3InOrder
 	// s3Livestream is the place.stream.livestream record the latest recorded
@@ -81,11 +85,17 @@ type StreamSession struct {
 	// recordingLivestreamURI. Dispatch goroutine only.
 	s3Livestream    *placestream.Livestream
 	s3LivestreamURI string
-	// localRole runs once this node takes up the ingest node's jobs for the
-	// session (recording, multistream targets): on the first local segment,
-	// whether that is the session's first segment or one that arrives after
-	// the node syndicated the stream for a while.
-	localRole sync.Once
+	// s3Pending counts the s3Uploader's queued segment workers.
+	s3Pending sync.WaitGroup
+	// roles enters the session into the stream's jobs once; see startRoles.
+	// originRoles is separate: it starts on the first segment that makes
+	// this node an origin for the stream (see startOriginRoles).
+	roles, originRoles sync.Once
+	// transcoding is the transcode role's context while this node holds the
+	// role, nil otherwise. Transcodes run under it, so a node that loses
+	// the role drops the ones in flight rather than pay for them alongside
+	// the new holder.
+	transcoding atomic.Pointer[context.Context]
 }
 
 // bitrateMargin is the wiggle room over the configured maximum before a stream
@@ -146,13 +156,12 @@ func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotif
 	allRenditions = append(allRenditions, renditions.AudioRendition)
 
 	close(ss.started)
-
-	// Live recording and multistream targets are the ingest node's jobs
-	// alone: a node that merely syndicates this stream must not also write
-	// it to S3, or every node records the same stream and they fight over
-	// the finalize. Taken up on the first local segment; see startLocalRole.
-	if notif.Local {
-		ss.startLocalRole(ctx, notif.Segment.RepoDID)
+	// Live recording, multistream targets and transcoding are jobs for
+	// exactly one node: the nodes carrying the stream that can do one
+	// contend for it, and the leases decide (see roles.go).
+	ss.startRoles(notif.Segment.RepoDID)
+	if ss.ingestOrigin(notif.Local) {
+		ss.startOriginRoles(notif.Segment.RepoDID)
 	}
 
 	// Start background workers for status, origin, and livestream updates
@@ -174,13 +183,9 @@ func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotif
 		case <-ss.segmentChan:
 			// reset timer
 		case <-ctx.Done():
-			// Drain all in-flight session goroutines (including the per-segment
-			// AddSegment senders) BEFORE closing the uploader, so no segment
-			// send can race the uploader's channel close. s3Close then flushes
-			// the final object on the uploader's own (still-live) context.
-			err := ss.g.Wait()
-			ss.s3Close(ctx)
-			return err
+			// Every in-flight session goroutine finishes here, the role
+			// loops that put the stream's jobs down included.
+			return ss.g.Wait()
 		// case <-time.After(time.Minute * 1):
 		case <-time.After(ss.cli.StreamSessionTimeout):
 			log.Log(ctx, "stream session timeout, shutting down", "timeout", ss.cli.StreamSessionTimeout)
@@ -188,30 +193,13 @@ func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotif
 			for _, r := range allRenditions {
 				ss.bus.EndSession(ctx, spseg.Creator, r.Name)
 			}
+			ss.Go(ctx, func() error {
+				return ss.DeleteStatus(spseg.Creator)
+			})
 			// Signal background workers to stop
-			if notif.Local {
-				ss.Go(ctx, func() error {
-					return ss.DeleteStatus(spseg.Creator)
-				})
-			}
 			cancel()
 		}
 	}
-}
-
-// startLocalRole takes up what only the ingest node does for a stream:
-// recording it to S3 for live-to-VOD and driving its multistream targets.
-// Once per session, on the first local segment. For the session's first
-// segment the director runs Start in the background and NewSegment right
-// after it, so the two calls can race; sync.Once lets one of them do the
-// work and the other return.
-func (ss *StreamSession) startLocalRole(ctx context.Context, repoDID string) {
-	ss.localRole.Do(func() {
-		ss.maybeStartS3Upload(ctx, repoDID)
-		ss.Go(ctx, func() error {
-			return ss.HandleMultistreamTargets(ctx)
-		})
-	})
 }
 
 // Execute a goroutine in the context of the stream session. Errors are
@@ -226,6 +214,15 @@ func (ss *StreamSession) Go(ctx context.Context, f func() error) {
 		}
 		return nil
 	})
+}
+
+// ingestOrigin reports whether this node is the origin of a stream it
+// ingests (local): it is unless it pushes its streams to --peers. Those
+// peers are then the origin, the nodes the station pulls the stream from
+// and that transcode it; the pusher is typically behind NAT, out of their
+// reach (see docs/moq.md).
+func (ss *StreamSession) ingestOrigin(local bool) bool {
+	return local && len(ss.cli.Peers) == 0
 }
 
 func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegmentNotification) error {
@@ -277,10 +274,14 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	}
 
 	// A session that began with replicated segments (this node syndicated
-	// the stream) and now receives local ones has become the ingest node:
-	// take up recording and multistream targets now rather than never.
-	if notif.Local {
-		ss.startLocalRole(ctx, spseg.Creator)
+	// the stream) and then receives local ones is already in the running
+	// for the stream's jobs: contention starts on the first segment of
+	// either kind. Recording and transcoding are contended for only once
+	// this node is an origin for the stream (see startOriginRoles).
+	ss.startRoles(spseg.Creator)
+	origin := ss.ingestOrigin(notif.Local) || ss.replicator.ReceivesPush(spseg.Creator)
+	if origin {
+		ss.startOriginRoles(spseg.Creator)
 	}
 
 	// stream.received is enqueued once per StreamSession when the first local media segment is accepted.
@@ -305,9 +306,8 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	// got absorbed into the recording). The moment publishing stops we complete
 	// the current object so it's immediately finalize-able instead of lingering
 	// un-completed (which made finalize report "no recorded S3 segments").
-	if !notif.Local {
-		// replicated segment: the origin node records it
-	} else if notif.Metadata.Published {
+	// Both are no-ops on a node that does not hold the record role.
+	if notif.Metadata.Published {
 		ss.s3Upload(ctx, notif)
 	} else {
 		ss.s3Cutover(ctx)
@@ -326,9 +326,19 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 		}, sourceTurn)
 	})
 
-	if notif.Local {
+	if ss.ingestOrigin(notif.Local) {
 		ss.Go(ctx, func() error {
-			return ss.statefulDB.UpsertBroadcastOrigin(spseg.Creator, ss.cli.ServerDID(), time.Now())
+			// The row carries what a peer cannot derive from our DID: where
+			// we serve this stream over MoQ (see websocketrep.originViewForRow).
+			origin := placestream.BroadcastOrigin{Streamer: spseg.Creator}
+			if err := ss.replicator.BuildOriginRecord(&origin); err != nil {
+				return fmt.Errorf("could not build origin record: %w", err)
+			}
+			var moqURL string
+			if origin.MoqURL != nil {
+				moqURL = *origin.MoqURL
+			}
+			return ss.statefulDB.UpsertBroadcastOrigin(spseg.Creator, ss.cli.ServerDID(), moqURL, time.Now())
 		})
 	}
 
@@ -344,19 +354,24 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	}
 
 	if notif.Local {
-		ss.UpdateStatus(ctx, spseg.Creator)
 		ss.UpdateBroadcastOrigin(ctx)
 		ss.UpdateLivestream(ctx, spseg.Creator)
 	}
+	// The live status links to the node viewers watch, so a pusher leaves it to its peers.
+	if origin {
+		ss.UpdateStatus(ctx, spseg.Creator)
+	}
 	ss.UpdateViewCount(ctx)
-
-	// Transcoding is the ingest node's job, like recording: a node that
-	// merely syndicates the stream receives the renditions with it.
-	if ss.cli.LivepeerGatewayURL != "" && notif.Local {
+	// Transcoding is a job for the node holding the transcode role; every
+	// other node carrying the stream receives the renditions from it.
+	if role := ss.transcoding.Load(); role != nil {
 		// Claimed in arrival order: the renditions publish in it however
 		// the gateway's round trips finish.
 		renditionTurn := ss.renditions.turn()
 		ss.Go(ctx, func() error {
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			defer context.AfterFunc(*role, cancel)()
 			start := time.Now()
 			err := ss.Transcode(ctx, spseg, notif, renditionTurn)
 			took := time.Since(start)
@@ -445,13 +460,14 @@ func (ss *StreamSession) Thumbnail(ctx context.Context, repoDID string, not *med
 	}
 	defer lock.Unlock()
 
-	if mt, ok := ss.cli.ThumbnailModTime(repoDID); ok && time.Since(mt) < thumbnailInterval {
+	published := not.Metadata.Published
+	if mt, ok := ss.cli.ThumbnailModTime(repoDID, published); ok && time.Since(mt) < thumbnailInterval {
 		// current thumbnail is still fresh, keep it
 		return nil
 	}
 
-	return ss.cli.ThumbnailWrite(repoDID, func(w io.Writer) error {
-		return media.Thumbnail(ctx, bytes.NewReader(not.Data), w, "jpeg")
+	return ss.cli.ThumbnailWrite(repoDID, published, func(w io.Writer) error {
+		return media.SegmentThumbnail(ctx, not.Muxl, w, "jpeg")
 	})
 }
 
@@ -488,8 +504,8 @@ func (ss *StreamSession) doUpdateStatus(ctx context.Context, repoDID string) err
 	ctx = log.WithLogValues(ctx, "func", "doUpdateStatus")
 
 	client, err := ss.GetClientByDID(repoDID, atproto.ScopeBskyActorStatus)
-	if errors.Is(err, statedb.ErrNoSessionWithScope) {
-		log.Debug(ctx, "user declined Bluesky permissions, skipping live status update", "repoDID", repoDID)
+	if errors.Is(err, statedb.ErrNoSessionWithScope) || errors.Is(err, gorm.ErrRecordNotFound) {
+		log.Debug(ctx, "no session with Bluesky status permission, skipping live status update", "repoDID", repoDID)
 		ss.lastStatus = time.Now()
 		return nil
 	}
@@ -531,7 +547,12 @@ func (ss *StreamSession) doUpdateStatus(ctx context.Context, repoDID string) err
 		return nil
 	}
 
-	canonicalUrl := fmt.Sprintf("https://%s/%s", ss.cli.BroadcasterHost, repo.Handle)
+	name := model.HandleOrDID(repo.Handle, repo.DID)
+	mention := name
+	if model.IsUsableHandle(repo.Handle) {
+		mention = "@" + name
+	}
+	canonicalUrl := fmt.Sprintf("https://%s/%s", ss.cli.BroadcasterHost, name)
 
 	if lsr.CanonicalUrl != nil {
 		canonicalUrl = *lsr.CanonicalUrl
@@ -542,7 +563,7 @@ func (ss *StreamSession) doUpdateStatus(ctx context.Context, repoDID string) err
 			External: appbsky.EmbedExternal_External{
 				Title:       lsr.Title,
 				Uri:         canonicalUrl,
-				Description: fmt.Sprintf("@%s is 🔴LIVE on %s", repo.Handle, ss.cli.BroadcasterHost),
+				Description: fmt.Sprintf("%s is 🔴LIVE on %s", mention, ss.cli.BroadcasterHost),
 				Thumb:       thumb,
 			},
 		},
@@ -880,6 +901,11 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 	// Released on every exit: a segment that is skipped or fails must not
 	// hold the ones behind it.
 	defer tn.release()
+	if renditions.H264Source(spseg) == nil {
+		spmetrics.TranscodeSkippedNoH264Total.Inc()
+		log.Debug(ctx, "transcode: skipped, segment has no h264 video track")
+		return nil
+	}
 	data := notif.Data
 	if len(notif.Muxl) > 0 {
 		// Hand the transcoder the Opus presentation: it muxes that audio
@@ -895,6 +921,10 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 	if err != nil {
 		return fmt.Errorf("failed to generated renditions: %w", err)
 	}
+	if len(rs) == 0 {
+		log.Debug(ctx, "transcode: skipped, no rendition to make")
+		return nil
+	}
 
 	if ss.lp == nil {
 		var err error
@@ -906,6 +936,11 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 	}
 	spmetrics.TranscodeAttemptsTotal.Inc()
 	segs, err := ss.lp.PostSegmentToGateway(ctx, data, spseg, rs)
+	if ctx.Err() != nil {
+		// The transcode role was lost mid-request: its new holder does
+		// the job.
+		return nil
+	}
 	if errors.Is(err, livepeer.ErrBacklog) {
 		spmetrics.TranscodeSkippedTotal.Inc()
 		log.Debug(ctx, "transcode: skipped, transcoder is behind")
@@ -944,6 +979,10 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 			addendum = nil
 		}
 	}
+	// The transcoder's output carries only the full mix; renditions play
+	// with the source's own Opus tracks, stems included, wherever the
+	// addendum lets them be paired.
+	paired := ss.mm.PacketizeRenditions(ctx, notif.Muxl, addendum)
 	playback := make([]*bus.Seg, len(segs))
 	var pg errgroup.Group
 	for i, seg := range segs {
@@ -965,6 +1004,10 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 			// with the flag unset was refused to every viewer.
 			Published: notif.Metadata.Published,
 		}
+		if packet := paired[media.RenditionTrackID(i)]; packet != nil {
+			playback[i].PacketizedData = packet
+			continue
+		}
 		pg.Go(func() error {
 			packet, err := media.Packetize(ctx, ss.cli, playback[i])
 			if err != nil {
@@ -978,10 +1021,11 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 	}
 	_ = pg.Wait()
 
-	if !tn.wait(ctx) {
-		// The segments behind this one gave up waiting and published; a
-		// rendition published now would arrive after newer ones.
-		log.Warn(ctx, "rendition abandoned by later segments, not published", "rendition", "all")
+	if !tn.wait(ctx) || ctx.Err() != nil {
+		// The segments behind this one gave up waiting and published, and
+		// a rendition published now would arrive after newer ones; or the
+		// transcode role was lost, and its new holder publishes.
+		log.Warn(ctx, "rendition abandoned, not published", "rendition", "all", "roleLost", ctx.Err() != nil)
 		return nil
 	}
 	if addendum != nil {
@@ -1027,6 +1071,14 @@ func (ss *StreamSession) AddToWebRTC(ctx context.Context, spseg *placestream.Seg
 		return nil
 	}
 	ss.bus.PublishSegment(ctx, spseg.Creator, rendition, seg)
+	if rendition != "source" {
+		return nil
+	}
+	// The renditions the streamer sent inside the source segment play by
+	// name, like the transcoder's (which leaves those names to them).
+	for name, packet := range packet.Renditions() {
+		ss.bus.PublishSegment(ctx, spseg.Creator, name, &bus.Seg{PacketizedData: packet, Published: seg.Published})
+	}
 	return nil
 }
 
@@ -1116,50 +1168,189 @@ func sanitizeMultistreamTargetURL(uri string) string {
 	return u.String()
 }
 
+// multistreamTargets tracks a stream's active targets. They come from the
+// streamer's personal space once a session of theirs has the grant, and from
+// statedb until then.
+type multistreamTargets struct {
+	space      spaces.Client // nil: look for a session before the next read
+	openAt     time.Time     // when to look for one though statedb has targets
+	spaceUntil time.Time     // when space's access token runs out
+	pds        string        // URL of the PDS that hosts the space
+	inSpace    bool          // the space holds the targets, statedb none
+	rev        string        // space repo revision that active was read at
+	followed   bool          // the PDS tells this node when the space changes
+	followAt   time.Time     // when to ask it to, again
+	active     []placestream.MultistreamDefs_TargetView
+}
+
+// openPersonalSpace sets t.space to a client for the streamer's personal
+// space, having moved their statedb targets into it. It stays nil when none
+// of their sessions has the space grant.
+func (ss *StreamSession) openPersonalSpace(ctx context.Context, t *multistreamTargets) error {
+	session, err := ss.statefulDB.GetSpaceSession(ss.repoDID)
+	if err != nil || session == nil {
+		return err
+	}
+	session, err = ss.op.RefreshIfNeeded(session)
+	if err != nil {
+		return fmt.Errorf("could not refresh session for repoDID: %w", err)
+	}
+	if session == nil || session.UpstreamAccessTokenExp == nil {
+		return nil
+	}
+	client, err := ss.op.GetXrpcClient(session)
+	if err != nil {
+		return fmt.Errorf("could not get xrpc client: %w", err)
+	}
+	if err := ss.statefulDB.MoveMultistreamTargets(ctx, client, ss.repoDID); err != nil {
+		return err
+	}
+	t.space, t.spaceUntil, t.pds = client, *session.UpstreamAccessTokenExp, session.PDSUrl
+	return nil
+}
+
+// followPersonalSpace has the PDS notify this node of changes to the space,
+// which the node otherwise polls for. The PDS stops when the credential it
+// answers with runs out, so the node asks again halfway there, and in a
+// minute when refused.
+func (ss *StreamSession) followPersonalSpace(ctx context.Context, t *multistreamTargets) {
+	pds := &xrpc.Client{Host: t.pds, Client: &aqhttp.Client}
+	until, err := spaces.Follow(ctx, t.space, pds, ss.repoDID, "https://"+ss.cli.ServerHost)
+	if err != nil {
+		log.Debug(ctx, "personal space will not notify this node", "error", err)
+	}
+	t.followed = err == nil
+	t.followAt = time.Now().Add(max(time.Until(until)/2, time.Minute))
+}
+
+// refreshMultistreamTargets re-reads t.active, which keeps its last value
+// when its store cannot be read: this node holds the multistream lease, so
+// nobody else would drive the targets.
+func (ss *StreamSession) refreshMultistreamTargets(ctx context.Context, t *multistreamTargets) {
+	if t.space != nil && time.Until(t.spaceUntil) < 30*time.Second {
+		t.space = nil
+	}
+	var legacy []placestream.MultistreamDefs_TargetView
+	if t.space == nil && !t.inSpace {
+		isTrue := true
+		var err error
+		legacy, err = ss.statefulDB.ListMultistreamTargets(ss.repoDID, 100, 0, &isTrue)
+		if err != nil {
+			log.Error(ctx, "failed to list multistream targets", "error", err)
+			return
+		}
+		// Targets in statedb mean no space was found for them, so look again
+		// only each minute. None may mean they have just moved: look at once.
+		if len(legacy) > 0 && time.Now().Before(t.openAt) {
+			t.active = legacy
+			return
+		}
+		t.openAt = time.Now().Add(time.Minute)
+	}
+	if t.space == nil {
+		if err := ss.openPersonalSpace(ctx, t); err != nil {
+			log.Error(ctx, "failed to open the personal space", "error", err)
+		}
+		if t.space == nil {
+			if !t.inSpace {
+				t.active = legacy
+			}
+			return
+		}
+	}
+	// Following starts before the read, so no change falls between the two.
+	if time.Now().After(t.followAt) {
+		ss.followPersonalSpace(ctx, t)
+	}
+	// The revision is read first, so a write between the two reads is read again.
+	rev, err := spaces.LatestRev(ctx, t.space, ss.repoDID)
+	if err == nil && (rev != t.rev || !t.inSpace) {
+		var targets []placestream.MultistreamDefs_TargetView
+		targets, err = spaces.ListMultistreamTargets(ctx, t.space, ss.repoDID)
+		if err == nil {
+			targets = slices.DeleteFunc(targets, func(target placestream.MultistreamDefs_TargetView) bool {
+				return !target.Record.Val.(*placestream.MultistreamTarget).Active
+			})
+			// Another app can write to the space, so the limit is applied here too.
+			t.active = targets[:min(len(targets), statedb.MAX_ACTIVE_MULTISTREAM_TARGETS)]
+			t.rev, t.inSpace = rev, true
+		}
+	}
+	if err != nil {
+		log.Error(ctx, "failed to read multistream targets from the personal space", "error", err)
+		t.space = nil
+	}
+}
+
 // we're making an attempt here not to log (sensitive) stream keys, so we're
 // referencing by atproto URI
 func (ss *StreamSession) HandleMultistreamTargets(ctx context.Context) error {
 	ctx = log.WithLogValues(ctx, "system", "multistreaming")
-	isTrue := true
 	// {target.Uri}:{rec.Url} -> runningMultistream
 	// no concurrency issues, it's only used from this one loop
 	running := map[string]*runningMultistream{}
-	for {
-		targets, err := ss.statefulDB.ListMultistreamTargets(ss.repoDID, 100, 0, &isTrue)
-		if err != nil {
-			return fmt.Errorf("failed to list multistream targets: %w", err)
+	targets := &multistreamTargets{}
+	// The node's notification endpoint publishes under the space's URI.
+	changed := ss.bus.Subscribe(spaces.PersonalSpaceURI(ss.repoDID))
+	defer ss.bus.Unsubscribe(spaces.PersonalSpaceURI(ss.repoDID), changed)
+	// wait reports whether to go round again, false once ctx ends. A space
+	// that notifies this node is still polled, as notifications can be lost.
+	wait := func() bool {
+		poll := 5 * time.Second
+		if targets.followed {
+			poll = time.Minute
 		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+			// One read answers every notification that has queued up.
+			for len(changed) > 0 {
+				<-changed
+			}
+			return true
+		case <-time.After(poll):
+			return true
+		}
+	}
+	for {
+		ss.refreshMultistreamTargets(ctx, targets)
 		currentRunning := map[string]bool{}
-		for _, targetView := range targets {
+		for _, targetView := range targets.active {
 			rec, ok := targetView.Record.Val.(*placestream.MultistreamTarget)
 			if !ok {
 				log.Error(ctx, "failed to convert multistream target to streamplace multistream target", "uri", targetView.Uri)
 				continue
 			}
+			key := fmt.Sprintf("%s:%s", targetView.Uri, rec.Url)
+			currentRunning[key] = true
+			if running[key] != nil {
+				continue
+			}
+			// The worker only stops with its context: nothing would restart
+			// it, and this node holds the multistream lease. A target that
+			// cannot start now is tried again on the next pass.
 			uu, err := uuid.NewV7()
 			if err != nil {
-				return err
+				log.Error(ctx, "failed to make a multistream push id", "error", err)
+				continue
 			}
 			ctx := log.WithLogValues(ctx, "url", sanitizeMultistreamTargetURL(rec.Url), "pushID", uu.String())
-			key := fmt.Sprintf("%s:%s", targetView.Uri, rec.Url)
-			if running[key] == nil {
-				childCtx, childCancel := context.WithCancel(ctx)
-				ss.Go(ctx, func() error {
-					log.Log(ctx, "starting multistream target", "uri", targetView.Uri)
-					err := ss.statefulDB.CreateMultistreamEvent(targetView.Uri, "starting multistream target", "pending")
-					if err != nil {
-						log.Error(ctx, "failed to create multistream event", "error", err)
-					}
-					return ss.StartMultistreamTarget(childCtx, &targetView)
-				})
-				running[key] = &runningMultistream{
-					cancel: childCancel,
-					key:    key,
-					pushID: uu.String(),
-					url:    sanitizeMultistreamTargetURL(rec.Url),
+			childCtx, childCancel := context.WithCancel(ctx)
+			ss.Go(ctx, func() error {
+				log.Log(ctx, "starting multistream target", "uri", targetView.Uri)
+				err := ss.statefulDB.CreateMultistreamEvent(targetView.Uri, "starting multistream target", "pending")
+				if err != nil {
+					log.Error(ctx, "failed to create multistream event", "error", err)
 				}
+				return ss.StartMultistreamTarget(childCtx, &targetView)
+			})
+			running[key] = &runningMultistream{
+				cancel: childCancel,
+				key:    key,
+				pushID: uu.String(),
+				url:    sanitizeMultistreamTargetURL(rec.Url),
 			}
-			currentRunning[key] = true
 		}
 		for key := range running {
 			if !currentRunning[key] {
@@ -1168,11 +1359,8 @@ func (ss *StreamSession) HandleMultistreamTargets(ctx context.Context) error {
 				delete(running, key)
 			}
 		}
-		select {
-		case <-ctx.Done():
+		if !wait() {
 			return nil
-		case <-time.After(time.Second * 5):
-			continue
 		}
 	}
 }
@@ -1194,6 +1382,11 @@ func (ss *StreamSession) StartMultistreamTarget(ctx context.Context, targetView 
 			if err != nil {
 				log.Error(ctx, "failed to create multistream event", "error", err)
 			}
+		}
+		if errors.Is(err, media.ErrNoH264Video) {
+			// Retrying would reconnect to the target every few seconds only
+			// to fail the same way; the next stream session tries again.
+			return nil
 		}
 		select {
 		case <-ctx.Done():

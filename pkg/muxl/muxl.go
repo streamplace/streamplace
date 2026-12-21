@@ -33,6 +33,20 @@ type (
 	TextTrack           = upstream.TextTrack
 	TextCue             = upstream.TextCue
 	TranscodeInput      = upstream.TranscodeInput
+	TrackMeta           = upstream.TrackMeta
+	SegmentEventsOption = upstream.SegmentEventsOption
+	CanonicalizeOption  = upstream.CanonicalizeOption
+)
+
+// Audio track metadata options: an alternateGroup and label per OUTPUT track
+// id, set explicitly (WithSegmentTrackMeta while segmenting, WithTrackMeta
+// while canonicalizing) or read from the source's tkhd.alternate_group and
+// trak/udta/name (WithSegmentSourceTrackMeta, or SignerInput.SourceTrackMeta
+// while signing). See the upstream docs.
+var (
+	WithSegmentTrackMeta       = upstream.WithSegmentTrackMeta
+	WithSegmentSourceTrackMeta = upstream.WithSegmentSourceTrackMeta
+	WithTrackMeta              = upstream.WithTrackMeta
 )
 
 // TranscodeIngredientLabel is the C2PA ingredient label SignTranscode assigns
@@ -57,7 +71,7 @@ var (
 	engineErr  error
 
 	memMu      sync.Mutex
-	memInitial = uint64(50 * 1024 * 1024)
+	memInitial = uint64(4 * 1024 * 1024)
 	memMax     = uint64(1024 * 1024 * 1024)
 )
 
@@ -202,12 +216,12 @@ func RunMuxlReadSegmentsAtFileOffset(ctx context.Context, src io.ReaderAt, size,
 
 // RunMuxlSegmenterEvents segments an fMP4 stream into per-GoP canonical MUXL
 // events (unsigned).
-func RunMuxlSegmenterEvents(ctx context.Context, input io.Reader, eventCh chan *MuxlEvent) error {
+func RunMuxlSegmenterEvents(ctx context.Context, input io.Reader, eventCh chan *MuxlEvent, opts ...SegmentEventsOption) error {
 	eng, err := getEngine()
 	if err != nil {
 		return err
 	}
-	return eng.SegmentEvents(ctx, input, eventCh)
+	return eng.SegmentEvents(ctx, input, eventCh, opts...)
 }
 
 // RunMuxlSignSegment segments an fMP4 stream and S2PA-signs each canonical
@@ -224,12 +238,12 @@ func RunMuxlSignSegment(ctx context.Context, input io.Reader, in SignerInput, in
 // output) into a canonical MUXL fMP4. trackRemap (may be nil) reassigns track
 // IDs in the output — used to mint a transcoded rendition at a free id so it
 // can join the source's tracks in one multi-track segment without colliding.
-func RunMuxlCanonicalize(ctx context.Context, mp4 []byte, trackRemap map[uint32]uint32) ([]byte, error) {
+// opts (e.g. WithTrackMeta) apply to the remapped ids.
+func RunMuxlCanonicalize(ctx context.Context, mp4 []byte, trackRemap map[uint32]uint32, opts ...CanonicalizeOption) ([]byte, error) {
 	eng, err := getEngine()
 	if err != nil {
 		return nil, err
 	}
-	var opts []upstream.CanonicalizeOption
 	if len(trackRemap) > 0 {
 		opts = append(opts, upstream.WithTrackRemap(trackRemap))
 	}
@@ -247,76 +261,6 @@ func RunMuxlSignTranscode(ctx context.Context, in TranscodeInput) ([]byte, error
 		return nil, err
 	}
 	return eng.SignTranscode(ctx, in)
-}
-
-// --- push-style Concatenator ------------------------------------------------
-
-// Concatenator is a push wrapper over the Engine: Write whole fMP4 archives,
-// receive processed output on the channels, Close to finish. It mirrors the
-// upstream Concatenator but adds an engine-construction error path on Close —
-// the upstream value can't be built without a ready Engine, and callers expect
-// construction never to fail (the error surfaces on Close).
-//
-//	cat := muxl.NewSigningSegmenter(ctx, signerInput)
-//	go func() { cat.Write(fullFmp4Archive); cat.Close() }()
-//	initSeg := <-cat.InitCh
-//	for seg := range cat.SegCh { /* append signed segments to output */ }
-type Concatenator struct {
-	// InitCh receives an init segment only when the track configuration
-	// changes. SegCh receives concatenable segment bodies (signed, for the
-	// signing segmenter). EventCh receives the full *MuxlEvent with per-segment
-	// metadata. All three are closed when processing finishes.
-	InitCh  chan []byte
-	SegCh   chan []byte
-	EventCh chan *MuxlEvent
-
-	write   func([]byte) error
-	closeFn func() error
-}
-
-// Write feeds a full fMP4 archive (init+segments) to the pipeline.
-func (c *Concatenator) Write(data []byte) error { return c.write(data) }
-
-// Close signals end of input and waits for the pipeline to finish; the output
-// channels are closed by the time it returns.
-func (c *Concatenator) Close() error { return c.closeFn() }
-
-// NewSigningSegmenter drives Engine.SignSegment: each canonical segment is
-// S2PA-signed in place, so SegCh carries [c2pa-uuid][muxl-uuid][moof][mdat] per
-// track. Exactly one of in.KeyPEM or in.Sign must be set.
-func NewSigningSegmenter(ctx context.Context, in SignerInput) *Concatenator {
-	eng, err := getEngine()
-	if err != nil {
-		return failedConcatenator(err)
-	}
-	return adopt(upstream.NewSigningSegmenter(ctx, eng, in))
-}
-
-func adopt(c *upstream.Concatenator) *Concatenator {
-	return &Concatenator{
-		InitCh:  c.InitCh,
-		SegCh:   c.SegCh,
-		EventCh: c.EventCh,
-		write:   c.Write,
-		closeFn: c.Close,
-	}
-}
-
-// failedConcatenator returns a Concatenator with closed output channels whose
-// Write/Close report err, preserving the "engine error surfaces on Close"
-// contract callers relied on.
-func failedConcatenator(err error) *Concatenator {
-	initCh, segCh, eventCh := make(chan []byte), make(chan []byte), make(chan *MuxlEvent)
-	close(initCh)
-	close(segCh)
-	close(eventCh)
-	return &Concatenator{
-		InitCh:  initCh,
-		SegCh:   segCh,
-		EventCh: eventCh,
-		write:   func([]byte) error { return err },
-		closeFn: func() error { return err },
-	}
 }
 
 // RunMuxlTextTracks lists archival WebVTT tracks on the shared wasm engine.

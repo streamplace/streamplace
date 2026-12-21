@@ -28,13 +28,26 @@ type Config struct {
 
 // Recorder is an optional persistence hook for S3Uploader. RecordStart is
 // called when a new multipart upload begins; the returned id is passed back
-// to RecordComplete when the upload is finalized. Implementations should
-// tolerate nil contexts being passed. livestreamURI ties the object to the
-// livestream it belongs to (may be empty if not yet known) so the live-to-VOD
-// finalize can later enumerate exactly the objects for one stream.
+// to RecordComplete when the upload is finalized, or to RecordAbort when it
+// is aborted and the object never exists. Implementations should tolerate
+// nil contexts being passed. livestreamURI ties the object to the livestream
+// it belongs to (may be empty if not yet known) so the live-to-VOD finalize
+// can later enumerate exactly the objects for one stream. started is the
+// media start time of the object's first segment, and RecordComplete carries
+// the index of every segment in the object, so a clip can range-read exactly
+// the segments it needs.
 type Recorder interface {
 	RecordStart(ctx context.Context, userDID, bucket, key, livestreamURI string, started time.Time) (id string, err error)
-	RecordComplete(ctx context.Context, id string, parts int32, size int64) error
+	RecordComplete(ctx context.Context, id string, parts int32, size int64, segments []RecordedSegment) error
+	RecordAbort(ctx context.Context, id string) error
+}
+
+// RecordedSegment locates one canonical segment inside a recorded object: its
+// media start time and byte length. Segments are stored back to back, so a
+// segment's offset is the sum of the sizes before it.
+type RecordedSegment struct {
+	StartMs int64 `json:"t"` // media start, unix milliseconds
+	Size    int64 `json:"n"`
 }
 
 // uploadAPI is the subset of *s3.Client the upload loop uses. Pulled out so
@@ -66,6 +79,11 @@ type S3Uploader struct {
 	closeOnce sync.Once
 	closeErr  error
 	closed    atomic.Bool
+	// closing orders a send on segCh before Close's close of it, so a
+	// segment that arrives as the uploader is being closed is refused
+	// rather than panicking: the recorder role moves between nodes while
+	// segments are still flowing.
+	closing sync.RWMutex
 }
 
 // S3 requires each part except the last to be at least 5MB.
@@ -90,9 +108,16 @@ type activeUpload struct {
 	started       time.Time
 	buf           []byte // accumulates segments until we hit minPartSize
 	totalSize     int64  // running total of bytes flushed across all parts
+	segments      []RecordedSegment
 }
 
 var DefaultCutoverEvery = 10 * time.Minute
+
+// MaxOpenObjectAge is how long a live recording's object can stay open (and
+// so unreadable): the cutover interval plus slack for the final flush and
+// completion. Nodes hold a recorded stream's segments in memory this long so
+// clips can cover the object still being uploaded.
+var MaxOpenObjectAge = DefaultCutoverEvery + 2*time.Minute
 
 // NewS3Uploader creates a new S3Uploader. keyPrefix is prepended to every
 // object key (typically the streamer DID + "/"). userDID is passed through
@@ -143,17 +168,15 @@ func newS3Uploader(client uploadAPI, bucket, userDID, keyPrefix string, cutoverE
 // request to complete the current object now (cutover). Both travel the same
 // channel so a cutover stays FIFO-ordered behind the segments queued before it.
 type uploadCmd struct {
-	seg           []byte // bare canonical MUXL segment to append; nil for a cutover
-	livestreamURI string // the livestream seg belongs to; see AddSegment
-	cutover       bool   // complete the current object now (see Cutover)
+	seg           []byte    // bare canonical MUXL segment to append; nil for a cutover
+	start         time.Time // the segment's media start time
+	livestreamURI string    // the livestream seg belongs to; see AddSegment
+	cutover       bool      // complete the current object now (see Cutover)
 }
 
 // AddSegment feeds one bare canonical MUXL segment (uuid+moof+mdat per track)
-// for upload. The bytes are copied, so the caller may reuse its buffer. It is
-// the caller's responsibility not to call AddSegment concurrently with Close
-// (the StreamSession guarantees this by draining its goroutines before closing,
-// see director.Start); the closed guard here is a best-effort backstop that
-// turns a late call into an error rather than a send-on-closed-channel panic.
+// that starts at start for upload. The bytes are copied, so the caller may
+// reuse its buffer. A call that meets Close returns an error.
 //
 // livestreamURI is the livestream the segment belongs to ("" if not yet
 // known). A single continuous ingest can move through several
@@ -162,13 +185,15 @@ type uploadCmd struct {
 // object tagged with the new URI. That keeps every object within a single
 // livestream, which is what lets finalize select exactly one livestream's
 // objects (and, across nodes, coalesce them by the shared URI).
-func (u *S3Uploader) AddSegment(ctx context.Context, data []byte, livestreamURI string) error {
+func (u *S3Uploader) AddSegment(ctx context.Context, data []byte, start time.Time, livestreamURI string) error {
+	u.closing.RLock()
+	defer u.closing.RUnlock()
 	if u.closed.Load() {
 		return fmt.Errorf("s3 uploader closed")
 	}
 	seg := append([]byte(nil), data...)
 	select {
-	case u.segCh <- uploadCmd{seg: seg, livestreamURI: livestreamURI}:
+	case u.segCh <- uploadCmd{seg: seg, start: start, livestreamURI: livestreamURI}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -183,6 +208,8 @@ func (u *S3Uploader) AddSegment(ctx context.Context, data []byte, livestreamURI 
 // can find the completed objects right away. A no-op if there's no current
 // object, and a no-op after Close.
 func (u *S3Uploader) Cutover(ctx context.Context) error {
+	u.closing.RLock()
+	defer u.closing.RUnlock()
 	if u.closed.Load() {
 		return nil
 	}
@@ -205,8 +232,10 @@ func (u *S3Uploader) Cutover(ctx context.Context) error {
 // symmetry.
 func (u *S3Uploader) Close(ctx context.Context) error {
 	u.closeOnce.Do(func() {
+		u.closing.Lock()
 		u.closed.Store(true)
 		close(u.segCh)
+		u.closing.Unlock()
 		if uploadErr := <-u.done; uploadErr != nil {
 			u.closeErr = fmt.Errorf("error uploading: %w", uploadErr)
 		}
@@ -223,7 +252,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 	var current *activeUpload
 	objSeq := 0 // disambiguates keys when two objects roll over within one second
 
-	startUpload := func(uri string) error {
+	startUpload := func(firstSegment time.Time, uri string) error {
 		objSeq++
 		now := time.Now()
 		key := fmt.Sprintf("%s%s-%d.m4s", u.keyPrefix, now.UTC().Format("2006-01-02T15-04-05"), objSeq)
@@ -244,7 +273,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 			livestreamURI: uri,
 		}
 		if u.recorder != nil {
-			id, recErr := u.recorder.RecordStart(ctx, u.userDID, u.bucket, key, uri, now)
+			id, recErr := u.recorder.RecordStart(ctx, u.userDID, u.bucket, key, uri, firstSegment)
 			if recErr != nil {
 				log.Error(ctx, "recording S3 upload start", "key", key, "error", recErr)
 			}
@@ -285,6 +314,24 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 		return nil
 	}
 
+	// abortUpload aborts the current object's multipart upload and drops its
+	// recorder row, since the object will never exist.
+	abortUpload := func() {
+		if _, err := u.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+			Bucket:   aws.String(u.bucket),
+			Key:      aws.String(current.key),
+			UploadId: aws.String(current.uploadID),
+		}); err != nil {
+			log.Error(ctx, "aborting S3 multipart upload", "key", current.key, "error", err)
+		}
+		if u.recorder != nil && current.recordID != "" {
+			if err := u.recorder.RecordAbort(ctx, current.recordID); err != nil {
+				log.Error(ctx, "recording S3 upload abort", "key", current.key, "error", err)
+			}
+		}
+		current = nil
+	}
+
 	completeUpload := func() error {
 		if current == nil {
 			return nil
@@ -293,15 +340,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 			return fmt.Errorf("error flushing buffer: %w", err)
 		}
 		if len(current.parts) == 0 {
-			_, err := u.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
-				Bucket:   aws.String(u.bucket),
-				Key:      aws.String(current.key),
-				UploadId: aws.String(current.uploadID),
-			})
-			if err != nil {
-				log.Error(ctx, "aborting empty multipart upload", "key", current.key, "error", err)
-			}
-			current = nil
+			abortUpload()
 			return nil
 		}
 		_, err := u.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
@@ -317,7 +356,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 		}
 		log.Log(ctx, "completed S3 multipart upload", "key", current.key, "parts", len(current.parts), "size", current.totalSize)
 		if u.recorder != nil && current.recordID != "" {
-			if recErr := u.recorder.RecordComplete(ctx, current.recordID, int32(len(current.parts)), current.totalSize); recErr != nil {
+			if recErr := u.recorder.RecordComplete(ctx, current.recordID, int32(len(current.parts)), current.totalSize, current.segments); recErr != nil {
 				log.Error(ctx, "recording S3 upload completion", "key", current.key, "error", recErr)
 			}
 		}
@@ -325,7 +364,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 		return nil
 	}
 
-	handleSegment := func(seg []byte, uri string) error {
+	handleSegment := func(seg []byte, start time.Time, uri string) error {
 		now := time.Now()
 
 		// Roll over to a new object when the current one has run for cutoverEvery,
@@ -341,13 +380,14 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 
 		// Start a new upload if needed
 		if current == nil {
-			if err := startUpload(uri); err != nil {
+			if err := startUpload(start, uri); err != nil {
 				return err
 			}
 		}
 
 		// Append segment data to buffer
 		current.buf = append(current.buf, seg...)
+		current.segments = append(current.segments, RecordedSegment{StartMs: start.UnixMilli(), Size: int64(len(seg))})
 
 		// Flush full-size parts; a sub-part remainder stays buffered until the
 		// next segment or the object's completing flush.
@@ -364,9 +404,9 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 	// backend doesn't hold its parts) and drop its un-completed bytes, loudly.
 	// The next segment starts a fresh object, so one bad object costs a gap in
 	// the recording instead of wedging the uploader for the rest of the stream
-	// (the abandoned object's recorder row never completes, so finalize skips
-	// it). Before this existed, the first error killed the loop: segments
-	// backed up silently and the stream never recorded another byte.
+	// (the abandoned object's recorder row is dropped, so finalize and clips
+	// don't wait on it). Before this existed, the first error killed the loop:
+	// segments backed up silently and the stream never recorded another byte.
 	abandonCurrent := func(reason error) {
 		if current == nil {
 			// Nothing in flight (e.g. CreateMultipartUpload itself failed); the
@@ -380,14 +420,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 			"droppedBufferedBytes", len(current.buf),
 			"error", reason,
 		)
-		if _, err := u.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
-			Bucket:   aws.String(u.bucket),
-			Key:      aws.String(current.key),
-			UploadId: aws.String(current.uploadID),
-		}); err != nil {
-			log.Error(ctx, "aborting abandoned S3 upload", "key", current.key, "error", err)
-		}
-		current = nil
+		abortUpload()
 	}
 
 	for {
@@ -414,7 +447,7 @@ func (u *S3Uploader) uploadLoop(ctx context.Context) {
 				continue
 			}
 			log.Debug(ctx, "received segment for S3 upload", "size", len(cmd.seg))
-			if err := handleSegment(cmd.seg, cmd.livestreamURI); err != nil {
+			if err := handleSegment(cmd.seg, cmd.start, cmd.livestreamURI); err != nil {
 				// The triggering segment is dropped along with the object: it may
 				// already be partially flushed into it, so it can't be salvaged.
 				abandonCurrent(fmt.Errorf("error handling segment: %w", err))

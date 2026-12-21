@@ -1,0 +1,34 @@
+diff --git a/rs/moq-tokio/src/crypto.rs b/rs/moq-tokio/src/crypto.rs
+--- a/rs/moq-tokio/src/crypto.rs
++++ b/rs/moq-tokio/src/crypto.rs
+@@ -12,7 +12,17 @@ pub fn provider() -> Provider {
+ 		return provider;
+ 	}
+ 	#[cfg(feature = "aws-lc-rs")]
+-	return Arc::new(rustls::crypto::aws_lc_rs::default_provider());
++	{
++		let mut provider = rustls::crypto::aws_lc_rs::default_provider();
++		provider.kx_groups = vec![
++			rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
++			rustls::crypto::aws_lc_rs::kx_group::SECP256R1MLKEM768,
++			rustls::crypto::aws_lc_rs::kx_group::MLKEM1024,
++			rustls::crypto::aws_lc_rs::kx_group::MLKEM768,
++			rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
++		];
++		return Arc::new(provider);
++	}
+ 	#[cfg(all(feature = "ring", not(feature = "aws-lc-rs")))]
+ 	return Arc::new(rustls::crypto::ring::default_provider());
+ 	#[allow(unreachable_code)]
+diff --git a/rs/moq-tokio/src/tls.rs b/rs/moq-tokio/src/tls.rs
+--- a/rs/moq-tokio/src/tls.rs
++++ b/rs/moq-tokio/src/tls.rs
+@@ -1105,7 +1105,7 @@ impl Listen {
+ /// agreed on a time source.
+ #[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
+ fn generate(provider: &crypto::Provider, hostnames: &[String]) -> Result<Certified> {
+-	let key_pair = rcgen::KeyPair::generate()?;
++	let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
+ 
+ 	let mut params = rcgen::CertificateParams::new(hostnames)?;
+ 	params.not_before = ::time::OffsetDateTime::now_utc() - ::time::Duration::days(1);

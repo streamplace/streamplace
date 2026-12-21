@@ -7,16 +7,18 @@ import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuTrigger,
-  formatHandle,
   getBlob,
   hexToRgba,
+  IconButton,
   Input,
   resolveDIDDocument,
   ResponsiveDropdownMenuContent,
   SegmentedTabs,
+  TeleportModal,
   Text,
   Textarea,
   Tooltip,
+  useBetaStatus,
   useCreateStreamRecord,
   useEndLivestream,
   useLivestream,
@@ -35,9 +37,18 @@ import {
   surfaces,
   textAlphas,
 } from "@streamplace/components/src/lib/theme/tokens";
+import { formatHandle } from "@streamplace/core";
 import { Image } from "expo-image";
-import { ChevronsUpDown, Globe, ImagePlus, Lock, X } from "lucide-react-native";
+import {
+  ChevronsUpDown,
+  Globe,
+  ImagePlus,
+  Lock,
+  Orbit,
+  X,
+} from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   Platform,
   Pressable,
@@ -46,7 +57,7 @@ import {
   View,
 } from "react-native";
 import { useStore } from "store";
-import { useUserProfile } from "store/hooks";
+import { useServerSettings, useUserProfile } from "store/hooks";
 import type { place } from "streamplace";
 import {
   SCOPE_BSKY_POST_CREATE,
@@ -60,6 +71,14 @@ const { flex, p, px, py, gap, layout, bg, borders, text, r, w, typography } =
   zero;
 
 const isWeb = Platform.OS === "web";
+
+function isSameNodeUrl(candidate: string, nodeUrl: string): boolean {
+  try {
+    return new URL(candidate).origin === new URL(nodeUrl).origin;
+  } catch {
+    return false;
+  }
+}
 
 export const LANG_TAG_PREFIX = "lang:";
 
@@ -282,6 +301,39 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
   const endLivestream = useEndLivestream();
   const url = useUrl();
   const [endingLivestream, setEndingLivestream] = useState(false);
+  const [teleportOpen, setTeleportOpen] = useState(false);
+  const { t } = useTranslation("settings");
+  const { t: common } = useTranslation("common");
+  const agent = useStore((state) => state.pdsAgent);
+  const { status: vodBetaStatus } = useBetaStatus("vod");
+  const serverSettings = useServerSettings();
+  const getServerSettingsFromPDS = useStore(
+    (state) => state.getServerSettingsFromPDS,
+  );
+  const createServerSettingsRecord = useStore(
+    (state) => state.createServerSettingsRecord,
+  );
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+
+  useEffect(() => {
+    if (!agent || vodBetaStatus !== "granted") return;
+    setSettingsLoading(true);
+    getServerSettingsFromPDS().finally(() => setSettingsLoading(false));
+  }, [agent, url, vodBetaStatus, getServerSettingsFromPDS]);
+
+  const setAutoPublishVods = async (autoPublishVods: boolean) => {
+    if (!agent || settingsLoading || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      await createServerSettingsRecord({ autoPublishVods });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
 
   const initializedRef = useRef(false);
   const [title, setTitle] = useState("");
@@ -335,7 +387,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
 
       if (
         livestream.record.canonicalUrl &&
-        livestream.record.canonicalUrl !== defaultCanonicalUrl
+        !isSameNodeUrl(livestream.record.canonicalUrl, url)
       ) {
         setCanonicalUrl(livestream.record.canonicalUrl);
       }
@@ -351,7 +403,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
 
       setCreatePost(typeof livestream.record.post !== "undefined");
     }
-  }, [livestream, defaultCanonicalUrl]);
+  }, [livestream, url]);
 
   const handleModeChange = useCallback(
     (newMode: "create" | "metadata" | "moderation") => {
@@ -529,6 +581,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
 
   return (
     <View
+      testID="live-stream-form"
       style={[
         flex.values[1],
         { backgroundColor: surfaces.dark[1] },
@@ -685,7 +738,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
                       // re-focus the input after submitting
                       setTimeout(() => {
                         const input = e.target;
-                        input.focus();
+                        if (typeof input === "object") input.focus();
                       }, 10);
                     }}
                     inputStyle={[
@@ -768,6 +821,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
                     onChange={(value) => setCanonicalUrl(value)}
                     placeholder={defaultCanonicalUrl}
                     variant="filled"
+                    testID="live-canonical-url"
                     inputStyle={[
                       p[3],
                       r.md,
@@ -808,6 +862,7 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
                     ]}
                   >
                     <Checkbox
+                      testID="live-create-bluesky-post"
                       checked={createPost && canPostToBluesky}
                       onCheckedChange={(checked) => setCreatePost(checked)}
                       disabled={!canPostToBluesky}
@@ -840,6 +895,20 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
                     label="End livestream automatically"
                   />
                 </Tooltip>
+                {vodBetaStatus === "granted" && (
+                  <Tooltip
+                    content={t("auto-publish-vods-stream-description")}
+                    position="top"
+                  >
+                    <Checkbox
+                      checked={serverSettings?.autoPublishVods === true}
+                      onCheckedChange={setAutoPublishVods}
+                      disabled={!agent || settingsLoading || saving}
+                      label={t("auto-publish-vods-stream-label")}
+                      testID="live-auto-publish-vods"
+                    />
+                  </Tooltip>
+                )}
               </View>
             </View>
 
@@ -890,17 +959,35 @@ function LivestreamPanel({ scrollable = true }: { scrollable?: boolean }) {
             {buttonText}
           </Button>
           {canEndLivestream && (
-            <Button
-              variant="danger"
-              onPress={handleEndLivestream}
-              style={[py[3]]}
-              disabled={endingLivestream}
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: theme.spacing[2],
+              }}
             >
-              {endingLivestream ? "Ending..." : "End Livestream"}
-            </Button>
+              <Button
+                variant="danger"
+                onPress={handleEndLivestream}
+                style={[py[3], { flex: 1, width: "auto" }]}
+                disabled={endingLivestream}
+              >
+                {endingLivestream ? "Ending..." : "End Livestream"}
+              </Button>
+              <IconButton
+                variant="secondary"
+                accessibilityLabel={common("teleport-start")}
+                testID="dashboard-teleport"
+                disabled={endingLivestream}
+                onPress={() => setTeleportOpen(true)}
+              >
+                <Orbit size={theme.spacing[4]} color={theme.colors.text1} />
+              </IconButton>
+            </View>
           )}
         </View>
       )}
+      {teleportOpen && <TeleportModal onClose={() => setTeleportOpen(false)} />}
     </View>
   );
 }

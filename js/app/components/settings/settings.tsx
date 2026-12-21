@@ -1,16 +1,17 @@
 import {
+  Icon,
   MenuContainer,
   MenuGroup,
   MenuInfo,
   MenuSeparator,
   Text,
   useDanmuUnlocked,
-  useDID,
-  useStreamplaceStore,
+  useIsAdmin,
   useTranslation,
   View,
   zero,
 } from "@streamplace/components";
+import { formatHandleWithAt } from "@streamplace/core";
 import {
   SettingsNavigationItem,
   SettingsRowItem,
@@ -26,6 +27,7 @@ import {
   Lock,
   LogIn,
   Shield,
+  ShieldCheck,
   User2,
   Video,
 } from "lucide-react-native";
@@ -44,16 +46,12 @@ export function Settings() {
   const danmuUnlocked = useDanmuUnlocked();
   const openLoginModal = useStore((state) => state.openLoginModal);
 
-  const adminDids = useStreamplaceStore((state) => state.adminDIDs);
-  const did = useDID();
-
-  // Determine if the user is an admin
-  const isAdmin = did && adminDids && adminDids.includes(did) ? true : false;
+  const isAdmin = useIsAdmin();
 
   const { t } = useTranslation("settings");
 
   return (
-    <ScrollView>
+    <ScrollView contentInsetAdjustmentBehavior="automatic">
       <View style={[zero.layout.flex.align.center, zero.px[2], zero.py[2]]}>
         <View style={{ maxWidth: 500, width: "100%" }}>
           <MenuContainer>
@@ -88,7 +86,7 @@ export function Settings() {
                     </LiquidGlassView>
                     <View style={{ flex: 1 }}>
                       <Text size="2xl" leading="tight">
-                        @{userProfile.handle}
+                        {formatHandleWithAt(userProfile)}
                       </Text>
                     </View>
                   </View>
@@ -113,7 +111,7 @@ export function Settings() {
                         justifyContent: "center",
                       }}
                     >
-                      <LogIn size={24} color={theme.colors.text3} />
+                      <Icon icon={LogIn} size={24} color={theme.colors.text3} />
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text size="xl" style={{ fontWeight: "600" }}>
@@ -173,6 +171,12 @@ export function Settings() {
                   title={t("branding")}
                   screen="BrandingAdmin"
                   icon={Brush}
+                />
+                <MenuSeparator />
+                <SettingsNavigationItem
+                  title={t("access-admin")}
+                  screen="AccessAdmin"
+                  icon={ShieldCheck}
                 />
               </MenuGroup>
             )}

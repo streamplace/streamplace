@@ -32,6 +32,8 @@ type Livestream struct {
 	CreatedAt string `json:"createdAt"`
 	// endedAt: Client-declared timestamp when this livestream ended. Ended livestreams are not supposed to start up again.
 	EndedAt *string `json:"endedAt,omitempty"`
+	// endedByTeleport: True when a teleport ended this livestream.
+	EndedByTeleport *bool `json:"endedByTeleport,omitempty"`
 	// idleTimeoutSeconds: Time in seconds after which this livestream should be automatically ended if idle. Zero means no timeout.
 	IdleTimeoutSeconds *int64 `json:"idleTimeoutSeconds,omitempty"`
 	// lastSeenAt: Client-declared timestamp when this livestream was last seen by the Streamplace station.
@@ -537,6 +539,8 @@ type Livestream_ViewerCount struct {
 	LexiconTypeID string `json:"$type,omitempty"`
 	// count: Viewers watching right now.
 	Count int64 `json:"count"`
+	// presence: Current channel WebSocket connections on this node, including while offline. Counts connections, not unique people, separately from playback viewers.
+	Presence *int64 `json:"presence,omitempty"`
 	// total: Running number of playback sessions this livestream has had (cumulative, session-based; the X-style 'views' beside the concurrent count).
 	Total *int64 `json:"total,omitempty"`
 }

@@ -8,14 +8,7 @@
 // captions still comes from the theme.
 
 export type CaptionColor =
-  | "white"
-  | "black"
-  | "red"
-  | "green"
-  | "blue"
-  | "yellow"
-  | "magenta"
-  | "cyan";
+  "white" | "black" | "red" | "green" | "blue" | "yellow" | "magenta" | "cyan";
 
 export const CAPTION_COLORS: Record<CaptionColor, [number, number, number]> = {
   white: [255, 255, 255],
@@ -62,11 +55,7 @@ export const CAPTION_WEB_FONTS: Record<CaptionFont, string> = {
 
 /** 79.103(c)(7): character edge attributes. */
 export type CaptionEdge =
-  | "none"
-  | "raised"
-  | "depressed"
-  | "uniform"
-  | "dropShadow";
+  "none" | "raised" | "depressed" | "uniform" | "dropShadow";
 
 export const CAPTION_EDGES: CaptionEdge[] = [
   "none",

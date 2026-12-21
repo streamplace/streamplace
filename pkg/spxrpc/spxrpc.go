@@ -17,6 +17,8 @@ import (
 	"github.com/slok/go-http-metrics/middleware"
 	echomiddleware "github.com/slok/go-http-metrics/middleware/echo"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
+	"golang.org/x/sync/semaphore"
+	"golang.org/x/sync/singleflight"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
@@ -41,9 +43,13 @@ type Server struct {
 	LiveUsersCache  *cache.Cache
 	GameSearchCache *cache.Cache
 	ScoreCache      *cache.Cache
+	accountDates    *cache.Cache
+	accountLookups  singleflight.Group
+	accountSlots    *semaphore.Weighted
 	ATSync          *atproto.ATProtoSynchronizer
 	statefulDB      *statedb.StatefulDB
 	sessionKeyCache atomic.Pointer[[]byte]
+	favicon         encodedFavicon
 	bus             *bus.Bus
 	op              *oatproxy.OATProxy
 	localDB         localdb.LocalDB
@@ -69,6 +75,10 @@ type Server struct {
 	// VideoCaptions supplies the caption tracks of videos for playlists,
 	// listTracks, and getCaptions. nil means videos have no caption tracks.
 	VideoCaptions captions.VideoCaptions
+	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
+	// nil when the node has no listener.
+	MoqURL   func() string
+	vodCache vodPartsCache
 }
 
 // vodCDN returns the playlist-generation CDN settings.
@@ -76,6 +86,8 @@ func (s *Server) vodCDN() vodCDN { return s.cdn }
 
 func NewServer(ctx context.Context, cli *config.CLI, model model.Model, statefulDB *statedb.StatefulDB, op *oatproxy.OATProxy, mdlw middleware.Middleware, atsync *atproto.ATProtoSynchronizer, bus *bus.Bus, ldb localdb.LocalDB, mm *media.MediaManager, um *upload.Manager, playbackStore blob.Store, viewLog *viewlog.Writer, aliases map[string]string) (*Server, error) {
 	e := echo.New()
+	// Nodes terminate TLS themselves: X-Forwarded-For is client-controlled.
+	e.IPExtractor = echo.ExtractIPDirect()
 	provider, err := providers.FromConfig(cli)
 	if err != nil {
 		return nil, err
@@ -102,6 +114,8 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
 		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
 		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
+		accountDates:    cache.New(24*time.Hour, time.Hour),
+		accountSlots:    semaphore.NewWeighted(maxAccountLookups),
 		ATSync:          atsync,
 		statefulDB:      statefulDB,
 		bus:             bus,
@@ -143,6 +157,10 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	})
 	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.handleComAtprotoSyncSubscribeRepos)
 	e.GET("/xrpc/place.stream.live.subscribeSegments", s.handlePlaceStreamLiveSubscribeSegments)
+	e.POST("/xrpc/com.atproto.space.confirmRegistration", s.handleComAtprotoSpaceConfirmRegistration)
+	e.POST("/xrpc/com.atproto.space.notifySpaceUpdate", s.handleComAtprotoSpaceNotifySpaceUpdate)
+	// Reports select a labeler and attach evidence before forwarding to the PDS.
+	e.POST("/xrpc/com.atproto.moderation.createReport", s.HandleComAtprotoModerationCreateReport)
 	// Override the auto-generated playback stubs: the wrapper in
 	// stubs.go hard-codes status 200 + content-type, but we need
 	// 206 Partial Content for HTTP Range on getVideoBlob and the
@@ -151,6 +169,9 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	// echo's last-write-wins for exact-match routes.
 	e.GET("/xrpc/place.stream.playback.getVideoBlob", s.HandleGetVideoBlob)
 	e.GET("/xrpc/place.stream.playback.getVideoPlaylist", s.HandleGetVideoPlaylist)
+	e.GET("/xrpc/place.stream.playback.getVideoManifest", s.HandleGetVideoManifest)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboard", s.HandleGetVideoStoryboard)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboardSheet", s.HandleGetVideoStoryboardSheet)
 	// Live HLS, same override rationale (Range + mpegurl), served from the
 	// in-memory live window instead of a stored metafile.
 	e.GET("/xrpc/place.stream.playback.getLivePlaylist", s.HandleGetLivePlaylist)
@@ -161,6 +182,8 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	// getCaptions sets its own Content-Type and Content-Disposition, which the
 	// generated stub's fixed octet-stream response cannot.
 	e.GET("/xrpc/place.stream.caption.getCaptions", s.HandleGetCaptions)
+	// Clips stream with a Content-Length the generated stub can't set.
+	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
 	// glex code-generated these but we want them just passed upstream
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleWildcard)
 	e.POST("/xrpc/com.atproto.repo.putRecord", s.HandleWildcard)
@@ -171,7 +194,11 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 }
 
 func (s *Server) isLocalPDS(ctx context.Context, repo string) (bool, string, error) {
-	did, svc, _, err := resolveRepoService(ctx, repo)
+	// Our own repositories are local even when their DID documents cannot be fetched.
+	if repo == s.cli.BroadcasterDID() || repo == s.cli.ServerDID() {
+		return true, "", nil
+	}
+	did, svc, _, err := s.resolveRepoService(ctx, repo)
 	if err != nil {
 		return false, "", fmt.Errorf("resolveRepoService: %w", err)
 	}
@@ -195,7 +222,14 @@ func (s *Server) isServerPDS(ctx context.Context) bool {
 	return ec.Request().Host == s.cli.ServerHost
 }
 
+const repoProxyHeader = "X-Streamplace-Repo-Proxy"
+
 func makeUnauthenticatedRequest(ctx context.Context, service, method string, params map[string]interface{}, out interface{}) error {
+	// Only forward once: a stale PDS endpoint may route back to this node
+	// under an alias, or to another Streamplace node that would proxy again.
+	if ec, ok := ctx.Value(echoContextKey).(echo.Context); ok && ec.Request().Header.Get(repoProxyHeader) != "" {
+		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	u, err := url.Parse(fmt.Sprintf("%s/xrpc/%s", service, method))
@@ -216,6 +250,7 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
+	req.Header.Set(repoProxyHeader, "true")
 
 	resp, err := aqhttp.Client.Do(req)
 	if err != nil {
@@ -223,6 +258,9 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusLoopDetected {
+		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
 	}

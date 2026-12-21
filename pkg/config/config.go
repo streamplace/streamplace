@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,11 +22,13 @@ import (
 
 	"math/rand/v2"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	"github.com/livepeer/go-livepeer/cmd/livepeer/starter"
 	"github.com/lmittmann/tint"
 	slogGorm "github.com/orandin/slog-gorm"
 	urfavecli "github.com/urfave/cli/v3"
+	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/aqpub"
@@ -78,6 +81,7 @@ type CLI struct {
 	RTMPSAddonAddr             string
 	Secure                     bool
 	NoMist                     bool
+	DuplicateMistTest          bool
 	IsolatedIngest             bool
 	MistAdminPort              int
 	MistHTTPPort               int
@@ -92,6 +96,7 @@ type CLI struct {
 	ACMEEmail                   string
 	ACMECA                      string
 	ACMEDomains                 []string
+	ACMEKeyType                 string
 	PKCS11ModulePath            string
 	PKCS11Pin                   string
 	PKCS11TokenSlot             string
@@ -101,6 +106,7 @@ type CLI struct {
 	PKCS11KeypairID             string
 	StreamerName                string
 	RelayHost                   string
+	UpstreamStation             string
 	Debug                       map[string]map[string]int
 	AllowedStreams              []string
 	WideOpen                    bool
@@ -137,6 +143,7 @@ type CLI struct {
 	AppleTeamID                 string
 	AndroidCertFingerprint      string
 	Labelers                    []string
+	FrontPageMinAge             time.Duration
 	AtprotoDID                  string
 	LivepeerHelp                bool
 	PLCURL                      string
@@ -161,59 +168,73 @@ type CLI struct {
 	CaptionsMasterDelay         time.Duration
 	Replicators                 []string
 	WebsocketURL                string
+	MoqAddr                     string
+	MoqURL                      string
+	MoqMaxTracks                int
+	MoqMaxGroupMB               int
 	BehindHTTPSProxy            bool
 	SegmentDebugDir             string
 	AdminDIDs                   []string
-	Syndicate                   []string
-	PlayerTelemetry             bool
-	PlaybackWorkerURL           string
-	Ingests                     *placestream.IngestGetIngestUrls_Output
-	S3Endpoint                  string
-	S3Bucket                    string
-	S3AccessKeyID               string
-	S3SecretAccessKey           string
-	S3Region                    string
-	VODCDNURL                   string
-	VODCDNProvider              string
-	BunnyTokenAuthKey           string
-	BunnyPullZone               string
-	BunnyLogStorageZone         string
-	BunnyLogStorageEndpoint     string
-	BunnyLogStorageKey          string
-	CDNLogIngestInterval        time.Duration
-	LiveCDNURL                  string
-	LiveCDNProvider             string
-	LiveBunnyTokenAuthKey       string
-	LiveCDNTokenTTL             time.Duration
-	DisableSyndication          bool
-	MuxlInitialMemoryMB         int
-	MuxlMaxMemoryMB             int
-	GamesAPIURL                 string
-	GamesAPIClientKey           string
-	GamesAPIClientSecret        string
-	BetaInviteDID               string
-	ViewLogFlushInterval        time.Duration
-	ViewCountAggregateInterval  time.Duration
-	ViewCountAggregateLag       time.Duration
-	VODConcurrency              int
-	MaximumLiveBitrate          int
-	SweepConcurrency            int
-	SweepInterval               time.Duration
-	SweepBootDelay              time.Duration
-	DeepenRate                  int
-	FirehoseReplayWindow        time.Duration
-	IndexDBConnections          int
+	// Access is the node's role-based access controller, installed at boot.
+	Access access.Manager
+	// AccessPolicy seeds initial modes per role (--access-policy).
+	AccessPolicy               map[string]string
+	Syndicate                  []string
+	TrustedTranscoders         []string
+	PlayerTelemetry            bool
+	PlaybackWorkerURL          string
+	Ingests                    *placestream.IngestGetIngestUrls_Output
+	S3Endpoint                 string
+	S3Bucket                   string
+	S3AccessKeyID              string
+	S3SecretAccessKey          string
+	S3Region                   string
+	VODMoQ                     bool
+	VODCDNURL                  string
+	VODCDNProvider             string
+	BunnyTokenAuthKey          string
+	BunnyPullZone              string
+	BunnyLogStorageZone        string
+	BunnyLogStorageEndpoint    string
+	BunnyLogStorageKey         string
+	CDNLogIngestInterval       time.Duration
+	LiveCDNURL                 string
+	LiveCDNProvider            string
+	LiveBunnyTokenAuthKey      string
+	LiveCDNTokenTTL            time.Duration
+	DisableSyndication         bool
+	MuxlInitialMemoryMB        int
+	MuxlMaxMemoryMB            int
+	GamesAPIURL                string
+	GamesAPIClientKey          string
+	GamesAPIClientSecret       string
+	BetaInviteDID              string
+	ViewLogFlushInterval       time.Duration
+	ViewCountAggregateInterval time.Duration
+	ViewCountAggregateLag      time.Duration
+	VODConcurrency             int
+	MaximumLiveBitrate         int
+	SweepConcurrency           int
+	SweepInterval              time.Duration
+	SweepBootDelay             time.Duration
+	DeepenRate                 int
+	IndexDepth                 int
+	FirehoseReplayWindow       time.Duration
+	IndexDBConnections         int
 }
 
 // DefaultSweepInterval is how often the atproto sweep re-runs when
 // --sweep-interval is unset.
 //
-// The sweep's first pass over a repo that is up to date is a single
-// getLatestCommit, so this is a per-repo request budget: six hours means an
-// indexed account is asked about four times a day, and drift -- a gap in the
-// firehose, a span missed while this node was down -- is found and repaired
-// within that. Any lower buys hours of detection latency for a proportional
-// increase in traffic against every PDS on the network.
+// The sweep refreshes the directory identity and asks the host for a single
+// getLatestCommit on an up-to-date repo. Six hours means each indexed account
+// is checked about four times a day; shorter intervals increase directory,
+// DNS and PDS traffic proportionally.
+//
+// The same pass re-resolves each repo's identity from the directory, so a
+// handle or PDS that changed unseen -- or a handle recorded as broken
+// ("handle.invalid") that its owner has since fixed -- is picked up when the
+// next sweep reaches that account.
 const DefaultSweepInterval = 6 * time.Hour
 
 // DefaultChatMessageRetention is how much chat history a node serves when
@@ -301,6 +322,9 @@ const (
 	ReplicatorIroh      string = "iroh"
 )
 
+// DefaultTrustedTranscoder is where nodes take transcodes from unless overridden.
+const DefaultTrustedTranscoder = "did:web:stream.place"
+
 var LivepeerFlagSet *flag.FlagSet
 var LivepeerConfig starter.LivepeerConfig
 
@@ -351,6 +375,12 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.IsolatedIngest,
 				Sources:     urfavecli.EnvVars("SP_ISOLATED_INGEST"),
 			},
+			&urfavecli.BoolFlag{
+				Name:        "duplicate-mist-test",
+				Usage:       "Shadow-test the native RTMP ingest in an isolated process while forwarding RTMPS to Mist (never publishes shadow output)",
+				Destination: &cli.DuplicateMistTest,
+				Sources:     urfavecli.EnvVars("SP_DUPLICATE_MIST_TEST"),
+			},
 			&urfavecli.StringFlag{
 				Name:        "tls-cert",
 				Usage:       fmt.Sprintf(`Path to TLS certificate (default: "%s")`, filepath.Join(SPDataDir, "tls", "tls.crt")),
@@ -395,6 +425,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_ACME_DOMAINS"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "acme-key-type",
+				Usage:       `Private key type for ACME certificates: "p384" or "rsa4096" (default: p384)`,
+				Value:       "p384",
+				Destination: &cli.ACMEKeyType,
+				Sources:     urfavecli.EnvVars("SP_ACME_KEY_TYPE"),
 			},
 			&urfavecli.StringFlag{
 				Name:        "signing-key",
@@ -589,7 +626,7 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.StringFlag{
 				Name:  "peers",
-				Usage: `other streamplace nodes to replicate to (default: "")`,
+				Usage: `comma-separated nodes to push this node's live streams to over Media over QUIC, each a node's https:// origin (its MoQ URL is looked up) or a moqt:// URL (default: "")`,
 				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
 					if s == "" {
 						return nil
@@ -677,6 +714,12 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Sources:     urfavecli.EnvVars("SP_RELAY_HOST"),
 			},
 			&urfavecli.StringFlag{
+				Name:        "upstream-station",
+				Usage:       "DID of an upstream Streamplace station, for a node that indexes only its own logged-in users: OAuth goes through the station, streams are pushed to it (unless --peers is set), and those users' firehose events come from per-DID tracks on the MoQ --relay-host",
+				Destination: &cli.UpstreamStation,
+				Sources:     urfavecli.EnvVars("SP_UPSTREAM_STATION"),
+			},
+			&urfavecli.StringFlag{
 				Name:        "color",
 				Usage:       "'true' to enable colorized logging, 'false' to disable",
 				Destination: &cli.Color,
@@ -736,8 +779,8 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.IntFlag{
 				Name:        "muxl-initial-memory-mb",
-				Usage:       "initial wasm linear memory pre-allocation per muxl instance, in MiB. higher avoids realloc churn at the cost of holding more memory upfront",
-				Value:       50,
+				Usage:       "initial wasm linear memory pre-allocation per muxl instance, in MiB. every muxl call allocates and zeroes this much; larger calls grow geometrically",
+				Value:       4,
 				Destination: &cli.MuxlInitialMemoryMB,
 				Sources:     urfavecli.EnvVars("SP_MUXL_INITIAL_MEMORY_MB"),
 			},
@@ -809,6 +852,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.AndroidCertFingerprint,
 				Sources:     urfavecli.EnvVars("SP_ANDROID_CERT_FINGERPRINT"),
 			},
+			&urfavecli.DurationFlag{
+				Name:        "front-page-min-age",
+				Usage:       "minimum account age for ranked live streams without a verified account label from --labelers (0 disables)",
+				Sources:     urfavecli.EnvVars("SP_FRONT_PAGE_MIN_AGE"),
+				Value:       24 * time.Hour,
+				Destination: &cli.FrontPageMinAge,
+			},
 			&urfavecli.StringFlag{
 				Name:  "labelers",
 				Usage: `did of labelers that this instance should subscribe to (default: "")`,
@@ -823,7 +873,7 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.StringFlag{
 				Name:        "atproto-did",
-				Usage:       "atproto did to respond to on /.well-known/atproto-did (default did:web:PUBLIC_HOST)",
+				Usage:       "override DID served by /.well-known/atproto-did on all hosts (default: host-specific did:web)",
 				Destination: &cli.AtprotoDID,
 				Sources:     urfavecli.EnvVars("SP_ATPROTO_DID"),
 			},
@@ -1002,6 +1052,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Sources:     urfavecli.EnvVars("SP_DEEPEN_RATE"),
 			},
 			&urfavecli.IntFlag{
+				Name:        "index-depth",
+				Usage:       "how many hops out from this node's logged-in, syndicated and own accounts to backfill. Accounts further out are still indexed from the live firehose but never backfilled, swept or deepened; 0 backfills everyone the node meets",
+				Value:       0,
+				Destination: &cli.IndexDepth,
+				Sources:     urfavecli.EnvVars("SP_INDEX_DEPTH"),
+			},
+			&urfavecli.IntFlag{
 				Name:        "index-db-connections",
 				Usage:       "how many sqlite connections the index database pool holds. More than one lets reads run beside a reindex under WAL; 1 restores the old slower-but-safer single-connection arrangement; 0 for the default",
 				Value:       DefaultIndexDBConnections,
@@ -1017,7 +1074,7 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.DurationFlag{
 				Name:        "sweep-interval",
-				Usage:       "how often to re-run the atproto sweep, which asks every indexed repo's host whether our copy is still current and repairs the ones that are not. 0 disables re-running; the sweep at startup always happens",
+				Usage:       "how often to re-run the atproto sweep, which refreshes indexed account identities, checks their repo heads, and repairs drift. 0 disables re-running; the sweep at startup always happens",
 				Value:       DefaultSweepInterval,
 				Destination: &cli.SweepInterval,
 				Sources:     urfavecli.EnvVars("SP_SWEEP_INTERVAL"),
@@ -1109,6 +1166,33 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.WebsocketURL,
 				Sources:     urfavecli.EnvVars("SP_WEBSOCKET_URL"),
 			},
+			&urfavecli.StringFlag{
+				Name:        "moq-addr",
+				Usage:       "UDP address of the Media over QUIC listener that serves this node's MUXL segments to peers (raw QUIC and WebTransport); empty disables it",
+				Value:       ":38443",
+				Destination: &cli.MoqAddr,
+				Sources:     urfavecli.EnvVars("SP_MOQ_ADDR"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "moq-url",
+				Usage:       "override the moqt:// url peers use to reach this node's Media over QUIC listener (default: server-host on moq-addr's port)",
+				Destination: &cli.MoqURL,
+				Sources:     urfavecli.EnvVars("SP_MOQ_URL"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "moq-max-tracks",
+				Usage:       "most tracks a peer's Media over QUIC broadcast may list before this node drops it, bounding how many readers one stream can open; 0 disables the limit",
+				Value:       32,
+				Destination: &cli.MoqMaxTracks,
+				Sources:     urfavecli.EnvVars("SP_MOQ_MAX_TRACKS"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "moq-max-group-mb",
+				Usage:       "largest Media over QUIC group (one track's segment for one GoP) this node buffers from a peer before verifying it, in MiB; 0 disables the limit",
+				Value:       16,
+				Destination: &cli.MoqMaxGroupMB,
+				Sources:     urfavecli.EnvVars("SP_MOQ_MAX_GROUP_MB"),
+			},
 			&urfavecli.BoolFlag{
 				Name:        "behind-https-proxy",
 				Usage:       "set to true if this node is behind an https proxy and we should report https URLs even though the node isn't serving HTTPS",
@@ -1118,7 +1202,7 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.StringFlag{
 				Name:  "admin-dids",
-				Usage: `comma-separated list of DIDs that are authorized to modify branding and other admin operations (default: "")`,
+				Usage: `comma-separated list of DIDs seeded with the admin role: they manage branding and access control (default: "")`,
 				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
 					if s == "" {
 						return nil
@@ -1127,6 +1211,22 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_ADMIN_DIDS"),
+			},
+			&urfavecli.StringFlag{
+				Name:  "access-policy",
+				Usage: `seed the access policy as comma-separated role=mode pairs (roles: streamer, syndicate, vod; modes: open, allowlist, off) (default: "")`,
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					if s == "" {
+						return nil
+					}
+					policy, err := access.ParsePolicy(s)
+					if err != nil {
+						return fmt.Errorf("--access-policy: %w", err)
+					}
+					cli.AccessPolicy = policy
+					return nil
+				},
+				Sources: urfavecli.EnvVars("SP_ACCESS_POLICY"),
 			},
 			&urfavecli.StringFlag{
 				Name:  "syndicate",
@@ -1139,6 +1239,20 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_SYNDICATE"),
+			},
+			&urfavecli.StringFlag{
+				Name: "trusted-transcoders",
+				Usage: `transcoders whose renditions and completed tracks of other nodes' streams we take, besides the streamer's and our own station's: ` +
+					`station did:webs (by the key their DID document publishes) or did:keys, comma-separated; empty for none (default: "` + DefaultTrustedTranscoder + `")`,
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					// Set but empty means none, not the default.
+					cli.TrustedTranscoders = []string{}
+					if s != "" {
+						cli.TrustedTranscoders = strings.Split(s, ",")
+					}
+					return nil
+				},
+				Sources: urfavecli.EnvVars("SP_TRUSTED_TRANSCODERS"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "disable-syndication",
@@ -1202,6 +1316,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       "us-east-1",
 				Destination: &cli.S3Region,
 				Sources:     urfavecli.EnvVars("SP_S3_REGION"),
+			},
+			&urfavecli.BoolFlag{
+				Name:        "vod-moq",
+				Usage:       "Offer VOD playback over the node's MoQ listener.",
+				Value:       true,
+				Destination: &cli.VODMoQ,
+				Sources:     urfavecli.EnvVars("SP_VOD_MOQ"),
 			},
 			&urfavecli.StringFlag{
 				Name:        "vod-cdn-url",
@@ -1397,7 +1518,7 @@ func (cli *CLI) OwnPublicURL() string {
 	host, port, _ := net.SplitHostPort(addr)
 
 	ip := net.ParseIP(host)
-	if host == "" || ip.IsUnspecified() {
+	if host == "" || host == "localhost" || ip.IsUnspecified() {
 		host = "127.0.0.1"
 	}
 	return fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, port))
@@ -1424,9 +1545,16 @@ func (cli *CLI) ParseSigningKey() (*rsa.PrivateKey, error) {
 	if block == nil {
 		return nil, fmt.Errorf("no RSA key found in signing key")
 	}
-	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if key, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return key, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
 		return nil, err
+	}
+	key, ok := parsed.(*rsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("expected RSA signing key, got %T", parsed)
 	}
 	return key, nil
 }
@@ -1451,7 +1579,7 @@ func DefaultDataDir() string {
 }
 
 var GormLogger = slogGorm.New(
-	slogGorm.WithHandler(tint.NewHandler(os.Stderr, &tint.Options{
+	slogGorm.WithHandler(tint.NewTextHandler(os.Stderr, &tint.Options{
 		TimeFormat: time.RFC3339,
 	})),
 	slogGorm.WithTraceAll(),
@@ -1459,7 +1587,7 @@ var GormLogger = slogGorm.New(
 
 func DisableSQLLogging() {
 	GormLogger = slogGorm.New(
-		slogGorm.WithHandler(tint.NewHandler(os.Stderr, &tint.Options{
+		slogGorm.WithHandler(tint.NewTextHandler(os.Stderr, &tint.Options{
 			TimeFormat: time.RFC3339,
 		})),
 	)
@@ -1467,7 +1595,7 @@ func DisableSQLLogging() {
 
 func EnableSQLLogging() {
 	GormLogger = slogGorm.New(
-		slogGorm.WithHandler(tint.NewHandler(os.Stderr, &tint.Options{
+		slogGorm.WithHandler(tint.NewTextHandler(os.Stderr, &tint.Options{
 			TimeFormat: time.RFC3339,
 		})),
 		slogGorm.WithTraceAll(),
@@ -1502,8 +1630,14 @@ func (cli *CLI) Validate(cmd *urfavecli.Command) error {
 // restart does.
 func (cli *CLI) CheckConfig() error {
 	var errs []error
+	if cli.FrontPageMinAge < 0 {
+		errs = append(errs, fmt.Errorf("front-page-min-age cannot be negative"))
+	}
 	if cli.DataDir == "" {
 		errs = append(errs, fmt.Errorf("could not determine default data dir (no $HOME) and none provided, please set --data-dir"))
+	}
+	if cli.DuplicateMistTest && (!cli.Secure || cli.RTMPServerAddon == "") {
+		errs = append(errs, fmt.Errorf("--duplicate-mist-test requires --secure and --rtmp-server-addon pointing to Mist"))
 	}
 	if cli.LivepeerGateway && cli.LivepeerGatewayURL != "" {
 		errs = append(errs, fmt.Errorf("defining both livepeer-gateway and livepeer-gateway-url doesn't make sense. do you want an embedded gateway or an external one?"))
@@ -1526,13 +1660,63 @@ func (cli *CLI) CheckConfig() error {
 			errs = append(errs, fmt.Errorf("--signing-key: %w", err))
 		}
 	}
+	if cli.DisableSyndication && len(cli.Peers) > 0 {
+		// A node pushing to peers announces its streams, then refuses every
+		// subscription to them with syndication off: the peers retry forever.
+		errs = append(errs, fmt.Errorf("--peers pushes this node's streams, which --disable-syndication refuses to serve; drop one of them"))
+	}
+	if len(cli.Peers) > 0 && len(cli.Replicators) > 0 && !slices.Contains(cli.Replicators, ReplicatorWebsocket) {
+		// The websocket replicator runs the MoQ listener and the pushes;
+		// without it --peers would be ignored.
+		errs = append(errs, fmt.Errorf("--peers needs the %s replicator (--replicators)", ReplicatorWebsocket))
+	}
 	if err := cli.validateVODCDN(); err != nil {
 		errs = append(errs, err)
 	}
 	if err := cli.validateLiveCDN(); err != nil {
 		errs = append(errs, err)
 	}
+	if cli.UpstreamStation != "" {
+		if _, err := syntax.ParseDID(cli.UpstreamStation); err != nil {
+			errs = append(errs, fmt.Errorf("--upstream-station: %w", err))
+		}
+		// Only a MoQ relay can serve one account's events (a per-DID track);
+		// a WebSocket relay would hand this node every account's.
+		for _, relay := range strings.Split(cli.RelayHost, ",") {
+			if err := ValidateMoQOrigin(strings.TrimSpace(relay)); err != nil {
+				errs = append(errs, fmt.Errorf("--upstream-station needs MoQ --relay-host entries: %w", err))
+			}
+		}
+	}
+	if cli.UpstreamStation != "" && !cli.Secure {
+		// The advertised URL maps a wildcard bind (":38080") to 127.0.0.1,
+		// so check the address the server actually listens on: plain-HTTP
+		// OAuth must not be reachable from other machines.
+		host, _, err := net.SplitHostPort(cli.HTTPAddr)
+		if err != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
+			errs = append(errs, fmt.Errorf("local OAuth requires a loopback --http-addr (e.g. 127.0.0.1:38080) or --secure"))
+		}
+	} else if cli.PublicOAuth && !cli.Secure {
+		origin, err := url.Parse(cli.OwnPublicURL())
+		if err != nil || !net.ParseIP(origin.Hostname()).IsLoopback() {
+			errs = append(errs, fmt.Errorf("local OAuth requires a loopback --http-addr or --secure"))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// ValidateMoQOrigin rejects endpoints the raw-QUIC firehose consumer cannot use.
+func ValidateMoQOrigin(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("invalid MoQ firehose origin %q", raw)
+	}
+	switch u.Scheme {
+	case "moqt", "moql", "moq", "moqs":
+		return nil
+	default:
+		return fmt.Errorf("firehose %q must use a MoQ transport", raw)
+	}
 }
 
 // PrepareConfig applies the defaults and process-level setup that used to be
@@ -1575,6 +1759,9 @@ func (cli *CLI) PrepareConfig() error {
 	// Set default replicator if none specified
 	if len(cli.Replicators) == 0 {
 		cli.Replicators = []string{ReplicatorWebsocket}
+	}
+	if cli.TrustedTranscoders == nil {
+		cli.TrustedTranscoders = []string{DefaultTrustedTranscoder}
 	}
 	return nil
 }
@@ -1716,17 +1903,28 @@ func (cli *CLI) SegmentFileCreate(user string, aqt aqtime.AQTime, ext string) (*
 }
 
 // ThumbnailFilePath returns the path to a user's current thumbnail. There is a
-// single, continually-overwritten thumbnail per user. The user is a DID
-// (e.g. did:plc:...); DataFilePath strips the colons so the filename is safe on
-// Windows.
-func (cli *CLI) ThumbnailFilePath(user string) string {
+// single, continually-overwritten thumbnail per user, and a separate one for
+// pre-live frames, which only the streamer's own go-live may use. The user is a
+// DID (e.g. did:plc:...); DataFilePath strips the colons so the filename is
+// safe on Windows.
+func (cli *CLI) ThumbnailFilePath(user string, published bool) string {
+	if !published {
+		return cli.DataFilePath([]string{ThumbnailsDir, "prelive", fmt.Sprintf("%s.jpg", user)})
+	}
 	return cli.DataFilePath([]string{ThumbnailsDir, fmt.Sprintf("%s.jpg", user)})
+}
+
+// LatestThumbnailFilePath is the user's newest thumbnail, pre-live or public.
+func (cli *CLI) LatestThumbnailFilePath(user string) string {
+	pre, okPre := cli.ThumbnailModTime(user, false)
+	pub, okPub := cli.ThumbnailModTime(user, true)
+	return cli.ThumbnailFilePath(user, okPub && (!okPre || pub.After(pre)))
 }
 
 // ThumbnailModTime returns the modification time of a user's thumbnail and
 // whether it exists. The mod time doubles as a "last seen live" signal.
-func (cli *CLI) ThumbnailModTime(user string) (time.Time, bool) {
-	fi, err := os.Stat(cli.ThumbnailFilePath(user))
+func (cli *CLI) ThumbnailModTime(user string, published bool) (time.Time, bool) {
+	fi, err := os.Stat(cli.ThumbnailFilePath(user, published))
 	if err != nil {
 		return time.Time{}, false
 	}
@@ -1736,8 +1934,8 @@ func (cli *CLI) ThumbnailModTime(user string) (time.Time, bool) {
 // ThumbnailWrite atomically (re)writes a user's thumbnail. The image is written
 // to a temp file via the supplied function and renamed into place, so readers
 // (and PDS uploads) never observe a half-written thumbnail.
-func (cli *CLI) ThumbnailWrite(user string, write func(io.Writer) error) error {
-	final := cli.ThumbnailFilePath(user)
+func (cli *CLI) ThumbnailWrite(user string, published bool, write func(io.Writer) error) error {
+	final := cli.ThumbnailFilePath(user, published)
 	dir := filepath.Dir(final)
 	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
 		return fmt.Errorf("error creating thumbnail dir %s: %w", dir, err)
@@ -1803,21 +2001,63 @@ func (cli *CLI) AddressSliceFlag(name, defaultValue, usage string, dest *[]aqpub
 	}
 }
 
-func (cli *CLI) StreamIsAllowed(did string) error {
-	if cli.WideOpen {
-		return nil
+// Allowed reports whether did holds role, delegating to cli.Access when installed
+// and falling back to environment-flag defaults before boot or in unit tests.
+func (cli *CLI) Allowed(ctx context.Context, did, role string) bool {
+	if cli.Access != nil {
+		return cli.Access.Allowed(ctx, did, role)
 	}
-	// if the user set no test streams, anyone can stream
+	if !access.ValidRole(role) {
+		return false
+	}
+	if role == access.RoleAdmin {
+		return did != "" && slices.Contains(cli.AdminDIDs, did)
+	}
+	if role == access.RoleSyndicate && cli.DisableSyndication {
+		return false
+	}
+	if did != "" && slices.Contains(cli.AdminDIDs, did) {
+		return true
+	}
+	switch role {
+	case access.RoleStreamer:
+		return cli.envStreamAllowed(did)
+	case access.RoleVOD:
+		if cli.WideOpen {
+			return true
+		}
+		if cli.BetaInviteDID != "" {
+			return false
+		}
+		return cli.envStreamAllowed(did)
+	case access.RoleSyndicate:
+		for _, d := range cli.Syndicate {
+			if d == "*" || d == did {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func (cli *CLI) envStreamAllowed(did string) bool {
+	if cli.WideOpen {
+		return true
+	}
 	openServer := len(cli.AllowedStreams) == 0 || (cli.TestStream && len(cli.AllowedStreams) == 1)
-	// but only valid atproto accounts! did:key is only allowed for our local test stream
 	isDIDKey := strings.HasPrefix(did, constants.DID_KEY_PREFIX)
 	if openServer && !isDIDKey {
+		return true
+	}
+	return slices.Contains(cli.AllowedStreams, did)
+}
+
+func (cli *CLI) StreamIsAllowed(did string) error {
+	if cli.Allowed(context.Background(), did, access.RoleStreamer) {
 		return nil
 	}
-	if slices.Contains(cli.AllowedStreams, did) {
-		return nil
-	}
-	return fmt.Errorf("user is not allowed to stream")
+	return fmt.Errorf("user %s is not allowed to stream on this node", did)
 }
 
 func (cli *CLI) BroadcasterDID() string {
@@ -1916,18 +2156,12 @@ func (cli *CLI) DebugRecordingCreate(ctx context.Context, fpath []string, conten
 }
 
 func (cli *CLI) ShouldSyndicate(did string) bool {
-	if cli.DisableSyndication {
-		return false
-	}
-	for _, d := range cli.Syndicate {
-		if d == "*" {
-			return true
-		}
-		if d == did {
-			return true
-		}
-	}
-	return false
+	return cli.Allowed(context.Background(), did, access.RoleSyndicate)
+}
+
+// IsAdmin reports whether did holds the admin role.
+func (cli *CLI) IsAdmin(did string) bool {
+	return cli.Allowed(context.Background(), did, access.RoleAdmin)
 }
 
 // RenditionLadder is the rendition ladder this node transcodes

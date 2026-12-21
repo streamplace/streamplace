@@ -24,6 +24,8 @@ export interface LivestreamState {
   authors: { [key: string]: ChatMessageViewHydrated["chatProfile"] };
   livestream: LivestreamViewHydrated | null;
   viewers: number | null;
+  /** Channel connections on this node, or null when the node doesn't report it. */
+  presence: number | null;
   /** Running number of playback sessions this livestream has had. */
   viewTotal: number | null;
   pendingHides: string[];
@@ -43,6 +45,8 @@ export interface LivestreamState {
   setStreamKey: (key: string | null) => void;
   activeTeleport: place.stream.live.teleport.Main | null;
   activeTeleportUri: string | null;
+  activeTeleportCID: string | null;
+  canceledTeleportURIs: string[];
   setActiveTeleportUri: (uri: string | null) => void;
   websocketConnected: boolean;
   hasReceivedSegment: boolean;

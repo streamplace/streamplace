@@ -10,7 +10,7 @@ import (
 )
 
 type VodGate struct {
-	RKey          string    `gorm:"primaryKey;column:rkey"`
+	URI           string    `gorm:"primaryKey;not null;column:uri"`
 	CID           string    `gorm:"column:cid"`
 	RepoDID       string    `json:"repoDID"              gorm:"column:repo_did"`
 	Repo          *Repo     `json:"repo,omitempty"       gorm:"foreignKey:DID;references:RepoDID"`
@@ -26,12 +26,12 @@ func (g *VodGate) ToStreamplaceVodGate() (placestream.VodGate, error) {
 }
 
 func (m *DBModel) CreateVodGate(ctx context.Context, gate *VodGate) error {
-	return createOrVerify(ctx, m, gate, map[string]any{"rkey": gate.RKey})
+	return createOrVerify(ctx, m, gate, map[string]any{"uri": gate.URI})
 }
 
-func (m *DBModel) GetVodGate(ctx context.Context, rkey string) (*VodGate, error) {
+func (m *DBModel) GetVodGate(ctx context.Context, uri string) (*VodGate, error) {
 	var gate VodGate
-	err := m.DB.Preload("Repo").Where("rkey = ?", rkey).First(&gate).Error
+	err := m.DB.Preload("Repo").Where("uri = ?", uri).First(&gate).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -41,8 +41,8 @@ func (m *DBModel) GetVodGate(ctx context.Context, rkey string) (*VodGate, error)
 	return &gate, nil
 }
 
-func (m *DBModel) DeleteVodGate(ctx context.Context, rkey string) error {
-	return m.DB.Where("rkey = ?", rkey).Delete(&VodGate{}).Error
+func (m *DBModel) DeleteVodGate(ctx context.Context, uri string) error {
+	return m.DB.Where("uri = ?", uri).Delete(&VodGate{}).Error
 }
 
 func (m *DBModel) GetUserVodGates(ctx context.Context, userDID string) ([]*VodGate, error) {

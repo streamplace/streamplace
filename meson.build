@@ -6,7 +6,7 @@ project(
     'cpp_std': 'c++11',
     'default_library': 'static',
     'auto_features': 'disabled',
-    'force_fallback_for': 'gio-2.0,gstreamer-controller-1.0,gstreamer-app-1.0,gstreamer-pbutils-1.0,glib-2.0,gobject-2.0,gio-2.0,gio-unix-2.0,fdk-aac,zlib,libffi,pcre2,intl,proxy-libintl,x264,freetype2,libpng,libjpeg,fontconfig,pango,opus,fribidi,harfbuzz,nettle,cairo,pixman,expat,openssl',
+    'force_fallback_for': 'gio-2.0,gstreamer-controller-1.0,gstreamer-app-1.0,gstreamer-pbutils-1.0,glib-2.0,gobject-2.0,gio-2.0,gio-unix-2.0,fdk-aac,zlib,libffi,pcre2,libpcre2-8,intl,proxy-libintl,x264,x265,vpx,SvtAv1Enc,freetype2,libpng,libjpeg,fontconfig,pango,opus,fribidi,harfbuzz,nettle,cairo,pixman,expat,openssl,dav1d,json-glib-1.0',
     'buildtype': 'debugoptimized',
     'prefix': meson.current_build_dir(), # otherwise mac meson will try and do /opt/homebrew sometimes
     'libdir': 'lib'
@@ -37,7 +37,6 @@ if meson.is_cross_build()
     'GOOS': GOOS,
     'GOARCH': GOARCH,
     'CGO_ENABLED': '1',
-    'CC': meson.get_compiler('c', native: false).cmd_array()[0],
   }
 endif
 
@@ -66,6 +65,70 @@ proxy_libintl_proj = subproject(
   'proxy-libintl',
   default_options: {},
 )
+
+# The library behind FFmpeg's libdav1d decoder; its CLI and tests aren't needed.
+dav1d_proj = subproject(
+  'dav1d',
+  default_options: {'enable_tools': false, 'enable_tests': false},
+)
+
+vpx_proj = subproject(
+  'vpx',
+  default_options: {
+    'examples': 'disabled',
+    'tools': 'disabled',
+    'docs': 'disabled',
+    'unit_tests': 'disabled',
+    'vp8_encoder': 'enabled',
+    'vp8_decoder': 'enabled',
+    'vp9_encoder': 'enabled',
+    'vp9_decoder': 'enabled',
+  },
+)
+
+cmake = import('cmake')
+
+use_shared_libs = get_option('default_library') == 'shared'
+
+x265_cmake_opts = cmake.subproject_options()
+x265_defs = {
+  'ENABLE_SHARED': use_shared_libs,
+  'ENABLE_CLI': false,
+  'ENABLE_LIBNUMA': false,
+  'ENABLE_TESTS': false,
+  'CMAKE_DISABLE_FIND_PACKAGE_Git': true,
+  'GIT_ARCHETYPE': '1',
+}
+if host_machine.cpu_family() == 'aarch64'
+  if meson.is_cross_build()
+    x265_defs += {'CROSS_COMPILE_ARM64': true}
+  endif
+  if not meson.get_compiler('cpp').has_argument('-march=armv9-a+i8mm+sve2')
+    x265_defs += {'ENABLE_SVE2': false}
+  endif
+  if host_machine.system() == 'darwin'
+    x265_defs += {'ENABLE_SVE': false, 'ENABLE_SVE2': false}
+  endif
+endif
+x265_cmake_opts.add_cmake_defines(x265_defs)
+x265_proj = cmake.subproject('x265', options: x265_cmake_opts)
+x265_dep = x265_proj.dependency(use_shared_libs ? 'x265-shared' : 'x265-static')
+meson.override_dependency('x265', x265_dep)
+
+svtav1_cmake_opts = cmake.subproject_options()
+svtav1_cmake_opts.add_cmake_defines({
+  'BUILD_SHARED_LIBS': use_shared_libs,
+  'BUILD_APPS': false,
+  'BUILD_TESTING': false,
+  'SVT_AV1_LTO': false,
+  'EXCLUDE_HASH': true,
+})
+svtav1_proj = cmake.subproject('svt-av1', options: svtav1_cmake_opts)
+svtav1_dep = declare_dependency(
+  dependencies: [svtav1_proj.dependency('SvtAv1Enc')],
+  version: '4.0.1',
+)
+meson.override_dependency('SvtAv1Enc', svtav1_dep)
 
 ffmpeg_opts = {
   'aac_adtstoasc_bsf': 'enabled',
@@ -99,6 +162,7 @@ ffmpeg_opts = {
   'h264_parser': 'enabled',
   'h264_redundant_pps_bsf': 'enabled',
   'hevc_cuvid_decoder': 'enabled',
+  'hevc_decoder': 'enabled',
   'hevc_mp4toannexb_bsf': 'enabled',
   'hevc_muxer': 'enabled',
   'hevc_parser': 'enabled',
@@ -135,8 +199,10 @@ ffmpeg_opts = {
   'vorbis_decoder': 'enabled',
   'vorbis_parser': 'enabled',
   'vp8_cuvid_decoder': 'enabled',
+  'vp8_decoder': 'enabled',
   'vp8_parser': 'enabled',
   'vp9_cuvid_decoder': 'enabled',
+  'vp9_decoder': 'enabled',
   'vp9_parser': 'enabled',
   'wav_demuxer': 'enabled',
   'wav_muxer': 'enabled',
@@ -144,11 +210,16 @@ ffmpeg_opts = {
   'x86asm': 'enabled',
   'mov_muxer': 'enabled',
   'vp9_superframe_bsf': 'enabled',
+  'vp9_superframe_split_bsf': 'enabled',
   'ac3_parser': 'enabled',
   'pgs_frame_merge_bsf': 'enabled',
   'libx264': 'enabled',
   'libx264_encoder': 'enabled',
   'libx264rgb_encoder': 'enabled',
+  # AV1 decoding: avdec_libdav1d. gst-libav skips FFmpeg's native av1 decoder
+  # (hardware only) and lib* decoders; see packagefiles/gstreamer-full/libav-dav1d.patch.
+  'libdav1d': 'enabled',
+  'libdav1d_decoder': 'enabled',
   'mpegtsraw_demuxer': 'enabled',
   'adts_muxer': 'enabled',
   'latm_muxer': 'enabled',
@@ -213,13 +284,49 @@ if get_option('default_library') == 'static'
   ]
 endif
 
-subdir('rust/iroh-streamplace')
+subdir('rust/streamplace-native')
+env += {
+  'CC': native_cc,
+  'CXX': native_cpp,
+  # This must precede the module's bundled -L flags. Intel macOS also needs
+  # the explicit library: the published FFI has no darwin/amd64 cgo directive.
+  'CGO_LDFLAGS': '-L' + native_libdir + ' -lmoq_ffi',
+}
+
+native_system_libs = []
+if host_machine.system() == 'linux'
+  # Exact archive lookup is atomic. Meson deduplicates/reorders separate
+  # -Bstatic/-lstdc++/-Bdynamic arguments, which can silently select the DSO.
+  native_system_libs = ['-ldl', '-lm', '-lpthread', '-lrt', '-lutil', '-l:libstdc++.a']
+  env += {
+    'CGO_LDFLAGS': '-L' + native_libdir + ' -lmoq_ffi -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic',
+  }
+elif host_machine.system() == 'darwin'
+  native_system_libs = ['-lc++', '-lobjc', '-liconv']
+  env += {
+    'MACOSX_DEPLOYMENT_TARGET': '12.3',
+    'CGO_CFLAGS': '-mmacosx-version-min=12.3',
+    'CGO_LDFLAGS': '-L' + native_libdir + ' -lmoq_ffi -mmacosx-version-min=12.3',
+  }
+elif host_machine.system() == 'windows'
+  # GNU import libs, not the published MSVC archive/legacy_stdio_definitions.
+  # AWS-LC's MinGW backend uses pthread TLS/rwlocks; bundle winpthreads too.
+  native_system_libs = ['-lws2_32', '-luserenv', '-lbcrypt', '-lntdll', '-ldbghelp', '-ladvapi32', '-lcrypt32', '-liphlpapi', '-l:libstdc++.a', '-l:libwinpthread.a', '-static-libgcc']
+  env += {
+    'CGO_LDFLAGS': '-L' + native_libdir + ' -lmoq_ffi -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic -static-libgcc',
+  }
+endif
+streamplace_deps += declare_dependency(link_args: native_system_libs)
 
 if host_machine.system() == 'darwin'
   streamplace_deps += [
     dependency(
       'appleframeworks',
-      modules: ['CoreFoundation', 'Security', 'SystemConfiguration'],
+      modules: [
+        'CoreFoundation', 'Security', 'SystemConfiguration', 'CoreServices',
+        'Foundation', 'AVFoundation', 'CoreMedia', 'CoreVideo', 'VideoToolbox',
+        'ScreenCaptureKit', 'CoreGraphics', 'CoreAudio', 'Metal',
+      ],
     ),
   ]
 endif
@@ -240,7 +347,7 @@ endif
 pkg = import('pkgconfig')
 pkg.generate(
   name: 'streamplacedeps',
-  libraries: [streamplace_deps, iroh_streamplace_dep],
+  libraries: [streamplace_native_dep, streamplace_deps],
   description: 'all streamplace dependencies bundled for easy inclusion',
 )
 
@@ -251,7 +358,7 @@ executable(
   dependencies: [
     streamplace_deps,
   ],
-  link_with: [iroh_streamplace_dep],
+  link_with: [streamplace_native_dep],
   install_tag: 'streamplacedeps',
 )
 
@@ -292,15 +399,19 @@ if get_option('default_library') == 'static'
     input: [streamplace_go, flags],
     output: ['streamplace.a', 'streamplace.h'],
     command: [
+      prog_native_go,
+      native_libdir,
       prog_go,
       'build',
       '-o', '@OUTPUT0@',
       '-buildmode', 'c-archive',
+      '-ldflags', '-extld=' + native_linker,
       '-tags', 'netgo,static,mainnet',
       '@INPUT@',
     ],
     build_always_stale: true,
     env: env,
+    depends: [native_libs],
   )
 
   if build_machine.system() == 'linux' and host_machine.system() == 'darwin'
@@ -312,7 +423,7 @@ if get_option('default_library') == 'static'
       dependencies: [
         streamplace_deps,
       ],
-      link_with: [iroh_streamplace_dep],
+      link_with: [streamplace_native_dep],
     )
 
     streamplace = custom_target(
@@ -320,8 +431,11 @@ if get_option('default_library') == 'static'
       input: [cstreamplace, flags],
       output: ['streamplace'],
       command: [
+        prog_native_go,
+        native_libdir,
         prog_go,
         'build',
+        '-ldflags', '-extld=' + native_linker,
         '-o', '@OUTPUT0@',
         '-tags', 'netgo,static,mainnet',
         'streamplace.go',
@@ -337,7 +451,7 @@ if get_option('default_library') == 'static'
       dependencies: [
         streamplace_deps,
       ],
-      link_with: [iroh_streamplace_dep],
+      link_with: [streamplace_native_dep],
     )
   endif
 
@@ -345,15 +459,18 @@ if get_option('default_library') == 'static'
   if not meson.is_cross_build()
     test(
       'go-tests',
-      prog_go,
+      prog_native_go,
       depends: [streamplace],
       env: env,
       verbose: true,
       timeout: 0,
       args: [
+        native_libdir,
+        prog_go.full_path(),
         'test',
         '-p', '1',
         '-timeout', '600s',
+        '-ldflags', '-extld=' + native_linker,
         '@0@/pkg/...'.format(meson.current_source_dir()),
         '@0@/cmd/...'.format(meson.current_source_dir()),
       ],

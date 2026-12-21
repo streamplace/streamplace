@@ -27,8 +27,10 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
 
 	gocrypto "crypto"
@@ -47,16 +49,17 @@ var serverRepoSigner func(ctx context.Context, did string, sb []byte) ([]byte, e
 // behind its did:web identity — captured by MakeServerRepo. Nil until then.
 var serverRepoPriv *atcrypto.PrivateKeyK256
 
-// ServerCryptoSigner returns a crypto.Signer for the node's own secp256k1
-// identity (the server-repo key behind its did:web). Used to S2PA-sign
-// node-produced artifacts — e.g. a transcoded audio track minted at validate
-// time, signed as a c2pa.transcoded derivative of the streamer's segment.
-// Errors if the server repo hasn't been initialized yet.
-func ServerCryptoSigner() (gocrypto.Signer, error) {
-	if serverRepoPriv == nil {
-		return nil, fmt.Errorf("server repo key not initialized")
+// StationCryptoSigner returns a crypto.Signer for the key the station's DID
+// publishes, used to sign node-produced transcodes so peers can attribute them.
+func StationCryptoSigner(cli *config.CLI) (gocrypto.Signer, error) {
+	priv := lexiconRepoPriv
+	if cli.ServerHost == cli.BroadcasterHost {
+		priv = serverRepoPriv
 	}
-	return spkey.KeyToSigner(serverRepoPriv)
+	if priv == nil {
+		return nil, fmt.Errorf("station key not initialized")
+	}
+	return spkey.KeyToSigner(priv)
 }
 
 // serverCommitSubscribers is notified when new commit events are created.
@@ -226,7 +229,61 @@ func MakeServerRepo(ctx context.Context, cli *config.CLI, state *statedb.Statefu
 		log.Warn(ctx, "failed to prune old server commit events", "error", err)
 	}
 
+	// A rebuilt index can have recent origins but none older than the replay
+	// window. Restore the whole hosting catalog before serving getVideoList.
+	if head != cid.Undef {
+		indexed, failures, err := ReplayServerOrigins(ctx, cli.ServerDID(), func(origin *placestream.MediaOrigin) error {
+			return state.IndexOwnMediaOrigin(ctx, origin.Blob, origin.Size, origin.MimeType)
+		})
+		if err != nil {
+			log.Error(ctx, "failed to restore media origins from server repo", "indexed", indexed, "err", err)
+		} else {
+			log.Log(ctx, "restored media origins from server repo", "indexed", indexed, "errors", len(failures))
+		}
+	}
+
 	return &serverRepoCloser{carStore: sqliteStore}, nil
+}
+
+// ReplayServerOrigins walks one snapshot of the server's hosting records.
+// Hold the writer lock only to open the snapshot, not across index writes.
+func ReplayServerOrigins(ctx context.Context, serverDID string, index func(*placestream.MediaOrigin) error) (indexed int, failures []string, err error) {
+	serverRepoLock.Lock()
+	r, ses, err := OpenServerRepo(ctx)
+	serverRepoLock.Unlock()
+	if err != nil {
+		return 0, nil, err
+	}
+	collection := constants.PLACE_STREAM_MEDIA_ORIGIN
+	prefix := collection + "/"
+	err = r.ForEach(ctx, prefix, func(path string, c cid.Cid) error {
+		rkey, ok := strings.CutPrefix(path, prefix)
+		if !ok {
+			return atrepo.ErrDoneIterating
+		}
+		rec, err := GetRecordCBOR(ctx, ses, c, collection, rkey)
+		if err != nil {
+			return err
+		}
+		origin, ok := rec.(*placestream.MediaOrigin)
+		if !ok {
+			err = fmt.Errorf("not a media.origin record")
+		} else {
+			err = index(origin)
+		}
+		if err != nil {
+			uri := "at://" + serverDID + "/" + path
+			log.Error(ctx, "reindex origins: record failed", "uri", uri, "error", err)
+			failures = append(failures, uri+": "+err.Error())
+		} else {
+			indexed++
+		}
+		return nil
+	})
+	if errors.Is(err, atrepo.ErrDoneIterating) {
+		err = nil
+	}
+	return indexed, failures, err
 }
 
 func OpenServerRepo(ctx context.Context) (*atrepo.Repo, *carstore.DeltaSession, error) {

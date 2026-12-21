@@ -1,14 +1,17 @@
-import { SessionManager } from "@atproto/api/dist/session-manager";
 import { useEffect, useRef } from "react";
 import { ProfileCacheProvider } from "../context/profile-cache";
 import { useDocumentTitle } from "../hooks";
 import {
+  useAccessStatusAutoFetch,
   useBrandingAutoFetch,
   useFetchBroadcasterDID,
   useFetchEnvConfig,
   useGetChatProfile,
 } from "../streamplace-store";
-import { makeStreamplaceStore } from "../streamplace-store/streamplace-store";
+import {
+  makeStreamplaceStore,
+  SessionManager,
+} from "../streamplace-store/streamplace-store";
 import { StreamplaceContext } from "./context";
 import Poller from "./poller";
 
@@ -55,6 +58,7 @@ export function BrandingFetcher({ children }: { children: React.ReactNode }) {
   const fetchBroadcasterDID = useFetchBroadcasterDID();
   const fetchEnvConfig = useFetchEnvConfig();
   useBrandingAutoFetch();
+  useAccessStatusAutoFetch();
   useDocumentTitle();
 
   useEffect(() => {

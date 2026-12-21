@@ -3,6 +3,7 @@ package media
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,22 +44,44 @@ func (mm *MediaManager) MistPullIngest(ctx context.Context, mistStreamName strin
 	path := "/" + strings.ReplaceAll(url.PathEscape(mistStreamName), "+", "%2B") + ".mp4"
 	ctx = log.WithLogValues(ctx, "streamer", ms.Streamer(), "mist-stream", mistStreamName)
 
-	conn, prebuf, chunked, err := mistPullConnect(ctx, hostport, path)
-	if err != nil {
-		return fmt.Errorf("mist pull: %w", err)
-	}
-	log.Log(ctx, "mist pull connected", "url", hostport+path)
-
 	if mm.cli.IsolatedIngest {
-		// Zero-downtime path: the detached worker owns the pull connection (so
-		// it survives a main restart) and serves signed segments back over its
-		// socket — the same machinery as the old hijacked inbound push, with
-		// the connection pointing the other way.
-		return mm.MP4IngestDetached(ctx, conn, prebuf, chunked, ms)
+		// One subscription covers the whole push, including gaps between workers.
+		var cancel context.CancelFunc
+		ctx, cancel = mm.watchDetachedMP4(ctx, ms)
+		defer cancel()
 	}
-	defer conn.Close()
-	body := WorkerInput(IngestWorkerConfig{Prebuf: prebuf, Chunked: chunked}, conn)
-	return mm.MP4Ingest(ctx, body, ms)
+
+	backoff := time.Second
+	for {
+		conn, prebuf, chunked, err := mistPullConnect(ctx, hostport, path)
+		if err != nil {
+			return fmt.Errorf("mist pull: %w", err)
+		}
+		log.Log(ctx, "mist pull connected", "url", hostport+path)
+		if !mm.cli.IsolatedIngest {
+			defer conn.Close()
+			body := WorkerInput(IngestWorkerConfig{Prebuf: prebuf, Chunked: chunked}, conn)
+			return mm.MP4Ingest(ctx, body, ms, "")
+		}
+
+		// Mist keeps the RTMP push after a worker dies. A new GET starts a fresh
+		// fMP4 stream for that exact push; a clean End needs no replacement.
+		start := time.Now()
+		err = mm.mp4IngestDetached(ctx, conn, prebuf, chunked, ms, "")
+		if !errors.Is(err, errWorkerLost) {
+			return err
+		}
+		if time.Since(start) >= time.Minute {
+			backoff = time.Second
+		}
+		log.Warn(ctx, "mist ingest worker lost; restarting pull", "error", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(backoff):
+			backoff = min(2*backoff, 30*time.Second)
+		}
+	}
 }
 
 // mistPullConnect dials Mist's HTTP output and issues the GET by hand — not
@@ -83,7 +106,7 @@ func mistPullConnect(ctx context.Context, hostport, path string) (*net.TCPConn, 
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, false, ctx.Err()
+			return nil, nil, false, context.Cause(ctx)
 		case <-time.After(mistPullRetryBackoff):
 		}
 	}
@@ -119,6 +142,8 @@ func tryMistGET(ctx context.Context, hostport, path string) (*net.TCPConn, []byt
 		conn.Close()
 		return nil, nil, false, err
 	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if err := req.Write(conn); err != nil {
 		conn.Close()
 		return nil, nil, false, err

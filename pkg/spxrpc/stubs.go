@@ -57,9 +57,14 @@ func (s *Server) HandleAppBskyFeedGetFeedSkeleton(c echo.Context) error {
 	return c.JSON(200, out)
 }
 
+func (s *Server) RegisterHandlersChatbsky(e *echo.Echo) error {
+	return nil
+}
+
 func (s *Server) RegisterHandlersComatproto(e *echo.Echo) error {
 	e.POST("/xrpc/com.atproto.identity.refreshIdentity", s.HandleComAtprotoIdentityRefreshIdentity)
 	e.GET("/xrpc/com.atproto.identity.resolveHandle", s.HandleComAtprotoIdentityResolveHandle)
+	e.GET("/xrpc/com.atproto.identity.resolveIdentity", s.HandleComAtprotoIdentityResolveIdentity)
 	e.POST("/xrpc/com.atproto.identity.updateHandle", s.HandleComAtprotoIdentityUpdateHandle)
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleComAtprotoRepoCreateRecord)
 	e.POST("/xrpc/com.atproto.repo.deleteRecord", s.HandleComAtprotoRepoDeleteRecord)
@@ -103,6 +108,20 @@ func (s *Server) HandleComAtprotoIdentityResolveHandle(c echo.Context) error {
 	var handleErr error
 	// func (s *Server) handleComAtprotoIdentityResolveHandle(ctx context.Context,handle string) (*comatproto.IdentityResolveHandle_Output, error)
 	out, handleErr = s.handleComAtprotoIdentityResolveHandle(ctx, handle)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandleComAtprotoIdentityResolveIdentity(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandleComAtprotoIdentityResolveIdentity")
+	defer span.End()
+	identifier := c.QueryParam("identifier")
+	var out *comatproto.IdentityDefs_IdentityInfo
+	var handleErr error
+	// func (s *Server) handleComAtprotoIdentityResolveIdentity(ctx context.Context,identifier string) (*comatproto.IdentityDefs_IdentityInfo, error)
+	out, handleErr = s.handleComAtprotoIdentityResolveIdentity(ctx, identifier)
 	if handleErr != nil {
 		return handleErr
 	}
@@ -418,7 +437,16 @@ func (s *Server) HandleGamesGamesgamesgamesgamesSearch(c echo.Context) error {
 	return c.JSON(200, out)
 }
 
+func (s *Server) RegisterHandlersIngdasl(e *echo.Echo) error {
+	return nil
+}
+
 func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
+	e.POST("/xrpc/place.stream.access.createGrant", s.HandlePlaceStreamAccessCreateGrant)
+	e.POST("/xrpc/place.stream.access.deleteGrant", s.HandlePlaceStreamAccessDeleteGrant)
+	e.GET("/xrpc/place.stream.access.getStatus", s.HandlePlaceStreamAccessGetStatus)
+	e.GET("/xrpc/place.stream.access.listGrants", s.HandlePlaceStreamAccessListGrants)
+	e.POST("/xrpc/place.stream.access.updatePolicy", s.HandlePlaceStreamAccessUpdatePolicy)
 	e.GET("/xrpc/place.stream.badge.getIssuedBadges", s.HandlePlaceStreamBadgeGetIssuedBadges)
 	e.GET("/xrpc/place.stream.badge.getValidBadges", s.HandlePlaceStreamBadgeGetValidBadges)
 	e.GET("/xrpc/place.stream.beta.getStatus", s.HandlePlaceStreamBetaGetStatus)
@@ -429,6 +457,8 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.branding.importBundle", s.HandlePlaceStreamBrandingImportBundle)
 	e.POST("/xrpc/place.stream.branding.updateBlob", s.HandlePlaceStreamBrandingUpdateBlob)
 	e.GET("/xrpc/place.stream.broadcast.getBroadcaster", s.HandlePlaceStreamBroadcastGetBroadcaster)
+	e.GET("/xrpc/place.stream.broadcast.getSyndication", s.HandlePlaceStreamBroadcastGetSyndication)
+	e.POST("/xrpc/place.stream.broadcast.syndicate", s.HandlePlaceStreamBroadcastSyndicate)
 	e.GET("/xrpc/place.stream.caption.getCaptions", s.HandlePlaceStreamCaptionGetCaptions)
 	e.POST("/xrpc/place.stream.caption.importCaptions", s.HandlePlaceStreamCaptionImportCaptions)
 	e.GET("/xrpc/place.stream.caption.listTracks", s.HandlePlaceStreamCaptionListTracks)
@@ -440,6 +470,7 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.GET("/xrpc/place.stream.graph.getFollowingUser", s.HandlePlaceStreamGraphGetFollowingUser)
 	e.GET("/xrpc/place.stream.ingest.getIngestUrls", s.HandlePlaceStreamIngestGetIngestUrls)
 	e.POST("/xrpc/place.stream.live.denyTeleport", s.HandlePlaceStreamLiveDenyTeleport)
+	e.GET("/xrpc/place.stream.live.getClip", s.HandlePlaceStreamLiveGetClip)
 	e.GET("/xrpc/place.stream.live.getLiveUsers", s.HandlePlaceStreamLiveGetLiveUsers)
 	e.GET("/xrpc/place.stream.live.getProfileCard", s.HandlePlaceStreamLiveGetProfileCard)
 	e.GET("/xrpc/place.stream.live.getRecommendations", s.HandlePlaceStreamLiveGetRecommendations)
@@ -447,6 +478,9 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.GET("/xrpc/place.stream.live.searchActorsTypeahead", s.HandlePlaceStreamLiveSearchActorsTypeahead)
 	e.POST("/xrpc/place.stream.live.startLivestream", s.HandlePlaceStreamLiveStartLivestream)
 	e.POST("/xrpc/place.stream.live.stopLivestream", s.HandlePlaceStreamLiveStopLivestream)
+	e.POST("/xrpc/place.stream.local.deleteRecord", s.HandlePlaceStreamLocalDeleteRecord)
+	e.GET("/xrpc/place.stream.local.listRecords", s.HandlePlaceStreamLocalListRecords)
+	e.POST("/xrpc/place.stream.local.putRecord", s.HandlePlaceStreamLocalPutRecord)
 	e.POST("/xrpc/place.stream.media.createUpload", s.HandlePlaceStreamMediaCreateUpload)
 	e.POST("/xrpc/place.stream.media.deleteVideo", s.HandlePlaceStreamMediaDeleteVideo)
 	e.POST("/xrpc/place.stream.media.finalizeLivestream", s.HandlePlaceStreamMediaFinalizeLivestream)
@@ -474,7 +508,10 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.GET("/xrpc/place.stream.playback.getPlaybackServer", s.HandlePlaceStreamPlaybackGetPlaybackServer)
 	e.GET("/xrpc/place.stream.playback.getPlaybackSession", s.HandlePlaceStreamPlaybackGetPlaybackSession)
 	e.GET("/xrpc/place.stream.playback.getVideoBlob", s.HandlePlaceStreamPlaybackGetVideoBlob)
+	e.GET("/xrpc/place.stream.playback.getVideoManifest", s.HandlePlaceStreamPlaybackGetVideoManifest)
 	e.GET("/xrpc/place.stream.playback.getVideoPlaylist", s.HandlePlaceStreamPlaybackGetVideoPlaylist)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboard", s.HandlePlaceStreamPlaybackGetVideoStoryboard)
+	e.GET("/xrpc/place.stream.playback.getVideoStoryboardSheet", s.HandlePlaceStreamPlaybackGetVideoStoryboardSheet)
 	e.POST("/xrpc/place.stream.playback.whep", s.HandlePlaceStreamPlaybackWhep)
 	e.POST("/xrpc/place.stream.server.createWebhook", s.HandlePlaceStreamServerCreateWebhook)
 	e.POST("/xrpc/place.stream.server.deleteStorage", s.HandlePlaceStreamServerDeleteStorage)
@@ -493,6 +530,84 @@ func (s *Server) RegisterHandlersPlacestream(e *echo.Echo) error {
 	e.POST("/xrpc/place.stream.vod.publishDraft", s.HandlePlaceStreamVodPublishDraft)
 	e.POST("/xrpc/place.stream.vod.updateDraft", s.HandlePlaceStreamVodUpdateDraft)
 	return nil
+}
+
+func (s *Server) HandlePlaceStreamAccessCreateGrant(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamAccessCreateGrant")
+	defer span.End()
+	var body placestream.AccessCreateGrant_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.AccessCreateGrant_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamAccessCreateGrant(ctx context.Context,body *placestream.AccessCreateGrant_Input) (*placestream.AccessCreateGrant_Output, error)
+	out, handleErr = s.handlePlaceStreamAccessCreateGrant(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamAccessDeleteGrant(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamAccessDeleteGrant")
+	defer span.End()
+	var body placestream.AccessDeleteGrant_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.AccessDeleteGrant_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamAccessDeleteGrant(ctx context.Context,body *placestream.AccessDeleteGrant_Input) (*placestream.AccessDeleteGrant_Output, error)
+	out, handleErr = s.handlePlaceStreamAccessDeleteGrant(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamAccessGetStatus(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamAccessGetStatus")
+	defer span.End()
+	var out *placestream.AccessGetStatus_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamAccessGetStatus(ctx context.Context) (*placestream.AccessGetStatus_Output, error)
+	out, handleErr = s.handlePlaceStreamAccessGetStatus(ctx)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamAccessListGrants(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamAccessListGrants")
+	defer span.End()
+	role := c.QueryParam("role")
+	var out *placestream.AccessListGrants_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamAccessListGrants(ctx context.Context,role string) (*placestream.AccessListGrants_Output, error)
+	out, handleErr = s.handlePlaceStreamAccessListGrants(ctx, role)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamAccessUpdatePolicy(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamAccessUpdatePolicy")
+	defer span.End()
+	var body placestream.AccessUpdatePolicy_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.AccessUpdatePolicy_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamAccessUpdatePolicy(ctx context.Context,body *placestream.AccessUpdatePolicy_Input) (*placestream.AccessUpdatePolicy_Output, error)
+	out, handleErr = s.handlePlaceStreamAccessUpdatePolicy(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
 }
 
 func (s *Server) HandlePlaceStreamBadgeGetIssuedBadges(c echo.Context) error {
@@ -660,6 +775,37 @@ func (s *Server) HandlePlaceStreamBroadcastGetBroadcaster(c echo.Context) error 
 	return c.JSON(200, out)
 }
 
+func (s *Server) HandlePlaceStreamBroadcastGetSyndication(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamBroadcastGetSyndication")
+	defer span.End()
+	repo := c.QueryParam("repo")
+	var out *placestream.BroadcastDefs_SyndicationState
+	var handleErr error
+	// func (s *Server) handlePlaceStreamBroadcastGetSyndication(ctx context.Context,repo string) (*placestream.BroadcastDefs_SyndicationState, error)
+	out, handleErr = s.handlePlaceStreamBroadcastGetSyndication(ctx, repo)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamBroadcastSyndicate(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamBroadcastSyndicate")
+	defer span.End()
+	var body placestream.BroadcastSyndicate_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.BroadcastDefs_SyndicationState
+	var handleErr error
+	// func (s *Server) handlePlaceStreamBroadcastSyndicate(ctx context.Context,body *placestream.BroadcastSyndicate_Input) (*placestream.BroadcastDefs_SyndicationState, error)
+	out, handleErr = s.handlePlaceStreamBroadcastSyndicate(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
 func (s *Server) HandlePlaceStreamCaptionGetCaptions(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamCaptionGetCaptions")
 	defer span.End()
@@ -766,11 +912,12 @@ func (s *Server) HandlePlaceStreamConfigGetEnv(c echo.Context) error {
 func (s *Server) HandlePlaceStreamGameGetGame(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamGameGetGame")
 	defer span.End()
+	slug := c.QueryParam("slug")
 	uri := c.QueryParam("uri")
 	var out *placestream.GameGetGame_Output
 	var handleErr error
-	// func (s *Server) handlePlaceStreamGameGetGame(ctx context.Context,uri string) (*placestream.GameGetGame_Output, error)
-	out, handleErr = s.handlePlaceStreamGameGetGame(ctx, uri)
+	// func (s *Server) handlePlaceStreamGameGetGame(ctx context.Context,slug string,uri string) (*placestream.GameGetGame_Output, error)
+	out, handleErr = s.handlePlaceStreamGameGetGame(ctx, slug, uri)
 	if handleErr != nil {
 		return handleErr
 	}
@@ -790,10 +937,11 @@ func (s *Server) HandlePlaceStreamGameSearch(c echo.Context) error {
 		}
 	}
 	q := c.QueryParam("q")
+	types := c.QueryParams()["types"]
 	var out *placestream.GameSearch_Output
 	var handleErr error
-	// func (s *Server) handlePlaceStreamGameSearch(ctx context.Context,cursor string,limit int,q string) (*placestream.GameSearch_Output, error)
-	out, handleErr = s.handlePlaceStreamGameSearch(ctx, cursor, limit, q)
+	// func (s *Server) handlePlaceStreamGameSearch(ctx context.Context,cursor string,limit int,q string,types []string) (*placestream.GameSearch_Output, error)
+	out, handleErr = s.handlePlaceStreamGameSearch(ctx, cursor, limit, q, types)
 	if handleErr != nil {
 		return handleErr
 	}
@@ -866,6 +1014,22 @@ func (s *Server) HandlePlaceStreamLiveDenyTeleport(c echo.Context) error {
 		return handleErr
 	}
 	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamLiveGetClip(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamLiveGetClip")
+	defer span.End()
+	end := c.QueryParam("end")
+	start := c.QueryParam("start")
+	streamer := c.QueryParam("streamer")
+	var out io.Reader
+	var handleErr error
+	// func (s *Server) handlePlaceStreamLiveGetClip(ctx context.Context,end string,start string,streamer string) (io.Reader, error)
+	out, handleErr = s.handlePlaceStreamLiveGetClip(ctx, end, start, streamer)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.Stream(200, "video/mp4", out)
 }
 
 func (s *Server) HandlePlaceStreamLiveGetLiveUsers(c echo.Context) error {
@@ -991,6 +1155,55 @@ func (s *Server) HandlePlaceStreamLiveStopLivestream(c echo.Context) error {
 	var handleErr error
 	// func (s *Server) handlePlaceStreamLiveStopLivestream(ctx context.Context,body *placestream.LiveStopLivestream_Input) (*placestream.LiveStopLivestream_Output, error)
 	out, handleErr = s.handlePlaceStreamLiveStopLivestream(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamLocalDeleteRecord(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamLocalDeleteRecord")
+	defer span.End()
+	var body placestream.LocalDeleteRecord_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.LocalDeleteRecord_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamLocalDeleteRecord(ctx context.Context,body *placestream.LocalDeleteRecord_Input) (*placestream.LocalDeleteRecord_Output, error)
+	out, handleErr = s.handlePlaceStreamLocalDeleteRecord(ctx, &body)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamLocalListRecords(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamLocalListRecords")
+	defer span.End()
+	collection := c.QueryParam("collection")
+	repo := c.QueryParam("repo")
+	var out *placestream.LocalListRecords_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamLocalListRecords(ctx context.Context,collection string,repo string) (*placestream.LocalListRecords_Output, error)
+	out, handleErr = s.handlePlaceStreamLocalListRecords(ctx, collection, repo)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamLocalPutRecord(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamLocalPutRecord")
+	defer span.End()
+	var body placestream.LocalPutRecord_Input
+	if err := c.Bind(&body); err != nil {
+		return err
+	}
+	var out *placestream.LocalPutRecord_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamLocalPutRecord(ctx context.Context,body *placestream.LocalPutRecord_Input) (*placestream.LocalPutRecord_Output, error)
+	out, handleErr = s.handlePlaceStreamLocalPutRecord(ctx, &body)
 	if handleErr != nil {
 		return handleErr
 	}
@@ -1451,6 +1664,37 @@ func (s *Server) HandlePlaceStreamPlaybackGetVideoBlob(c echo.Context) error {
 	return c.Stream(200, "video/mp4", out)
 }
 
+func (s *Server) HandlePlaceStreamPlaybackGetVideoManifest(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoManifest")
+	defer span.End()
+	end := 0
+	if p := c.QueryParam("end"); p != "" {
+		var err error
+		end, err = strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+	}
+	sid := c.QueryParam("sid")
+	start := 0
+	if p := c.QueryParam("start"); p != "" {
+		var err error
+		start, err = strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+	}
+	uri := c.QueryParam("uri")
+	var out *placestream.PlaybackGetVideoManifest_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoManifest(ctx context.Context,end int,sid string,start int,uri string) (*placestream.PlaybackGetVideoManifest_Output, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoManifest(ctx, end, sid, start, uri)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
 func (s *Server) HandlePlaceStreamPlaybackGetVideoPlaylist(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoPlaylist")
 	defer span.End()
@@ -1484,17 +1728,50 @@ func (s *Server) HandlePlaceStreamPlaybackGetVideoPlaylist(c echo.Context) error
 	return c.Stream(200, "application/octet-stream", out)
 }
 
+func (s *Server) HandlePlaceStreamPlaybackGetVideoStoryboard(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoStoryboard")
+	defer span.End()
+	uri := c.QueryParam("uri")
+	var out *placestream.PlaybackGetVideoStoryboard_Output
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoStoryboard(ctx context.Context,uri string) (*placestream.PlaybackGetVideoStoryboard_Output, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoStoryboard(ctx, uri)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandlePlaceStreamPlaybackGetVideoStoryboardSheet(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackGetVideoStoryboardSheet")
+	defer span.End()
+	cid := c.QueryParam("cid")
+	sheet, err := strconv.Atoi(c.QueryParam("sheet"))
+	if err != nil {
+		return err
+	}
+	var out io.Reader
+	var handleErr error
+	// func (s *Server) handlePlaceStreamPlaybackGetVideoStoryboardSheet(ctx context.Context,cid string,sheet int) (io.Reader, error)
+	out, handleErr = s.handlePlaceStreamPlaybackGetVideoStoryboardSheet(ctx, cid, sheet)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.Stream(200, "image/jpeg", out)
+}
+
 func (s *Server) HandlePlaceStreamPlaybackWhep(c echo.Context) error {
 	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandlePlaceStreamPlaybackWhep")
 	defer span.End()
 	rendition := c.QueryParam("rendition")
+	sid := c.QueryParam("sid")
 	streamer := c.QueryParam("streamer")
 	body := c.Request().Body
 	contentType := c.Request().Header.Get("Content-Type")
 	var out io.Reader
 	var handleErr error
-	// func (s *Server) handlePlaceStreamPlaybackWhep(ctx context.Context,rendition string,streamer string,r io.Reader,contentType string) (io.Reader, error)
-	out, handleErr = s.handlePlaceStreamPlaybackWhep(ctx, rendition, streamer, body, contentType)
+	// func (s *Server) handlePlaceStreamPlaybackWhep(ctx context.Context,rendition string,sid string,streamer string,r io.Reader,contentType string) (io.Reader, error)
+	out, handleErr = s.handlePlaceStreamPlaybackWhep(ctx, rendition, sid, streamer, body, contentType)
 	if handleErr != nil {
 		return handleErr
 	}

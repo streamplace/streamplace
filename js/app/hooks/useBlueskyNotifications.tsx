@@ -1,8 +1,7 @@
 import { useToast } from "@streamplace/components";
 import { CircleX } from "lucide-react-native";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Platform } from "react-native";
-import clearQueryParams from "utils/clear-query-params";
 import { useStore } from "../store";
 
 function titleCase(str: string) {
@@ -20,12 +19,24 @@ export function useBlueskyNotifications() {
   let toast = useToast();
   const notification = useStore((state) => state.notification);
   const clearNotification = useStore((state) => state.clearNotification);
+  const authStatus = useStore((state) => state.authStatus);
+  const loginLoading = useStore((state) => state.loginState.loading);
+  const lastErrorToastIdRef = useRef<string | null>(null);
 
-  // we've already saved the notif to the store
-  clearQueryParams(["error", "error_description"]);
+  // Dismiss any stale login error toast as soon as a new login starts or succeeds.
+  useEffect(() => {
+    if (
+      (authStatus === "loggedIn" || loginLoading) &&
+      lastErrorToastIdRef.current
+    ) {
+      toast.hide(lastErrorToastIdRef.current);
+      lastErrorToastIdRef.current = null;
+    }
+  }, [authStatus, loginLoading]);
 
   useEffect(() => {
     if (notification) {
+      let toastId: string;
       // if it's a missing params notification, we'll want to parse the message properly
       // e.g. Missing params, got: https://iori.kiryu.cloud/login?error=authorize_failed&error_description=code%3D400%2C+message%3Dfailed+to+resolve+handle+%27https%3A%2F%2Fselfhosted.social%27%3A+handle+syntax+didn%27t+validate+via+regex%3A+https%3A%2F%2Fselfhosted.social
       if (notification.message.startsWith("Missing params, got")) {
@@ -38,53 +49,67 @@ export function useBlueskyNotifications() {
           const error = url.searchParams.get("error") || "Unknown error";
           const errorDescription =
             url.searchParams.get("error_description") || "No description";
-          toast.show(
+          toastId = toast.show(
             notification.type === "success"
               ? "Congrats!"
               : "Login issue: " + titleCase(error.replace("_", " ")),
             `${decodeURIComponent(errorDescription)}`,
             {
-              duration: 100,
+              duration: 8,
               variant: notification.type,
               actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
               iconLeft: CircleX,
-              onAction: () => {
-                navigator.clipboard.writeText(
-                  `${error}: ${decodeURIComponent(errorDescription)}`,
-                );
-              },
+              onAction:
+                Platform.OS === "web"
+                  ? () => {
+                      navigator.clipboard.writeText(
+                        `${error}: ${decodeURIComponent(errorDescription)}`,
+                      );
+                    }
+                  : undefined,
             },
           );
         } catch (e) {
           // fallback if URL parsing fails
-          toast.show(
+          toastId = toast.show(
             notification.type === "success"
               ? "Congrats!"
               : "An issue occured when logging in",
             notification.message,
             {
+              duration: 8,
               variant: notification.type,
               actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
-              onAction: () => {
-                navigator.clipboard.writeText(notification.message);
-              },
+              onAction:
+                Platform.OS === "web"
+                  ? () => {
+                      navigator.clipboard.writeText(notification.message);
+                    }
+                  : undefined,
             },
           );
         }
       } else {
-        toast.show(
+        toastId = toast.show(
           notification.type === "success"
             ? "Congrats!"
             : "An issue occured when logging in",
           notification.message,
           {
+            duration: 8,
             variant: notification.type,
             actionLabel: Platform.OS === "web" ? "Copy message" : undefined,
-            onAction: () => {
-              navigator.clipboard.writeText(notification.message);
-            },
+            onAction:
+              Platform.OS === "web"
+                ? () => {
+                    navigator.clipboard.writeText(notification.message);
+                  }
+                : undefined,
           },
         );
+      }
+      if (notification.type === "error") {
+        lastErrorToastIdRef.current = toastId;
       }
       // clears the notification in the store after showing
       clearNotification();

@@ -5,6 +5,7 @@ import {
   presentedCaptionTime,
 } from "../captions/live-cues";
 import type { LivestreamState } from "./state";
+import { makeLivestreamStore } from "./store";
 import { handleWebSocketMessages } from "./websocket-consumer";
 
 function makeState(overrides: Partial<LivestreamState> = {}): LivestreamState {
@@ -28,6 +29,8 @@ function makeState(overrides: Partial<LivestreamState> = {}): LivestreamState {
     setStreamKey: () => {},
     activeTeleport: null,
     activeTeleportUri: null,
+    activeTeleportCID: null,
+    canceledTeleportURIs: [],
     setActiveTeleportUri: () => {},
     websocketConnected: false,
     hasReceivedSegment: false,
@@ -46,6 +49,49 @@ function makeState(overrides: Partial<LivestreamState> = {}): LivestreamState {
 }
 
 const MODERATOR_DID = "did:plc:mod";
+
+describe("channel presence", () => {
+  it("starts unknown and keeps presence separate from playback viewers", () => {
+    const store = makeLivestreamStore();
+    expect(store.getState().presence).toBeNull();
+    const next = handleWebSocketMessages(store.getState(), [
+      {
+        $type: "place.stream.livestream#viewerCount",
+        count: 7,
+        presence: 3,
+      },
+    ]);
+    expect(next.viewers).toBe(7);
+    expect(next.presence).toBe(3);
+  });
+
+  it.each([0, 1, 25])("accepts a presence count of %s", (presence) => {
+    const next = handleWebSocketMessages(makeLivestreamStore().getState(), [
+      {
+        $type: "place.stream.livestream#viewerCount",
+        count: 7,
+        presence,
+      },
+    ]);
+    expect(next.presence).toBe(presence);
+  });
+
+  it.each([undefined, -1, 1.5, "3", NaN, Infinity])(
+    "clears an unknown or invalid presence count (%s)",
+    (presence) => {
+      const state = { ...makeLivestreamStore().getState(), presence: 3 };
+      const next = handleWebSocketMessages(state, [
+        {
+          $type: "place.stream.livestream#viewerCount",
+          count: 7,
+          presence,
+        },
+      ]);
+      expect(next.presence).toBeNull();
+      expect(next.viewers).toBe(7);
+    },
+  );
+});
 const OTHER_MODERATOR_DID = "did:plc:othermod";
 const PERMISSION_URI =
   "at://did:plc:streamer/place.stream.moderation.permission/3kq";
@@ -279,9 +325,35 @@ describe("handleWebSocketMessages: moderation permission views", () => {
 });
 
 describe("handleWebSocketMessages: teleport records", () => {
+  it("does not carry an older CID into a locally created teleport", () => {
+    const store = makeLivestreamStore();
+    store.setState({
+      activeTeleport: { streamer: "did:plc:old-target" } as never,
+      activeTeleportUri: "at://did:plc:streamer/place.stream.live.teleport/old",
+      activeTeleportCID: "old-cid",
+    });
+    const uri = "at://did:plc:streamer/place.stream.live.teleport/new";
+
+    store.getState().setActiveTeleportUri(uri);
+    const result = handleWebSocketMessages(store.getState(), [
+      {
+        $type: "place.stream.livestream#teleportCanceled",
+        teleportUri: uri,
+        cid: "new-cid",
+        reason: "deleted",
+      },
+    ]);
+
+    expect(result.activeTeleport).toBeNull();
+    expect(result.activeTeleportUri).toBeNull();
+    expect(result.activeTeleportCID).toBeNull();
+  });
+
   it("stores incoming teleport records as the active teleport", () => {
     const teleport = {
       $type: "place.stream.live.teleport",
+      uri: "at://did:plc:streamer/place.stream.live.teleport/3kq",
+      cid: "bafyreicanceledold",
       destination: "did:plc:destination",
       createdAt: "2024-01-01T00:00:00.000Z",
     };
@@ -289,6 +361,110 @@ describe("handleWebSocketMessages: teleport records", () => {
     const result = handleWebSocketMessages(makeState(), [teleport]);
 
     expect(result.activeTeleport).toEqual(teleport);
+    expect(result.activeTeleportUri).toBe(teleport.uri);
+  });
+
+  it("does not clear a newer teleport for a cancellation of an older one", () => {
+    const activeTeleport = {
+      $type: "place.stream.live.teleport",
+      uri: "at://did:plc:streamer/place.stream.live.teleport/3kz",
+      cid: "bafyreicurrent",
+    };
+    const result = handleWebSocketMessages(
+      makeState({
+        activeTeleport: activeTeleport as never,
+        activeTeleportUri: activeTeleport.uri,
+      }),
+      [
+        {
+          $type: "place.stream.livestream#teleportCanceled",
+          teleportUri: "at://did:plc:streamer/place.stream.live.teleport/3kq",
+          cid: "bafyreicanceledold",
+          reason: "deleted",
+        },
+      ],
+    );
+
+    expect(result.activeTeleport).toBe(activeTeleport);
+    expect(result.activeTeleportUri).toBe(activeTeleport.uri);
+  });
+
+  it("ignores a teleport record delivered after its cancellation", () => {
+    const canceledURI = "at://did:plc:streamer/place.stream.live.teleport/3kq";
+    const canceledCID = "bafyreicanceledold";
+    const currentTeleport = {
+      $type: "place.stream.live.teleport",
+      uri: "at://did:plc:streamer/place.stream.live.teleport/3kz",
+      cid: "bafyreicurrent",
+    };
+    const staleTeleport = {
+      $type: "place.stream.live.teleport",
+      uri: canceledURI,
+      cid: canceledCID,
+    };
+    const state = handleWebSocketMessages(makeState(), [
+      {
+        $type: "place.stream.livestream#teleportCanceled",
+        teleportUri: canceledURI,
+        cid: canceledCID,
+        reason: "deleted",
+      },
+      currentTeleport,
+      staleTeleport,
+    ]);
+
+    expect(state.activeTeleport).toBe(currentTeleport);
+    expect(state.activeTeleportUri).toBe(currentTeleport.uri);
+  });
+
+  it("keeps only the most recent cancellation URIs", () => {
+    const makeVersion = (index: number) =>
+      `at://did:plc:streamer/place.stream.live.teleport/${index}#bafyreicid${index}`;
+    const canceledTeleportURIs = Array.from({ length: 256 }, (_, index) =>
+      makeVersion(index),
+    );
+    const nextURI = "at://did:plc:streamer/place.stream.live.teleport/newest";
+    const nextCID = "bafyreinewest";
+    const state = handleWebSocketMessages(makeState({ canceledTeleportURIs }), [
+      {
+        $type: "place.stream.livestream#teleportCanceled",
+        teleportUri: nextURI,
+        cid: nextCID,
+        reason: "deleted",
+      },
+    ]);
+
+    expect(state.canceledTeleportURIs).toHaveLength(256);
+    expect(state.canceledTeleportURIs).not.toContain(canceledTeleportURIs[0]);
+    expect(state.canceledTeleportURIs.at(-1)).toBe(`${nextURI}#${nextCID}`);
+  });
+
+  it("allows a recreated record at the same URI with a new CID", () => {
+    const uri = "at://did:plc:streamer/place.stream.live.teleport/3kq";
+    const replacement = {
+      $type: "place.stream.live.teleport",
+      uri,
+      cid: "bafyreinewrecord",
+    };
+    const state = handleWebSocketMessages(makeState(), [
+      {
+        $type: "place.stream.livestream#teleportCanceled",
+        teleportUri: uri,
+        cid: "bafyreicanceledold",
+        reason: "deleted",
+      },
+      replacement,
+      {
+        $type: "place.stream.livestream#teleportCanceled",
+        teleportUri: uri,
+        cid: "bafyreicanceledold",
+        reason: "deleted",
+      },
+    ]);
+
+    expect(state.activeTeleport).toBe(replacement);
+    expect(state.activeTeleportUri).toBe(uri);
+    expect(state.activeTeleportCID).toBe(replacement.cid);
   });
 
   it("deduplicates live and initial-burst teleport arrivals", () => {

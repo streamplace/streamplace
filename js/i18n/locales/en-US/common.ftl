@@ -27,6 +27,9 @@ refresh = Refresh
 success = Success
 warning = Warning
 info = Information
+content-warning-badge = Intended for certain audiences
+content-warning-title = Heads up!
+content-warning-description = This may contain:
 
 ## Input Placeholders
 search-placeholder = Search...
@@ -44,7 +47,7 @@ go-home = Go home
 try-again = Try again
 completing-sign-in = Completing sign-in…
 already-logged-in = You're already logged in.
-signed-in-as = Signed in as @{ $handle }
+signed-in-as = Signed in as { $handle }
 signed-in-as-code = Signed in as { $handle }
 sign-in-description = Sign in with your Atmosphere account, such as your { $network } account.
 handle-label = Handle
@@ -62,12 +65,15 @@ notification-count = { $count ->
 ## Offline User
 user-offline = user is offline
 user-offline-message = { $source ->
-    [streamer] Looks like <1>@{ $handle } is offline</1>, but they recommend checking out:
-   *[default] Looks like <1>@{ $handle } is offline</1>, but we recommend checking out:
+    [streamer] Looks like <1>{ $handle } is offline</1>, but they recommend checking out:
+   *[default] Looks like <1>{ $handle } is offline</1>, but we recommend checking out:
 }
 user-offline-no-recommendations =
-  Looks like <1>@{ $handle } is offline</1> right now.
+  Looks like <1>{ $handle } is offline</1> right now.
   Check back later.
+syndicate = Syndicate
+syndicate-status = Syndicated — syncing this account
+syndicate-failed = Couldn’t syndicate this account
 streaming-title = streaming { $title }
 viewer-count = { $count ->
     [0] 0 viewers
@@ -88,10 +94,14 @@ pds-selector-info = Each host has their own policies and reliability standards. 
 pds-selector-different-policies = Streamplace has separate moderation policies. You can be banned from Streamplace regardless of which account host you choose.
 pds-selector-read-policies = Read { $label }'s <tosLink>Terms of Service</tosLink> and <privacyLink>Privacy Policy</privacyLink> before continuing.
 pds-selector-handle-policy-checkbox = I have read and agree to the <policyLink>handle policy</policyLink>
-creator-not-found-title = Creator not found
-creator-not-found-description = We couldn't find an Atmosphere account for @{ $handle }.
+creator-not-found-title = User not found
+creator-not-found-description = We couldn't find an Atmosphere account for { $handle }.
 creator-lookup-failed-title = We couldn't load this creator
 creator-lookup-failed-description = The Atmosphere directory isn't responding right now. Try again in a moment.
+
+## Page not found
+page-not-found-title = 404 — Page not found
+page-not-found-description = The page you're looking for doesn't exist.
 
 ## Header
 profile = Profile
@@ -235,7 +245,11 @@ activity-makers-crafting = Makers & Crafting
 activity-fitness = Fitness
 activity-sports = Sports
 watching-count = { $count } watching
+here-count = { $count } here
 follow = Follow
+following = Following
+unfollow = Unfollow
+follow-update-failed = Couldn’t update follow
 share-copy = Copy
 share-copied = Copied
 share-copy-link = Copy Link
@@ -275,9 +289,39 @@ pip-enter = Picture-in-picture
 pip-exit = Exit picture-in-picture
 theatre-enter = Theatre mode
 theatre-exit = Exit theatre mode
+playback-started-elsewhere = Playback started elsewhere.
+play-here = Play here
 
 ## Notifications
 teleporting-in = Teleporting in
+teleporting-to = Teleporting to { $handle }
+
+## Teleport dialog
+teleport-dialog-title = Teleport to another live streamer
+teleport-dialog-description = Select a streamer to teleport your viewers to their stream.
+teleport-unknown-streamer = Unknown streamer
+teleport-search-label = Search live streams
+teleport-search-placeholder = Search by handle or title
+teleport-loading-streamers = Loading live streamers…
+teleport-empty-streamers = No live streamers found.
+teleport-no-matching-streamers = No matching live streamers found.
+teleport-viewer-count = { $count ->
+    [one] { $count } viewer
+   *[other] { $count } viewers
+}
+teleport-countdown = Countdown
+teleport-seconds-range = seconds (5–300)
+teleport-countdown-error = Countdown must be between 5 and 300 seconds.
+teleport-selection-expired = That streamer is no longer live. Choose another streamer.
+teleport-starting = Starting…
+teleport-start = Teleport
+teleport-error-streamer-only = Only the streamer of the current livestream can start a teleport.
+teleport-error-not-live = Start a livestream before starting a teleport.
+teleport-error-handle-format = Enter a valid handle, such as handle.bsky.social.
+teleport-error-countdown-number = Countdown must be a number of seconds.
+teleport-error-self = You cannot teleport to yourself.
+teleport-error-resolve-handle = Could not find @{ $handle }.
+teleport-error-create = Could not start the teleport.
 
 ## Video Card
 views-count = { $count ->
@@ -309,6 +353,8 @@ could-not-load-videos = Couldn't load videos: { $error }
 ## Search Page
 no-results-for = No results for "{ $query }"
 find-streamers = Find streamers by name or handle
+search = Search
+search-failed = Search failed
 
 ## Error Boundary
 something-went-wrong = Something went wrong
@@ -376,7 +422,7 @@ credit-line = Credit Line
 custom-license = Custom…
 custom-license-url = Custom License URL/Text
 delete-after = Delete After
-delete-after-help = Duration in seconds (e.g. 300 for 5 minutes).
+delete-after-help = Duration in seconds. Leave blank for no specified deadline.
 distribution = Distribution
 distribution-help = Control who can redistribute your stream and for how long archives are kept.
 editing-video = Editing video
@@ -410,6 +456,18 @@ player-mute = Mute
 player-unmute = Unmute
 player-seek = Seek
 player-settings = Settings
+player-speed = Playback speed
+player-speed-normal = Normal
+player-frame = Frame by frame
+player-frame-previous = Previous frame
+player-frame-next = Next frame
+player-frame-paused = Pause the video to step through frames.
+player-feedback-speed = Playback speed: { $speed }×
+player-feedback-volume = Volume: { $volume }%
+player-feedback-seek = Seek to { $time }
+player-feedback-frame = { $frame } at { $time }
+player-feedback-muted = Muted
+player-feedback-unmuted = Unmuted
 player-fullscreen = Fullscreen
 player-exit-fullscreen = Exit fullscreen
 player-theatre = Theatre mode
@@ -424,7 +482,7 @@ player-latency = Latency
 player-quality-auto = Auto
 
 ## Video Player - Stats panel
-player-stats = Player stats
+player-stats = Stats for Nerds
 player-stats-resolution = Resolution
 player-stats-viewport = Viewport
 player-stats-bitrate = Bitrate

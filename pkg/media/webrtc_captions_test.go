@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/captions"
 )
@@ -75,7 +75,7 @@ func openWHEPCaptionMessages(t *testing.T, mm *MediaManager, user, viewer string
 		})
 		dc.OnOpen(func() { opened <- struct{}{} })
 	})
-	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, viewer)
+	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, viewer, "")
 	require.NoError(t, err)
 	require.NoError(t, viewerPC.SetRemoteDescription(*answer))
 	select {
@@ -115,7 +115,7 @@ func TestWHEPCaptionsDataChannel(t *testing.T) {
 		opened <- dc
 	})
 
-	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, "")
+	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, "", "")
 	require.NoError(t, err)
 	require.NoError(t, viewer.SetRemoteDescription(*answer))
 
@@ -182,7 +182,7 @@ func TestWHEPCaptionsFollowPublicationTransitions(t *testing.T) {
 		})
 		dc.OnOpen(func() { opened <- struct{}{} })
 	})
-	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, viewer)
+	answer, err := mm.WebRTCPlayback2(ctx, user, "test-rendition", offer, viewer, "")
 	require.NoError(t, err)
 	require.NoError(t, viewerPC.SetRemoteDescription(*answer))
 	select {
@@ -251,7 +251,7 @@ func TestWHEPWithoutDataChannelHasNoCaptions(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	answer, err := mm.WebRTCPlayback2(ctx, "did:plc:plain", "test-rendition", offer, "")
+	answer, err := mm.WebRTCPlayback2(ctx, "did:plc:plain", "test-rendition", offer, "", "")
 	require.NoError(t, err)
 	require.NoError(t, viewer.SetRemoteDescription(*answer))
 	require.False(t, offersDataChannel(answer), "the answer has no application section")

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
+	"github.com/go-gst/go-gst/pkg/gst"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/log"
@@ -68,12 +68,7 @@ type IngestWorkerConfig struct {
 	// it when it records segments to S3.
 	ArchiveCaptions bool `json:"archive_captions,omitempty"`
 
-	// Node transcode signer + broadcaster identity. When set, the worker completes
-	// each single-codec source segment to dual-codec (Opus+AAC) itself — the
-	// transcode runs in this isolated process too — signing the added track under
-	// the node identity. Empty → the worker emits single-codec source segments.
-	NodeCertPEM     []byte `json:"node_cert_pem,omitempty"`
-	NodeKeyPEM      []byte `json:"node_key_pem,omitempty"`
+	// BroadcasterHost is the station the worker's MediaManager runs for.
 	BroadcasterHost string `json:"broadcaster_host,omitempty"`
 
 	// SocketPath, when set, switches the worker to the detach/reattach transport:
@@ -113,8 +108,10 @@ type IngestWorkerConfig struct {
 	S3      *s3.Config `json:"s3,omitempty"`
 
 	// Transport selects the worker's ingest source: "" / "mp4" reads fragmented
-	// MP4 media (stdin or InputFD); "whip" makes the worker own the WebRTC
-	// PeerConnection, built from OfferSDP — no media fd to pass.
+	// MP4 media (stdin or InputFD) through the demux pipeline;
+	// IngestTransportFMP4Direct reads the same way but signs the fMP4 as-is;
+	// "whip" makes the worker own the WebRTC PeerConnection, built from
+	// OfferSDP — no media fd to pass.
 	Transport string `json:"transport,omitempty"`
 	// OfferSDP is the WHIP client's SDP offer (transport "whip"). The worker
 	// generates the answer and emits it as the first frame (ingestframe.Answer)
@@ -124,6 +121,12 @@ type IngestWorkerConfig struct {
 
 // IngestTransportWHIP is the cfg.Transport value selecting the WHIP worker.
 const IngestTransportWHIP = "whip"
+
+// IngestTransportFMP4Direct is the cfg.Transport value (and MP4Ingest
+// transport) for a client whose fMP4 needs no remuxing, such as the
+// Streamplace OBS plugin: it is signed as-is, keeping every track (see
+// signFMP4Direct).
+const IngestTransportFMP4Direct = "fmp4-direct"
 
 // workerCLI assembles the minimal config.CLI a worker runs with: the
 // broadcaster identity plus the debug-recording destination (S3 when main
@@ -157,7 +160,8 @@ func WorkerInput(cfg IngestWorkerConfig, raw io.Reader) io.Reader {
 // needed. The manifest is read FRESH per GoP from the holder, so a manifest main
 // pushes mid-stream (e.g. pre-live → live) takes effect on the next GoP — the
 // same fresh-per-GoP shape as the in-process signer. Shared by the MP4 and WHIP
-// workers.
+// workers. An fMP4 signed as-is (the OBS plugin's push) keeps the audio groups
+// and track names the plugin wrote; the demuxed transports leave them alone.
 func workerSignStream(cfg IngestWorkerConfig, getManifest func() []byte, frames FrameWriter) SignSegmentStreamFunc {
 	return func(ctx context.Context, input io.Reader, eventCh chan *muxl.MuxlEvent) error {
 		cli := cfg.workerCLI()
@@ -196,24 +200,16 @@ func workerSignStream(cfg IngestWorkerConfig, getManifest func() []byte, frames 
 			WrapperManifestFn: fetchManifest,
 			TextFn:            master.text,
 			SegmentTimeFn:     master.segmentTime,
+			SourceTrackMeta:   cfg.Transport == IngestTransportFMP4Direct,
 		}, nil, nil, eventCh)
 	}
 }
 
-// workerSegmentSink returns the onSegment handler a worker hands to
-// muxlSignSegmentElem, plus a flush to call once the signer has drained. With a
-// node transcode key it completes each single-codec source segment to dual-codec
-// via an in-process transcoder (its completion callback frames the finished
-// segment); flush Closes that transcoder so its ~1-GoP tail is framed before the
-// worker exits. The transcoder runs on a non-cancellable context so draining the
-// signer can't kill it early. One process == one session, so the per-DID
-// transcoder-reuse hazard can't arise. Shared by the MP4 and WHIP workers.
+// workerSegmentSink returns the onSegment handler and flush for
+// muxlSignSegmentElem; flush drains the transcoder's ~1-GoP tail before exit.
 func (mm *MediaManager) workerSegmentSink(ctx context.Context, cfg IngestWorkerConfig, frames FrameWriter) (onSegment func(context.Context, []byte) error, flush func()) {
 	var transcoder *streamTranscoder
 	onSegment = func(_ context.Context, segment []byte) error {
-		if len(cfg.NodeKeyPEM) == 0 {
-			return frames.Segment(segment) // no node signer → single-codec
-		}
 		if transcoder == nil {
 			// WithoutCancel for the same reason as the transcoder below: this
 			// runs from the signer's post-cancel drain, and a muxl unwrap
@@ -223,7 +219,8 @@ func (mm *MediaManager) workerSegmentSink(ctx context.Context, cfg IngestWorkerC
 			if !need {
 				return frames.Segment(segment) // already dual-codec / no audio track
 			}
-			transcoder = mm.newStreamTranscoder(context.WithoutCancel(ctx), target, cfg.NodeCertPEM, cfg.NodeKeyPEM,
+			signer := trackSigner{creator: cfg.StreamerDID, cert: cfg.CertPEM, keyPEM: cfg.KeyPEM}
+			transcoder = mm.newStreamTranscoder(context.WithoutCancel(ctx), target, signer,
 				func(_ any, completed []byte) {
 					if ferr := frames.Segment(completed); ferr != nil {
 						log.Error(ctx, "ingest worker: frame completed segment", "error", ferr)
@@ -244,9 +241,10 @@ func (mm *MediaManager) workerSegmentSink(ctx context.Context, cfg IngestWorkerC
 
 // RunMP4IngestWorker is the body of the `ingest-worker` subcommand. It reads a
 // fragmented-MP4 stream from stdin, runs the same demux + Opus re-encode + muxl-sign
-// pipeline as the in-process MP4Ingest, and emits each signed canonical .m4s
-// segment to frames; the main process reads those frames and runs ValidateMP4
-// over each, exactly as if onSegment had called it directly.
+// pipeline as the in-process MP4Ingest (or, for IngestTransportFMP4Direct, signs
+// the stream as-is), and emits each signed canonical .m4s segment to frames; the
+// main process reads those frames and runs ValidateMP4 over each, exactly as if
+// onSegment had called it directly.
 //
 // It returns when the stream ends cleanly (EOS) or the pipeline errors. The
 // caller frames End or Error accordingly. All segment frames are guaranteed
@@ -277,11 +275,17 @@ func RunMP4IngestWorker(ctx context.Context, cfg IngestWorkerConfig, stdin io.Re
 	if cfg.Record {
 		log.Log(ctx, "recording ingest media to file", "streamer", cfg.StreamerDID)
 		var finalize func()
-		media, finalize = mm.recordTee(ctx, stdin, cfg.StreamerDID, ".rtmp.mp4")
+		media, finalize = mm.recordTee(ctx, stdin, cfg.StreamerDID)
 		// Registered before the pipeline's SetState(Null) defer, so it runs after
 		// the pipeline stops reading — and before this worker process exits, which
 		// would otherwise strand an uncommitted S3 upload.
 		defer finalize()
+	}
+
+	if cfg.Transport == IngestTransportFMP4Direct {
+		err := signFMP4Direct(ctx, mm.cli, workerSignStream(cfg, getManifest, frames), media, onSegment)
+		flush()
+		return err
 	}
 
 	signerElem, done, err := muxlSignSegmentElem(ctx, mm.cli, workerSignStream(cfg, getManifest, frames), onSegment)
@@ -298,12 +302,12 @@ func RunMP4IngestWorker(ctx context.Context, cfg IngestWorkerConfig, stdin io.Re
 		busErr <- HandleBusMessages(ctx, pipeline)
 	}()
 
-	if err := pipeline.SetState(gst.StatePlaying); err != nil {
-		return fmt.Errorf("set playing: %w", err)
+	if pipeline.SetState(gst.StatePlaying) == gst.StateChangeFailure {
+		return fmt.Errorf("set playing: state change failed")
 	}
 	defer func() {
-		if err := pipeline.SetState(gst.StateNull); err != nil {
-			log.Error(ctx, "ingest worker: set null", "error", err)
+		if pipeline.SetState(gst.StateNull) == gst.StateChangeFailure {
+			log.Error(ctx, "ingest worker: set null failed")
 		}
 	}()
 

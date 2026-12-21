@@ -11,144 +11,459 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: ${{ matrix.name }}
+  plan:
+    name: plan
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: linux-arm64
-            cmd: "make linux-arm64"
-          - name: windows-amd64
-            cmd: "make windows-amd64 && make desktop-windows-amd64"
-          # The e2e build of the release APK (see `make android-e2e`), which
-          # android-e2e runs. Shipped releases are built by GitLab.
-          - name: android
-            cmd: "make app && make android-e2e"
+    outputs:
+      need_linux_build: ${{ steps.select.outputs.need_linux_build }}
+      run_go_tests: ${{ steps.select.outputs.run_go_tests }}
+      run_cross_linux: ${{ steps.select.outputs.run_cross_linux }}
+      cross_matrix: ${{ steps.select.outputs.cross_matrix }}
+      run_android_build: ${{ steps.select.outputs.run_android_build }}
+      run_web_e2e: ${{ steps.select.outputs.run_web_e2e }}
+      web_matrix: ${{ steps.select.outputs.web_matrix }}
+      run_android_e2e: ${{ steps.select.outputs.run_android_e2e }}
+      android_matrix: ${{ steps.select.outputs.android_matrix }}
+      run_desktop_e2e: ${{ steps.select.outputs.run_desktop_e2e }}
+      run_darwin_arm64: ${{ steps.select.outputs.run_darwin_arm64 }}
+      run_darwin_go_tests: ${{ steps.select.outputs.run_darwin_go_tests }}
+      run_darwin_amd64: ${{ steps.select.outputs.run_darwin_amd64 }}
+      run_ios: ${{ steps.select.outputs.run_ios }}
+      run_ios_archive: ${{ steps.select.outputs.run_ios_archive }}
+      run_safari_e2e: ${{ steps.select.outputs.run_safari_e2e }}
+      run_bench_vod: ${{ steps.select.outputs.run_bench_vod }}
     steps:
-      - name: Maximize build space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
       - name: Check out code
-        uses: actions/checkout@v4.1.7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
+      - name: Compute CI plan
+        id: select
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: node hack/ci-select.mjs
+
+  # Kept out of `plan` so a planner test failure can't skip every build.
+  plan-tests:
+    name: plan tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Test CI planner
+        run: node --test hack/ci-select.test.mjs
+
+  release-package:
+    name: release package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Validate release upload filenames
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+          make ci-check-release-atproto
+
+  # Build the Linux node + OBS plugin first and upload them immediately so
+  # e2e-web, e2e-desktop, android-e2e, and linux-amd64 (Go tests + lint) all
+  # run in parallel instead of waiting for go test ./pkg/... to finish first.
+  linux-build:
+    name: linux-build
+    needs: plan
+    if: needs.plan.outputs.need_linux_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache native and Go build artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-linux-amd64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock',
+            'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            sp-ci-linux-amd64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock', 'go.sum') }}-
+            sp-ci-linux-amd64-
+
       - name: Log in to the Container registry
-        uses: docker/login-action@v2
+        uses: docker/login-action@v4.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: make node
-        run: |
-          sudo apt install podman -y
-          # Ubuntu 24.04's crun (1.14.1) rejects the OCI spec version newer
-          # podman emits ("unknown version specified", fixed in crun >= 1.14.3),
-          # and the 20260726 runner image update made that pairing fatal.
-          sudo curl -fsSL -o /usr/bin/crun https://github.com/containers/crun/releases/download/1.28/crun-1.28-linux-amd64
-          sudo chmod +x /usr/bin/crun
-          make in-container BUILDER_TARGET=builder-no-darwin DOCKER_PWD_MOUNT_PATH=/app DOCKER_BUILD_OPTS="--layers --cache-to ghcr.io/streamplace/streamplace --cache-from ghcr.io/streamplace/streamplace" DOCKER_OPTS="-e STREAMPLACE_IGNORE_LEAKS=true -e STREAMPLACE_TEST_COUNT=1 -e CI=true -e GITHUB_ACTION=true" IN_CONTAINER_CMD="${{ matrix.cmd }}"
-
-      - name: Upload android e2e APK
-        if: matrix.name == 'android'
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-e2e-apk-${{ github.run_id }}
-          path: ./bin/*-android-e2e.apk
-          retention-days: 1
-
-      - name: Upload bin artifacts
-        if: matrix.name == 'windows-amd64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-bin-${{ github.event.pull_request.head.sha }}
-          path: ./bin/
-          retention-days: 1
-
-  linux-amd64:
-    name: linux-amd64
-    runs-on: ubuntu-latest
-    steps:
-      - name: Maximize build space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-
-      - name: Check out code
-        uses: actions/checkout@v4.1.7
-        with:
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - name: mise check
-        uses: jdx/mise-action@v2
-        with:
-          install: true
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@v2
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: make node
-        run: |
-          sudo apt install podman -y
-          # Ubuntu 24.04's crun (1.14.1) rejects the OCI spec version newer
-          # podman emits ("unknown version specified", fixed in crun >= 1.14.3),
-          # and the 20260726 runner image update made that pairing fatal.
-          sudo curl -fsSL -o /usr/bin/crun https://github.com/containers/crun/releases/download/1.28/crun-1.28-linux-amd64
-          sudo chmod +x /usr/bin/crun
-          make in-container BUILDER_TARGET=builder-no-darwin DOCKER_PWD_MOUNT_PATH=/app DOCKER_BUILD_OPTS="--layers --cache-to ghcr.io/streamplace/streamplace --cache-from ghcr.io/streamplace/streamplace" DOCKER_OPTS="-e STREAMPLACE_IGNORE_LEAKS=true -e STREAMPLACE_TEST_COUNT=1 -e CI=true -e GITHUB_ACTION=true" IN_CONTAINER_CMD="make linux-amd64 && make test-vod && make static-test && make check && make ci-lexicons"
-
-      - name: Publish Test Report
-        if: success() || failure()
-        uses: mikepenz/action-junit-report@v5
-        with:
-          report_paths: "test.xml"
-          # Keep reports on this job; separate checks can attach to other workflows.
-          annotate_only: true
-          detailed_summary: true
-          fail_on_failure: true
+      - name: Build linux-amd64 node and OBS plugin
+        run:
+          bash hack/ci-in-container.sh "bash hack/test-meson-ownership.sh &&
+          make linux-amd64 && make obs-plugin-linux-amd64 && make test-vod"
 
       - name: Upload streamplace binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: streamplace-linux-amd64-${{ github.run_id }}
           path: ./build-linux-amd64/streamplace
           retention-days: 1
 
-  # Reuse the binary built by linux-amd64 instead of provisioning another
-  # frontend and native build just to run Playwright.
-  e2e-web:
-    name: e2e-web
+      - name: Upload OBS plugin
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: obs-plugin-linux-amd64-${{ github.run_id }}
+          path: ./bin/obs-streamplace-*-linux-amd64.tar.gz
+          retention-days: 1
+
+      - name: Pack static native libraries for Go test job
+        if: needs.plan.outputs.run_go_tests == 'true'
+        run: |
+          # Keep subproject .o files intact: Meson builds uninstalled static
+          # libraries as GNU ar thin archives referencing those objects.
+          rm -rf build-linux-amd64/rust/streamplace-native/iroh build-linux-amd64/rust/streamplace-native/moq
+          rm -f build-linux-amd64/streamplace build-linux-amd64/streamplace.a build-linux-amd64/streamplace.tar.gz
+          tar --zstd -cf /tmp/linux-amd64-test-deps.tar.zst \
+            build-linux-amd64 subprojects .build js/app/dist js/web/dist js/streamplace/src/lexicons
+
+      - name: Upload static native libraries for Go test job
+        if: needs.plan.outputs.run_go_tests == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: linux-amd64-test-deps-${{ github.run_id }}
+          path: /tmp/linux-amd64-test-deps.tar.zst
+          retention-days: 1
+
+  # Required branch-ruleset check: always runs so PR merge gates always receive
+  # a green `linux-amd64` status. Runs full Go/lint/lexicon checks when backend
+  # inputs changed, and fast workspace/gofmt checks on JS/mobile/docs-only PRs.
+  linux-amd64:
+    name: linux-amd64
+    needs: [plan, linux-build]
+    if: always() && !cancelled()
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    needs: linux-amd64
+    steps:
+      - name: Verify upstream plan and build succeeded
+        run: |
+          if [ "${{ needs.plan.result }}" != "success" ]; then
+            echo "plan failed (${{ needs.plan.result }})" >&2
+            exit 1
+          fi
+          if [ "${{ needs.linux-build.result }}" != "success" ] && [ "${{ needs.linux-build.result }}" != "skipped" ]; then
+            echo "linux-build failed (${{ needs.linux-build.result }})" >&2
+            exit 1
+          fi
+
+      - name: Maximize build space
+        if: needs.plan.outputs.run_go_tests == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: mise check
+        if: needs.plan.outputs.run_go_tests == 'true'
+        uses: jdx/mise-action@v5.2.6
+        with:
+          install: true
+
+      - name: Cache Go test and lint artifacts
+        if: needs.plan.outputs.run_go_tests == 'true'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-go-test-${{ hashFiles('Cargo.lock', 'go.sum') }}-${{
+            github.sha }}
+          restore-keys: |
+            sp-ci-go-test-${{ hashFiles('Cargo.lock', 'go.sum') }}-
+            sp-ci-linux-amd64-
+
+      - name: Download prebuilt static native libraries
+        if: needs.plan.outputs.run_go_tests == 'true'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: linux-amd64-test-deps-${{ github.run_id }}
+          path: /tmp
+
+      - name: Unpack static native libraries
+        if: needs.plan.outputs.run_go_tests == 'true'
+        run:
+          tar --zstd -xf /tmp/linux-amd64-test-deps.tar.zst && rm -f
+          /tmp/linux-amd64-test-deps.tar.zst
+
+      - name: Log in to the Container registry
+        if: needs.plan.outputs.run_go_tests == 'true'
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Run Go tests, lint, and lexicon checks
+        if: needs.plan.outputs.run_go_tests == 'true'
+        run:
+          bash hack/ci-in-container.sh "make install static-test check
+          ci-lexicons"
+
+      - name: Publish Test Report
+        if:
+          (success() || failure()) && needs.plan.outputs.run_go_tests == 'true'
+        uses: mikepenz/action-junit-report@v6.7.0
+        with:
+          report_paths: "test.xml"
+          annotate_only: true
+          detailed_summary: true
+          fail_on_failure: true
+
+      - name: Set up Node.js (fast frontend/docs check)
+        if: needs.plan.outputs.run_go_tests != 'true'
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Set up Go (fast lexicons/gofmt check)
+        if: needs.plan.outputs.run_go_tests != 'true'
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - name: Run fast workspace and formatting checks
+        if: needs.plan.outputs.run_go_tests != 'true'
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --frozen-lockfile
+          pnpm run check
+          if [ -n "$(bash hack/gofmt.sh -l)" ]; then
+            echo "gofmt failed, run make fix"
+            exit 1
+          fi
+
+  # Dedicated Android E2E APK job so android-e2e never waits on windows/arm64 cross-builds.
+  android:
+    name: android
+    needs: plan
+    if: needs.plan.outputs.run_android_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache Android SDK, NDK, and Gradle
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cache/sp-android-sdk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key:
+            android-gradle-x64-${{ hashFiles('js/app/package.json',
+            'js/app/app.config.ts', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            android-gradle-x64-${{ hashFiles('js/app/package.json', 'js/app/app.config.ts', 'pnpm-lock.yaml') }}-
+            android-gradle-x64-
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build Android E2E APK
+        run: bash hack/ci-in-container.sh "make install && make android-e2e"
+
+      - name: Upload android e2e APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-e2e-apk-${{ github.run_id }}
+          path: ./bin/*-android-e2e.apk
+          retention-days: 1
+
+  linux:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.run_cross_linux == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.cross_matrix) }}
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache cross-compile C/C++, Rust, and Go artifacts
+        if: matrix.name != 'windows-amd64'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-${{ matrix.name }}-${{ hashFiles('subprojects/*.wrap',
+            'Cargo.lock', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            sp-ci-${{ matrix.name }}-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock', 'go.sum') }}-
+            sp-ci-${{ matrix.name }}-
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build ${{ matrix.name }}
+        if: matrix.name != 'windows-amd64'
+        run: bash hack/ci-in-container.sh "${{ matrix.cmd }}"
+
+      - name: Build Windows installer with Podman
+        if: matrix.name == 'windows-amd64'
+        env:
+          IN_CONTAINER_CMD: ${{ matrix.cmd }}
+        run: |
+          # Squirrel's 32-bit Wine subprocess fails under the runner's Docker runtime.
+          sudo apt-get install -y podman
+          # Ubuntu's crun is too old for the OCI spec version emitted by Podman.
+          sudo curl -fsSL -o /usr/bin/crun https://github.com/containers/crun/releases/download/1.30.1/crun-1.30.1-linux-amd64
+          sudo chmod +x /usr/bin/crun
+          make in-container BUILDER_TARGET=builder-no-darwin DOCKER_PWD_MOUNT_PATH=/app \
+            DOCKER_BUILD_OPTS="--layers --cache-to ghcr.io/streamplace/streamplace --cache-from ghcr.io/streamplace/streamplace" \
+            DOCKER_OPTS="-e STREAMPLACE_IGNORE_LEAKS=true -e STREAMPLACE_TEST_COUNT=1 -e CI=true -e GITHUB_ACTION=true" IN_CONTAINER_CMD="$IN_CONTAINER_CMD"
+
+      - name: Upload bin artifacts
+        if: matrix.name == 'windows-amd64'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name:
+            windows-bin-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ./bin/
+          retention-days: 1
+
+  # Reuse the binary built by linux-build across duration-balanced parallel
+  # shards plus dedicated variant/upstream passes.
+  e2e-web:
+    name: e2e-web (${{ matrix.name }})
+    needs: [plan, linux-build]
+    if: needs.plan.outputs.run_web_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      E2E_SPEED: ${{ github.event_name == 'pull_request' && '0.9' || '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.web_matrix) }}
     steps:
       - name: Check out code
-        uses: actions/checkout@v4.1.7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
-          node-version: 22
+          node-version: 26.13.0
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
 
       - name: Install e2e dependencies
-        run:
-          npm install -g corepack@latest && corepack enable && pnpm install
-          --filter @streamplace/e2e-web --filter @atcute/internal-dev-env
-          --frozen-lockfile
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --filter @streamplace/e2e-web --filter @atcute/internal-dev-env --filter @streamplace/i18n --filter @streamplace/brand --frozen-lockfile
 
       - name: Download streamplace binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: streamplace-linux-amd64-${{ github.run_id }}
           path: ./build-linux-amd64
@@ -157,92 +472,392 @@ jobs:
         run: |
           chmod +x ./build-linux-amd64/streamplace
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
-          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" >> "$GITHUB_ENV"
 
-      - name: Install Playwright browser
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-web-linux-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Playwright system dependencies and browsers
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo env "PATH=$PATH" pnpm --filter @streamplace/e2e-web exec playwright install-deps chromium firefox
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            pnpm --filter @streamplace/e2e-web exec playwright install chromium firefox
+          fi
+
+      - name: Cache atmoq relay fixture
+        if: matrix.mode == 'upstream'
+        id: atmoq-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-atmoq
+          key: atmoq-linux-x64-09a604b0b00b1eb063295746de1878a258e88d5b
+
+      - name: Install atmoq relay fixture
+        if: matrix.mode == 'upstream'
+        run: |
+          if [ ! -x "$HOME/.cache/sp-atmoq/bin/atmoq" ]; then
+            cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$HOME/.cache/sp-atmoq" atmoq
+          fi
+          echo "$HOME/.cache/sp-atmoq/bin" >> "$GITHUB_PATH"
+
+      - name: Run web e2e shard
+        if: matrix.mode == 'main'
+        env:
+          SP_E2E_SINGLE_STATION: ${{ matrix.single_station }}
+          SP_E2E_NO_PEERS: ${{ matrix.no_peers }}
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-web.log
+        run: |
+          # shellcheck disable=SC2086
+          hack/e2e-web-local.sh ${{ matrix.specs }}
+
+      - name: Run upstream web e2e tests
+        if: matrix.mode == 'upstream'
+        env:
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-upstream.log
         run:
-          sudo env "PATH=$PATH"
-          "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TEMP/playwright-browsers" pnpm
-          --filter @streamplace/e2e-web install-browser
+          hack/e2e-web-local.sh --upstream-station -- upstream-station.spec.ts
 
-      - name: Run web e2e tests
-        run: hack/e2e-web-local.sh
+      - name: Run web stream e2e tests over fMP4 ingest
+        if: matrix.mode == 'variants' && matrix.run_fmp4 == 'true'
+        env:
+          SP_E2E_SINGLE_STATION: "true"
+          SP_E2E_INGEST: fmp4
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-fmp4.log
+        run:
+          hack/e2e-web-local.sh flows/stream.spec.ts flows/audio-stems.spec.ts
+
+      - name: Run web AV1 e2e tests over fMP4 and WHIP
+        if: matrix.mode == 'variants' && matrix.run_av1 == 'true'
+        run: |
+          SP_E2E_SINGLE_STATION=true SP_E2E_INGEST=fmp4 SP_E2E_VIDEO=av1 \
+            E2E_HARNESS_LOG="${{ runner.temp }}/harness-av1-fmp4.log" \
+            hack/e2e-web-local.sh flows/av1.spec.ts flows/stream.spec.ts
+          SP_E2E_SINGLE_STATION=true SP_E2E_VIDEO=av1 \
+            E2E_HARNESS_LOG="${{ runner.temp }}/harness-av1-whip.log" \
+            hack/e2e-web-local.sh flows/av1.spec.ts
+
+      - name: Run private-space tests on spaces and vlpds
+        if: matrix.mode == 'variants' && matrix.run_alt_pds == 'true'
+        run: |
+          hack/fetch-spaces-pds.sh
+          SP_E2E_SINGLE_STATION=true DEV_ENV_PDS=spaces \
+            E2E_HARNESS_LOG="${{ runner.temp }}/harness-spaces.log" \
+            hack/e2e-web-local.sh flows/private-space.spec.ts
+          hack/fetch-vlpds.sh
+          SP_E2E_SINGLE_STATION=true DEV_ENV_PDS=vlpds \
+            E2E_HARNESS_LOG="${{ runner.temp }}/harness-vlpds.log" \
+            hack/e2e-web-local.sh flows/private-space.spec.ts
 
       - name: Upload e2e-web artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: e2e-web-${{ github.event.pull_request.head.sha || github.sha }}
+          name: e2e-web-${{ matrix.slug }}-${{ github.run_id }}
           path: |
             js/e2e-web/test-results/
             js/e2e-web/playwright-report/
+            ${{ runner.temp }}/harness-*.log
           retention-days: 7
 
-  # The Maestro suite (.maestro/) on an Android emulator, OAuth login included:
-  # hack/e2e-local.sh against the linux-amd64 binary and the android job's
-  # e2e APK. The harness runs on the runner, not in the builder container,
-  # so the emulator can reach it.
-  android-e2e:
-    name: android-e2e
+  # VOD time-to-first-frame benchmark (js/e2e-web/bench) on a runner of its
+  # own, so the e2e suite can't skew it. Fails past the committed baseline.
+  bench-vod:
+    name: bench-vod
+    needs: [plan, linux-build]
+    if: needs.plan.outputs.run_bench_vod == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs: [linux, linux-amd64]
+    timeout-minutes: 30
     steps:
-      # full history: pnpm install's prepare steps derive the version from it
-      - uses: actions/checkout@v4.1.7
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
         with:
-          node-version: 22
+          node-version: 26.13.0
 
-      # the harness runs js/dev-env (a local PDS and PLC) with node
-      - name: install dependencies
-        run: npm install -g corepack@latest && corepack enable && pnpm install
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
 
-      - name: download streamplace binary
-        uses: actions/download-artifact@v4
+      - name: Cache Playwright Chromium
+        id: pw-bench-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-desktop-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pw-web-linux-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install benchmark dependencies
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --filter @streamplace/e2e-web --filter @atcute/internal-dev-env --filter @streamplace/i18n --filter @streamplace/brand --filter @streamplace/vod-poc --frozen-lockfile
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo env "PATH=$PATH" pnpm --filter @streamplace/e2e-web exec playwright install-deps chromium
+          if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
+            pnpm --filter @streamplace/e2e-web exec playwright install chromium
+          fi
+
+      - name: Download streamplace binary
+        uses: actions/download-artifact@v8.0.2
         with:
           name: streamplace-linux-amd64-${{ github.run_id }}
           path: ./build-linux-amd64
 
-      - name: download android e2e APK
-        uses: actions/download-artifact@v4
+      - name: Prepare benchmark runner
+        run: |
+          chmod +x ./build-linux-amd64/streamplace
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+
+      # No looping test stream or MoQ peers: they would compete with playback for the CPU.
+      - name: Run VOD time-to-first-frame benchmark
+        run: hack/e2e-web-local.sh --config playwright.bench.config.ts
+        env:
+          SP_E2E_INGEST: none
+          SP_E2E_SINGLE_STATION: "true"
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-bench.log
+
+      # The proof of concept's run below writes to the same directories.
+      - name: Post benchmark summary
+        if: success() || failure()
+        run: |
+          if [ -f js/e2e-web/bench-results/vod-ttff.md ]; then
+            cat js/e2e-web/bench-results/vod-ttff.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          mkdir -p "$RUNNER_TEMP/bench-app"
+          mv js/e2e-web/bench-results js/e2e-web/bench-test-results "$RUNNER_TEMP/bench-app/" || true
+
+      # js/vod-poc: its Playwright flow, and the same benchmark against it.
+      - name: Run VOD proof-of-concept benchmark
+        if: success() || failure()
+        run: hack/vod-poc-local.sh
+
+      - name: Post proof-of-concept summary
+        if: success() || failure()
+        run: |
+          if [ -f js/e2e-web/bench-results/vod-ttff.md ]; then
+            echo "#### Proof of concept (js/vod-poc)" >> "$GITHUB_STEP_SUMMARY"
+            cat js/e2e-web/bench-results/vod-ttff.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark results
+        if: success() || failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name:
+            bench-vod-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ runner.temp }}/bench-app/
+            js/e2e-web/bench-results/
+            js/e2e-web/bench-test-results/
+            ${{ runner.temp }}/harness-bench.log
+          retention-days: 30
+
+  e2e-desktop:
+    name: e2e-desktop
+    needs: [plan, linux-build]
+    if: needs.plan.outputs.run_desktop_e2e == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache Playwright Chromium
+        id: pw-desktop-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-desktop-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pw-web-linux-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Desktop test dependencies
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --filter @streamplace/e2e-web --filter @atcute/internal-dev-env --filter @streamplace/i18n --filter streamplace-desktop --filter @streamplace/brand --frozen-lockfile
+          obs_deb="$RUNNER_TEMP/OBS-Studio-30.2.3-Ubuntu-24.04-x86_64.deb"
+          curl --fail --location --retry 3 --output "$obs_deb" "https://github.com/obsproject/obs-studio/releases/download/30.2.3/${obs_deb##*/}"
+          echo "9395f52a93ce6310bf0c96a97bc2180fb27df62c0ceb6b04bb14e07fd0008fb3  $obs_deb" | sha256sum -c
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb qt6-qpa-plugins "$obs_deb"
+          sudo env "PATH=$PATH" pnpm --filter @streamplace/e2e-web exec playwright install-deps chromium
+          if [ ! -d "$HOME/.cache/ms-playwright" ] || [ -z "$(ls -A "$HOME/.cache/ms-playwright" 2>/dev/null)" ]; then
+            pnpm --filter @streamplace/e2e-web exec playwright install chromium
+          fi
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+
+      - name: Download streamplace binary
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: streamplace-linux-amd64-${{ github.run_id }}
+          path: ./build-linux-amd64
+
+      - name: Download OBS plugin
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: obs-plugin-linux-amd64-${{ github.run_id }}
+          path: ./bin
+
+      - name: Cache atmoq relay fixture
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-atmoq
+          key: atmoq-linux-x64-09a604b0b00b1eb063295746de1878a258e88d5b
+
+      - name: Install atmoq relay fixture
+        run: |
+          if [ ! -x "$HOME/.cache/sp-atmoq/bin/atmoq" ]; then
+            cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$HOME/.cache/sp-atmoq" atmoq
+          fi
+          echo "$HOME/.cache/sp-atmoq/bin" >> "$GITHUB_PATH"
+
+      - name: Build Desktop
+        run: |
+          chmod +x ./build-linux-amd64/streamplace
+          pnpm --filter streamplace-desktop package
+
+      - name: Run Desktop E2E
+        run: xvfb-run -a hack/e2e-desktop-local.sh
+        env:
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-desktop.log
+
+      - name: Upload Desktop E2E artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: e2e-desktop-${{ github.run_id }}
+          path: |
+            js/e2e-web/desktop-test-results/
+            js/e2e-web/desktop-playwright-report/
+            ${{ runner.temp }}/harness-desktop.log
+          retention-days: 7
+
+  # Maestro suite (.maestro/) sharded across parallel Android emulators.
+  android-e2e:
+    name: android-e2e (${{ matrix.name }})
+    needs: [plan, linux-build, android]
+    if: needs.plan.outputs.run_android_e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      E2E_SPEED: ${{ github.event_name == 'pull_request' && '0.9' || '0' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.android_matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Install harness dependencies
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --filter @atcute/internal-dev-env --filter @streamplace/i18n --filter @streamplace/brand --frozen-lockfile
+
+      - name: Download streamplace binary
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: streamplace-linux-amd64-${{ github.run_id }}
+          path: ./build-linux-amd64
+
+      - name: Download android e2e APK
+        uses: actions/download-artifact@v8.0.2
         with:
           name: android-e2e-apk-${{ github.run_id }}
           path: ./bin
 
-      - name: prepare the runner
+      - name: Cache Maestro CLI
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.maestro-dist
+          key: maestro-cli-2.12.1
+
+      - name: Prepare the runner
         run: |
           chmod +x ./build-linux-amd64/streamplace
-          # the harness serves the OAuth hosts on 127.0.0.1:443
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          # a pinned release, checked before anything in it runs
-          curl -fsSL -o /tmp/maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.6.1/maestro.zip
-          echo "3440825f514f537c6a96bcf5de995780c2a4a7f83a43208fdc95d4f1fecfad3b  /tmp/maestro.zip" | sha256sum -c -
-          unzip -q /tmp/maestro.zip -d "$HOME/.maestro-dist"
-          echo "$HOME/.maestro-dist/maestro/bin" >> $GITHUB_PATH
+          if [ ! -x "$HOME/.maestro-dist/maestro/bin/maestro" ]; then
+            curl -fsSL -o /tmp/maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip
+            echo "54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7  /tmp/maestro.zip" | sha256sum -c -
+            rm -rf "$HOME/.maestro-dist"
+            unzip -q /tmp/maestro.zip -d "$HOME/.maestro-dist"
+          fi
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/cache@v4
+      - name: Cache atmoq relay fixture
+        if: matrix.mode == 'upstream'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-atmoq
+          key: atmoq-linux-x64-09a604b0b00b1eb063295746de1878a258e88d5b
+
+      - name: Install atmoq relay fixture
+        if: matrix.mode == 'upstream'
+        run: |
+          if [ ! -x "$HOME/.cache/sp-atmoq/bin/atmoq" ]; then
+            cargo install --git https://github.com/streamplace/atmoq --rev 09a604b0b00b1eb063295746de1878a258e88d5b --locked --root "$HOME/.cache/sp-atmoq" atmoq
+          fi
+          echo "$HOME/.cache/sp-atmoq/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v6.1.0
         id: avd-cache
         with:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-pixel-6-api-34-google-apis-v1
+          key: avd-pixel-6-api-37.0-google-apis-v1
 
-      # A Google APIs image, not Play Store: hack/e2e-local.sh needs root to
-      # point the emulator at the harness and install its CA.
-      - name: create avd snapshot
+      - name: Create AVD snapshot
         if: steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
-          api-level: 34
+          api-level: "37.0"
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -253,16 +868,21 @@ jobs:
           disable-animations: true
           script: echo "avd snapshot created"
 
-      - name: run maestro flows
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Fetch pinned reference spaces PDS
+        if: matrix.mode == 'spaces'
+        run: hack/fetch-spaces-pds.sh
+
+      - name: Run Maestro shard
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        env:
+          E2E_FLOWS: ${{ matrix.flows }}
+          E2E_MODE: ${{ matrix.mode }}
         with:
-          api-level: 34
+          api-level: "37.0"
           target: google_apis
           arch: x86_64
           profile: pixel_6
           force-avd-creation: false
-          # more cores/RAM so the software-rendered emulator doesn't thrash
-          # and ANR the launcher out from under the app mid-test
           cores: 4
           ram-size: 6144M
           heap-size: 576M
@@ -270,94 +890,298 @@ jobs:
             -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio
             -no-boot-anim -camera-back none
           disable-animations: true
-          # one line: the action runs each script line in its own shell
-          script:
-            E2E_HARNESS_LOG=$PWD/.maestro/artifacts/harness.log bash
-            hack/e2e-local.sh android
+          # The runner executes each script line in its own shell.
+          script: |
+            if [ "$E2E_MODE" = main ]; then bash hack/e2e-local.sh android --main; fi
+            if [ "$E2E_MODE" = spaces ]; then DEV_ENV_PDS=spaces E2E_ARTIFACTS="$PWD/.maestro/artifacts/spaces" E2E_FLOWS=logged-in/private-space.yaml bash hack/e2e-local.sh android --main; fi
+            if [ "$E2E_MODE" = av1 ]; then bash hack/e2e-local.sh android --av1; fi
+            if [ "$E2E_MODE" = upstream ]; then bash hack/e2e-local.sh android --upstream-station; fi
 
-      - name: upload maestro artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload Maestro artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: maestro-android-${{ github.run_id }}
+          name: maestro-android-${{ matrix.slug }}-${{ github.run_id }}
           path: |
             .maestro/artifacts/
             ~/.maestro/tests/
           retention-days: 7
           if-no-files-found: warn
 
-  # windows-selftest:
-  #   name: windows-selftest
-  #   runs-on: windows-latest
-  #   needs: linux
-  #   steps:
-  #     - name: Download bin artifacts
-  #       uses: actions/download-artifact@v4
-  #       with:
-  #         name: windows-bin-${{ github.event.pull_request.head.sha }}
-  #         path: ./bin/
-
-  #     - name: Run Windows executable
-  #       shell: bash
-  #       run: |
-  #         set -euo pipefail
-  #         set -x AQD_NO_UPDATE=true
-  #         set -x STREAMPLACE_TEST_SERIES=true
-  #         echo "running $PWD/bin/*.exe"
-  #         ./bin/*.exe
-  #         powershell -Command "Stop-Process -Name Streamplace"
-  #         cd "$LOCALAPPDATA/streamplace_desktop"
-  #         cd app-*
-  #         ./Streamplace.exe -- --self-test
-
-  darwin:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs-on }}
-    strategy:
-      matrix:
-        include:
-          - name: darwin-arm64
-            runs-on: macos-15
-            cmd: make && make test && make check
-            xcode-version: "16.4"
-          - name: ios
-            runs-on: macos-26
-            cmd: make ios
-            xcode-version: "26.3"
-          - name: darwin-amd64
-            runs-on: macos-15-intel
-            cmd: make
-            xcode-version: "16.4"
+  darwin-arm64:
+    name: darwin-arm64
+    needs: plan
+    if: needs.plan.outputs.run_darwin_arm64 == 'true'
+    runs-on: macos-26
     steps:
       - name: Check out code
-        uses: actions/checkout@v4.1.7
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.1.0
         with:
-          node-version: 22
+          node-version: 26.13.0
 
-      - uses: maxim-lobanov/setup-xcode@v1
+      - uses: actions/setup-go@v7.1.0
         with:
-          xcode-version: ${{ matrix.xcode-version }}
+          go-version: "1.27.3"
 
-      - name: Build Streamplace
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.6"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-darwin-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-darwin-arm64-
+
+      - name: Cache Darwin arm64 C/C++, Rust, and Go artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-darwin-arm64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock',
+            'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            sp-ci-darwin-arm64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock', 'go.sum') }}-
+            sp-ci-darwin-arm64-
+
+      - name: Build Streamplace (darwin-arm64)
         env:
           STREAMPLACE_TEST_COUNT: "1"
           STREAMPLACE_IGNORE_LEAKS: "true"
           NODE_OPTIONS: "--max_old_space_size=4096"
         run: |
-          npm install -g corepack@latest \
-          && corepack enable \
-          && export GOTOOLCHAIN=go1.26.5 \
-          && brew install go llvm \
-          && rustup target add wasm32-wasip1 \
-          && rustup target add wasm32-unknown-unknown \
-          && python -m pip install virtualenv \
-          && python -m virtualenv ~/venv \
-          && source ~/venv/bin/activate \
-          && python -m pip install meson \
-          && PATH="/opt/homebrew/opt/llvm/bin:$PATH" \
-          && ${{ matrix.cmd }}
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          git config --global http.https://gitlab.freedesktop.org/.version HTTP/1.1
+          brew install llvm nasm
+          rustup toolchain install 1.99.1 && rustup default 1.99.1
+          rustup target add wasm32-wasip1 wasm32-unknown-unknown
+          python -m pip install virtualenv
+          python -m virtualenv ~/venv
+          source ~/venv/bin/activate
+          python -m pip install meson==1.11.2
+          export PATH="$(brew --prefix llvm)/bin:$PATH"
+          . hack/ci-cache-env.sh
+          trap 'sp_ci_print_cache_stats' EXIT
+          make
+          if [ "${{ needs.plan.outputs.run_darwin_go_tests }}" = "true" ]; then
+            make test
+          fi
+
+      - name: Upload macOS binary for Safari E2E
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: streamplace-darwin-arm64-${{ github.run_id }}
+          path: ./build-darwin-arm64/streamplace
+          retention-days: 1
+          if-no-files-found: error
+
+  darwin-amd64:
+    name: darwin-amd64
+    needs: plan
+    if: needs.plan.outputs.run_darwin_amd64 == 'true'
+    runs-on: macos-15-intel
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.3"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-darwin-amd64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-darwin-amd64-
+
+      - name: Cache Darwin amd64 C/C++, Rust, and Go artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-darwin-amd64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock',
+            'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            sp-ci-darwin-amd64-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock', 'go.sum') }}-
+            sp-ci-darwin-amd64-
+
+      - name: Build Streamplace (darwin-amd64)
+        env:
+          NODE_OPTIONS: "--max_old_space_size=4096"
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          git config --global http.https://gitlab.freedesktop.org/.version HTTP/1.1
+          # Intel macOS is Homebrew Tier 3 (no llvm bottles); Xcode Apple Clang builds native targets.
+          brew install nasm
+          rustup toolchain install 1.99.1 && rustup default 1.99.1
+          rustup target add wasm32-wasip1 wasm32-unknown-unknown
+          python -m pip install virtualenv
+          python -m virtualenv ~/venv
+          source ~/venv/bin/activate
+          python -m pip install meson==1.11.2
+          . hack/ci-cache-env.sh
+          trap 'sp_ci_print_cache_stats' EXIT
+          make
+
+  ios:
+    name: ios
+    needs: plan
+    if: needs.plan.outputs.run_ios == 'true'
+    runs-on: macos-26
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.6"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-darwin-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-darwin-arm64-
+
+      - name: Cache CocoaPods, Xcode CAS compilation cache, and Maestro
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            bin/ios-simulator/CompilationCache.noindex
+            ~/.maestro-dist
+          key:
+            ios-xcode-cas-${{ hashFiles('js/app/package.json',
+            'js/app/app.config.ts', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            ios-xcode-cas-${{ hashFiles('js/app/package.json', 'js/app/app.config.ts', 'pnpm-lock.yaml') }}-
+            ios-xcode-cas-
+
+      - name: Build iOS Simulator (and archive when native config changed)
+        env:
+          NODE_OPTIONS: "--max_old_space_size=4096"
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          if [ "${{ needs.plan.outputs.run_ios_archive }}" = "true" ]; then
+            make ios
+          fi
+          make ios-simulator
+
+      - name: Install iOS test tools
+        run: |
+          brew install wix/brew/applesimutils
+          if [ ! -x "$HOME/.maestro-dist/maestro/bin/maestro" ]; then
+            curl -fsSL -o /tmp/maestro.zip https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip
+            echo "54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7  /tmp/maestro.zip" | shasum -a 256 -c -
+            rm -rf "$HOME/.maestro-dist"
+            unzip -q /tmp/maestro.zip -d "$HOME/.maestro-dist"
+          fi
+          echo "$HOME/.maestro-dist/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Run iOS smoke flow
+        env:
+          E2E_ARTIFACTS: ${{ github.workspace }}/.maestro/artifacts
+          MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
+        run: bash hack/ios-smoke.sh
+
+      - name: Upload iOS smoke artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: maestro-ios-${{ github.run_id }}
+          path: .maestro/artifacts/ios/
+          retention-days: 7
+          if-no-files-found: warn
+
+  e2e-safari-ios:
+    name: e2e-safari-ios
+    needs: [plan, darwin-arm64]
+    if: needs.plan.outputs.run_safari_e2e == 'true'
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.6"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-darwin-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-darwin-arm64-
+
+      - name: Install PDS fixture dependencies
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          pnpm install --filter @atcute/internal-dev-env --filter @streamplace/i18n --filter @streamplace/brand --frozen-lockfile
+
+      - name: Download macOS Streamplace binary
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: streamplace-darwin-arm64-${{ github.run_id }}
+          path: ./build-darwin-arm64
+
+      - name: Run iOS Simulator Safari chat
+        env:
+          E2E_ARTIFACTS: ${{ runner.temp }}/safari-chat
+        run: |
+          chmod +x ./build-darwin-arm64/streamplace
+          brew install socat
+          cp /etc/hosts "$RUNNER_TEMP/safari-hosts"
+          sudo bash hack/e2e-https-macos.sh install
+          trap 'sudo cp "$RUNNER_TEMP/safari-hosts" /etc/hosts; sudo bash hack/e2e-https-macos.sh uninstall' EXIT
+          echo '127.0.0.1 plc.directory' | sudo tee -a /etc/hosts
+          sudo /usr/bin/safaridriver --enable
+          bash hack/e2e-safari-local.sh
+
+      - name: Upload Safari chat artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: safari-chat-${{ github.run_id }}
+          path: ${{ runner.temp }}/safari-chat/
+          retention-days: 7
+          if-no-files-found: ignore

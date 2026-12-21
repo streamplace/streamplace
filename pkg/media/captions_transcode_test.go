@@ -46,7 +46,7 @@ func TestCaptionMasterCanonicalNamespaceSurvivesAudioCompletion(t *testing.T) {
 			mm := NewOffline(&config.CLI{BroadcasterHost: "test.example.com"})
 			var mu sync.Mutex
 			var completed, sources [][]byte
-			tr := mm.newStreamTranscoder(ctx, "aac", signer.Cert, key, func(_ any, b []byte) { mu.Lock(); completed = append(completed, b); mu.Unlock() })
+			tr := mm.newStreamTranscoder(ctx, "aac", trackSigner{creator: signer.Streamer(), cert: signer.Cert, keyPEM: key}, func(_ any, b []byte) { mu.Lock(); completed = append(completed, b); mu.Unlock() })
 			defer tr.Close()
 			for event := range events {
 				if event.Type == "signed-segment" {

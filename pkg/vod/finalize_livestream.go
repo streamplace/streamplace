@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -214,29 +216,41 @@ func assembleViaWriter(ctx context.Context, store blob.Store, header []byte, key
 
 // metafileToVODResult derives the probe metadata publishTrack needs from the
 // regenerated metafile, standing in for the gstreamer probe that an upload
-// would have produced. publishTrack hardcodes the video codec to h264 and only
-// uses width/height (+ optional framerate), so we leave framerate unset.
+// would have produced. publishTrack only uses the codec and width/height (+
+// optional framerate), so we leave framerate unset. The video is the first
+// video track (lowest track id), the stream's source.
 func metafileToVODResult(meta *Metafile) media.VODResult {
 	var res media.VODResult
-	for _, t := range meta.Tracks {
+	for id, t := range meta.Tracks {
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			continue
+		}
+		trackID := uint32(n)
 		switch t.Type {
 		case "video":
+			if res.Video != nil && trackID > res.Video.TrackID {
+				break
+			}
 			res.Video = &media.VODVideoTrack{
-				Codec:  t.Codec,
-				Width:  int(t.Width),
-				Height: int(t.Height),
+				TrackID: trackID,
+				Codec:   t.Codec,
+				Width:   int(t.Width),
+				Height:  int(t.Height),
 			}
 		case "audio":
-			res.Audio = &media.VODAudioTrack{
+			res.Audio = append(res.Audio, media.VODAudioTrack{
+				TrackID:  trackID,
 				Codec:    audioProbeCodec(t.Codec),
 				Rate:     int(t.SampleRate),
 				Channels: int(t.Channels),
-			}
+			})
 		}
 		if d := metafileTrackDurationMS(t); d > res.DurationMS {
 			res.DurationMS = d
 		}
 	}
+	sort.Slice(res.Audio, func(i, j int) bool { return res.Audio[i].TrackID < res.Audio[j].TrackID })
 	return res
 }
 

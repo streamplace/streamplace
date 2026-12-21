@@ -1,0 +1,8 @@
+[wrap-git]
+directory = libvpx
+url = https://gitlab.freedesktop.org/gstreamer/meson-ports/libvpx.git
+revision = 95e7e1f9a4abcee29e9d086c0650a33f8163a5f8
+depth = 1
+
+[provide]
+vpx = libvpx_dep

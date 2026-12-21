@@ -13,6 +13,7 @@ bin
 description.md
 lerna-debug.log
 build-*
+!hack/build-native.sh
 .ci/build.env
 *.log
 *.heap
@@ -44,3 +45,4 @@ js/web/.tanstack/
 
 # maestro screenshots, logs and reports (hack/e2e-local.sh)
 .maestro/artifacts/
+obs-plugin/.cache

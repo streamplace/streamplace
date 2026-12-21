@@ -1,9 +1,11 @@
 export { CaptionsButton } from "../../captions/captions-button";
+export * from "./action-feedback";
 export * from "./audio-only-overlay";
 export * from "./autoplay-button";
 export * from "./countdown";
 export * from "./input";
 export * from "./metrics";
+export * from "./player-keyboard-shortcuts";
 export * from "./report-menu-items";
 export * from "./seek-bar";
 export * from "./streamer-context-menu";

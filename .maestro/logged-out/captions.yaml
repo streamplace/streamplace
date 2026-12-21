@@ -24,7 +24,7 @@ appId: ${APP_ID}
       - runScript:
           file: push-caption.js
           env:
-            CAPTION_API_URL: ${CAPTION_API_URL}
+            CAPTION_API_URL: ${SERVER_HTTP_URL}
             STREAM_KEY: ${STREAM_KEY}
             ACCOUNT_DID: ${ACCOUNT_DID}
       - extendedWaitUntil:
@@ -42,7 +42,7 @@ appId: ${APP_ID}
       - runScript:
           file: push-caption.js
           env:
-            CAPTION_API_URL: ${CAPTION_API_URL}
+            CAPTION_API_URL: ${SERVER_HTTP_URL}
             STREAM_KEY: ${STREAM_KEY}
             ACCOUNT_DID: ${ACCOUNT_DID}
       - extendedWaitUntil:

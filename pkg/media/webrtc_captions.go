@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/livecue"
 	"stream.place/streamplace/pkg/log"

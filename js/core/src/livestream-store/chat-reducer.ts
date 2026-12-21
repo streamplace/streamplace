@@ -163,11 +163,12 @@ export const reduceChat = (
         root?: { uri: string; cid: string };
       };
 
-      const parentUri = reply?.parent?.uri || reply?.root?.uri;
-      if (parentUri) {
-        const parentMsgKey = Object.keys(newChatIndex).find(
-          (k) => newChatIndex[k].uri === parentUri,
-        );
+      const ref = reply.parent ?? reply.root;
+      if (ref) {
+        const parentMsgKey = Object.keys(newChatIndex).find((k) => {
+          const parent = newChatIndex[k];
+          return parent.uri === ref.uri && parent.cid === ref.cid;
+        });
 
         if (parentMsgKey) {
           const parentMsg = newChatIndex[parentMsgKey];

@@ -1,0 +1,97 @@
+appId: ${APP_ID}
+---
+# The harness's test VOD (VIDEO_URI) is the real fixture, run through the VOD
+# pipeline: opened by deep link, it shows its title and plays.
+- evalScript:
+    ${output.watchPath = ACCOUNT_HANDLE + "/video/" + VIDEO_URI.split("/")[4]}
+# Start through the link, not a launcher intent racing the JS URL listener.
+- stopApp
+- openLink: ${APP_ID}://${output.watchPath}
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test video.*"
+    timeout: 30000
+- takeScreenshot: vod-open
+# A playing video never settles, so this lets it play on before pausing.
+- waitForAnimationToEnd:
+    timeout: 2000
+# Reveal the controls and pause at once: Maestro's slow commands can outlast
+# their 6s fade. Paused, they stay up and the position is readable.
+- retry:
+    maxRetries: 4
+    commands:
+      - runFlow:
+          when:
+            notVisible: "Pause"
+          commands:
+            - tapOn:
+                point: 50%,20%
+                waitToSettleTimeoutMs: 100
+      - tapOn:
+          text: "Pause"
+          waitToSettleTimeoutMs: 100
+      # Fail fast on a miss so a tap that re-revealed faded controls is reused on the next retry.
+      - extendedWaitUntil:
+          visible: "Play"
+          timeout: 1500
+# It played from 0:00: the elapsed time (left of the "/") is past it.
+- assertVisible:
+    text: "0:0[1-9]|0:[1-5][0-9]|[1-9][0-9]*:[0-5][0-9]"
+    leftOf: "/"
+- takeScreenshot: vod-paused
+# Drag the paused seek bar from its middle, where a tap would seek, toward
+# Maestro's swipe end at 90% of the screen width.
+- swipe:
+    from:
+      text: "Playback position"
+    direction: RIGHT
+    duration: 800
+# Maestro can't observe mid-swipe; the scrub preview must be gone on release.
+- assertNotVisible:
+    id: "seek-bar-preview"
+# The 7:18 fixture should land around 6:41, not the midpoint.
+- extendedWaitUntil:
+    visible:
+      text: "6:[0-5][0-9]|7:0[0-9]"
+      leftOf: "/"
+    timeout: 10000
+- copyTextFrom:
+    text: "6:[0-5][0-9]|7:0[0-9]"
+    leftOf: "/"
+- evalScript: ${output.scrubbedTo = maestro.copiedText}
+# Still paused: the position holds through a window it would tick in.
+- extendedWaitUntil:
+    notVisible:
+      text: "^${output.scrubbedTo}$"
+      leftOf: "/"
+    timeout: 3000
+    optional: true
+- assertVisible:
+    text: "^${output.scrubbedTo}$"
+    leftOf: "/"
+- assertVisible: "Play"
+- takeScreenshot: vod-scrubbed
+- takeScreenshot:
+    path: vod-seek-track
+    cropOn:
+      text: "Playback position"
+# Resuming moves the position forward from the drag target, not from the old
+# playback sample.
+- tapOn:
+    text: "^Play$"
+    waitToSettleTimeoutMs: 100
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible: "Pause"
+          commands:
+            - tapOn:
+                point: 50%,20%
+                waitToSettleTimeoutMs: 100
+      - extendedWaitUntil:
+          visible:
+            text: "^(?!${output.scrubbedTo}$)(6:[0-5][0-9]|7:0[0-9])$"
+            leftOf: "/"
+          timeout: 5000

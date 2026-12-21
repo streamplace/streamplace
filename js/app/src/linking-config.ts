@@ -99,7 +99,6 @@ function resolveAtUriNavigation(
 export const SCREEN_PATHS = {
   // HomeTab screens
   HomeMain: "",
-  About: "about",
   Download: "download",
   LiveDashboard: "live",
   Login: "login",
@@ -112,6 +111,7 @@ export const SCREEN_PATHS = {
   UploadVideos: "upload/videos",
   VideoList: "video",
   UserVideoList: ":did/video",
+  Search: "search",
   // Settings screens
   MainSettings: "settings",
   AboutCategory: "settings/about",
@@ -130,6 +130,7 @@ export const SCREEN_PATHS = {
   KeyManagement: "settings/streaming/key-management",
   LanguagesCategory: "settings/languages",
   BrandingAdmin: "settings/branding",
+  AccessAdmin: "settings/access",
   BadgeSelection: "settings/account/badges",
   BadgeIssuer: "settings/issue-badges",
   // Tabs
@@ -144,6 +145,7 @@ export const SCREEN_PATHS = {
   InfoWidgetEmbed: "info-widget",
   DanmuOBS: "widgets/:user/danmu",
   PopoutStreamMonitor: "widgets/stream-monitor",
+  Desktop: "desktop",
   PopoutInfoWidget: "widgets/info",
   PopoutMultistream: "widgets/multistream",
   PopoutLivestream: "widgets/livestream",
@@ -205,7 +207,6 @@ export const streamplaceLinkingOptions: LinkingOptions<ReactNavigation.RootParam
             HomeTab: {
               screens: {
                 HomeMain: SCREEN_PATHS.HomeMain,
-                About: SCREEN_PATHS.About,
                 Download: SCREEN_PATHS.Download,
                 LiveDashboard: SCREEN_PATHS.LiveDashboard,
                 Login: SCREEN_PATHS.Login,
@@ -222,6 +223,11 @@ export const streamplaceLinkingOptions: LinkingOptions<ReactNavigation.RootParam
               screens: {
                 VideoList: SCREEN_PATHS.VideoList,
                 UserVideoList: SCREEN_PATHS.UserVideoList,
+              },
+            },
+            SearchTab: {
+              screens: {
+                Search: SCREEN_PATHS.Search,
               },
             },
             GoLiveTab: SCREEN_PATHS.GoLiveTab,
@@ -243,6 +249,7 @@ export const streamplaceLinkingOptions: LinkingOptions<ReactNavigation.RootParam
                 KeyManagement: SCREEN_PATHS.KeyManagement,
                 LanguagesCategory: SCREEN_PATHS.LanguagesCategory,
                 BrandingAdmin: SCREEN_PATHS.BrandingAdmin,
+                AccessAdmin: SCREEN_PATHS.AccessAdmin,
                 BadgeSelection: SCREEN_PATHS.BadgeSelection,
                 BadgeIssuer: SCREEN_PATHS.BadgeIssuer,
               },
@@ -260,6 +267,7 @@ export const streamplaceLinkingOptions: LinkingOptions<ReactNavigation.RootParam
         InfoWidgetEmbed: SCREEN_PATHS.InfoWidgetEmbed,
         DanmuOBS: SCREEN_PATHS.DanmuOBS,
         PopoutStreamMonitor: SCREEN_PATHS.PopoutStreamMonitor,
+        Desktop: SCREEN_PATHS.Desktop,
         PopoutInfoWidget: SCREEN_PATHS.PopoutInfoWidget,
         PopoutMultistream: SCREEN_PATHS.PopoutMultistream,
         PopoutLivestream: SCREEN_PATHS.PopoutLivestream,

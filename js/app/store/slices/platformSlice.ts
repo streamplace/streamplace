@@ -1,3 +1,7 @@
+import {
+  getDesktopAuth,
+  pollDesktopLogin,
+} from "features/bluesky/desktop-auth";
 import { AppStore } from "store";
 import { StateCreator } from "zustand";
 
@@ -7,7 +11,7 @@ export interface PlatformSlice {
   notificationDestination: string | null;
   // actions
   handleNotification: (payload?: { [key: string]: string | object }) => void;
-  clearNotification: () => void;
+  clearNotificationDestination: () => void;
   openLoginLink: (url: string) => Promise<void>;
   initPushNotifications: () => Promise<void>;
   registerNotificationToken: () => Promise<void>;
@@ -45,12 +49,20 @@ export const createPlatformSlice: StateCreator<
     if (typeof payload.path !== "string") return;
     set({ notificationDestination: payload.path });
   },
-  clearNotification: () => {
+  clearNotificationDestination: () => {
     set({ notificationDestination: null });
   },
   openLoginLink: async (url: string) => {
     set({ status: "loading" });
     try {
+      const desktopAuth = getDesktopAuth();
+      if (desktopAuth) {
+        // Desktop hands the PDS page to the system browser, where passkeys
+        // work. The local node receives the return and holds it for the app.
+        await desktopAuth.openLogin(url);
+        void pollDesktopLogin(get().url, get().oauthCallback, true);
+        return;
+      }
       window.location.href = url;
       set({ status: "idle" });
     } catch (error) {
@@ -58,17 +70,17 @@ export const createPlatformSlice: StateCreator<
     }
   },
   initPushNotifications: async () => {
-    // Register the service worker that receives push events. This must
-    // happen early (on app mount) so that pushes delivered while the tab is
-    // backgrounded still surface as system notifications. The actual
-    // subscription + permission request is deferred to the settings toggle
-    // (enableWebNotifications) because browsers require a user gesture for
-    // the permission prompt.
+    // Production registers before Expo loads; Metro still needs registration.
+    // Push permission remains deferred to the settings toggle's user gesture.
     if (!("serviceWorker" in navigator)) {
       return;
     }
     try {
-      await navigator.serviceWorker.register("/sw.js");
+      if (!document.getElementById("bootstrap-scripts")) {
+        await navigator.serviceWorker.register("/sw.js", {
+          updateViaCache: "none",
+        });
+      }
       // Restore an existing PushSubscription into the store. The browser
       // keeps subscriptions across reloads (and the server still has the
       // row), but the Zustand store isn't persisted — so without this the

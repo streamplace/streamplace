@@ -1,4 +1,5 @@
 import {
+  IconButton,
   Slider,
   useMuted,
   useSetMuted,
@@ -7,19 +8,32 @@ import {
   View,
   zero,
 } from "@streamplace/components";
-import { scrims } from "@streamplace/components/src/lib/theme/tokens";
+import {
+  borderRadius,
+  colors,
+  motion,
+  spacing,
+  textAlphas,
+  touchTargets,
+} from "@streamplace/components/src/lib/theme/tokens";
 import { Volume2, VolumeX } from "lucide-react-native";
-import { useCallback, useRef } from "react";
-import { Pressable } from "react-native";
+import { useCallback } from "react";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
 
-const { layout, p, r } = zero;
+const { layout } = zero;
 
-export function VolumeSlider({ sliderWidth = 200 }: { sliderWidth?: number }) {
+// expandLeft keeps a right-aligned button under the pointer while the slider opens.
+export function VolumeSlider({
+  sliderWidth = 200,
+  expandLeft = false,
+}: {
+  sliderWidth?: number;
+  expandLeft?: boolean;
+}) {
   const muted = useMuted();
   const setMuted = useSetMuted();
   const volume = useVolume();
@@ -27,22 +41,15 @@ export function VolumeSlider({ sliderWidth = 200 }: { sliderWidth?: number }) {
 
   const fadeAnim = useSharedValue(0);
   const widthAnim = useSharedValue(0);
-  const fadeOutTimer = useRef<NodeJS.Timeout | undefined>(undefined);
 
   const fadeOut = useCallback(() => {
-    fadeAnim.value = withTiming(0, { duration: 400 });
-    widthAnim.value = withTiming(0, { duration: 400 });
+    fadeAnim.value = withTiming(0, { duration: motion.slow });
+    widthAnim.value = withTiming(0, { duration: motion.slow });
   }, [fadeAnim, widthAnim]);
 
-  const scheduleFadeOut = useCallback(() => {
-    clearTimeout(fadeOutTimer.current);
-    fadeOutTimer.current = setTimeout(fadeOut, 1500);
-  }, [fadeOut]);
-
   const onVolumeHover = useCallback(() => {
-    clearTimeout(fadeOutTimer.current);
-    fadeAnim.value = withTiming(1, { duration: 200 });
-    widthAnim.value = withTiming(sliderWidth, { duration: 200 });
+    fadeAnim.value = withTiming(1, { duration: motion.base });
+    widthAnim.value = withTiming(sliderWidth, { duration: motion.base });
   }, [fadeAnim, sliderWidth, widthAnim]);
 
   // Toggle mute state
@@ -64,26 +71,41 @@ export function VolumeSlider({ sliderWidth = 200 }: { sliderWidth?: number }) {
     <View
       onPointerEnter={onVolumeHover}
       onPointerLeave={fadeOut}
-      style={[layout.flex.row, layout.flex.alignCenter, { height: 50 }]}
+      onFocus={onVolumeHover}
+      onBlur={fadeOut}
+      style={[
+        expandLeft ? { flexDirection: "row-reverse" } : layout.flex.row,
+        layout.flex.alignCenter,
+        { height: touchTargets.minimum },
+      ]}
     >
-      <Pressable
-        accessibilityRole="button"
+      <IconButton
         accessibilityLabel={muted ? "Unmute" : "Mute"}
         onPress={handleMuteToggle}
-        style={[p[2], r[1]]}
+        style={{
+          width: touchTargets.minimum,
+          height: touchTargets.minimum,
+        }}
       >
-        <VolumeIcon size={20} color="white" />
-      </Pressable>
+        <VolumeIcon size={spacing[6]} color={colors.white} />
+      </IconButton>
 
-      <Animated.View style={[{ height: 30 }, animatedStyle]}>
+      <Animated.View
+        style={[
+          { height: touchTargets.minimum, overflow: "hidden" },
+          animatedStyle,
+        ]}
+      >
         <Slider.Root
           style={{
             position: "relative",
             display: "flex",
+            flexDirection: "row",
             alignItems: "center",
             flex: 1,
-            width: sliderWidth,
-            height: 20,
+            width: sliderWidth - spacing[4],
+            marginHorizontal: spacing[2],
+            height: touchTargets.minimum,
           }}
           value={sliderValue}
           min={0}
@@ -97,14 +119,14 @@ export function VolumeSlider({ sliderWidth = 200 }: { sliderWidth?: number }) {
             } else {
               setMuted(false);
             }
-            scheduleFadeOut();
           }}
-          asChild
         >
           <Slider.Track
+            testID="player-volume-track"
             style={{
-              flexGrow: 1,
-              height: 30,
+              height: spacing[1],
+              borderRadius: borderRadius.full,
+              backgroundColor: textAlphas.dark[4],
               position: "relative",
               flex: 1,
             }}
@@ -112,26 +134,21 @@ export function VolumeSlider({ sliderWidth = 200 }: { sliderWidth?: number }) {
             <Slider.Range
               style={{
                 position: "absolute",
-                backgroundColor: "white",
-                borderRadius: 999,
-                height: 3,
-                flex: 1,
-                width: "100%",
-                transform: [{ translateY: 14 }],
-              }}
-            />
-            <Slider.Thumb
-              style={{
-                position: "absolute",
-                width: 16,
-                height: 16,
-                borderRadius: 8,
-                backgroundColor: "white",
-                boxShadow: `0 2px 10px ${scrims.light}`,
-                transform: [{ translateX: -8 }, { translateY: 7 }],
+                backgroundColor: colors.white,
+                borderRadius: borderRadius.full,
+                height: spacing[1],
               }}
             />
           </Slider.Track>
+          <Slider.Thumb
+            accessibilityLabel="Volume"
+            style={{
+              width: spacing[3],
+              height: spacing[3],
+              borderRadius: borderRadius.full,
+              backgroundColor: colors.white,
+            }}
+          />
         </Slider.Root>
       </Animated.View>
     </View>

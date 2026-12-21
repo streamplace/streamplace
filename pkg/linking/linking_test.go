@@ -47,6 +47,9 @@ func TestGenerateLinkCard(t *testing.T) {
 	u, err := url.Parse("https://stream.place/iame.li")
 	require.NoError(t, err)
 	sp := "https://stream.place"
+	thumbCID := "bafkreiaxufaozkxk63s7feoh2utmqwowmd52conp32yaejzul7rmb4e2tm"
+	c, err := cid.Decode(thumbCID)
+	require.NoError(t, err)
 	ls := &placestream.Livestream{
 		CreatedAt: "2025-03-25T00:39:49.121Z",
 		Post: &comatproto.RepoStrongRef{
@@ -55,6 +58,7 @@ func TestGenerateLinkCard(t *testing.T) {
 		},
 		Title: "Back up! Once again water in the firehose. Link cards if this stays stable",
 		Url:   &sp,
+		Thumb: &glex.Blob{Ref: glex.Link(c), MimeType: "image/jpeg"},
 	}
 	lsv := &placestream.Livestream_LivestreamView{
 		Author: appbsky.ActorDefs_ProfileViewBasic{
@@ -80,6 +84,15 @@ func TestGenerateLinkCard(t *testing.T) {
 		"should identify the streamer as the page author")
 	require.NotContains(t, linkStr, `at:me`,
 		"at:me should be omitted when the linker has no CLI/broadcaster host")
+	require.Contains(t, linkStr, `<meta property="og:image" content="https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:2zmxikig2sj7gqaezl5gntae/`+thumbCID+`@jpeg"/>`,
+		"a live stream's card shows its thumbnail")
+
+	ended := "2025-03-25T02:00:00.000Z"
+	ls.EndedAt = &ended
+	linkCard, err = linker.GenerateStreamerCard(context.Background(), u, lsv, "")
+	require.NoError(t, err)
+	require.Contains(t, string(linkCard), `<meta property="og:image" content="https://stream.place/xrpc/place.stream.live.getProfileCard?id=did:plc:2zmxikig2sj7gqaezl5gntae"/>`,
+		"an ended stream's card falls back to the profile card")
 }
 
 func TestGenerateVideoCard(t *testing.T) {
@@ -112,7 +125,7 @@ func TestGenerateVideoCard(t *testing.T) {
 		Uri:    "at://did:plc:2zmxikig2sj7gqaezl5gntae/place.stream.video/3mms3tfkcxstu",
 	}
 
-	linkCard, err := linker.GenerateVideoCard(context.Background(), u, vv, "")
+	linkCard, err := linker.GenerateVideoCard(context.Background(), u, vv, "", nil)
 	require.NoError(t, err)
 	linkStr := string(linkCard)
 	require.True(t, strings.Contains(linkStr, "iame.li"), "should contain the author handle")
@@ -264,7 +277,7 @@ func TestCardTemplates(t *testing.T) {
 		Uri:    "at://did:plc:ada/place.stream.video/3mms3tfkcxstu",
 	}
 	vu, _ := url.Parse("https://example.com/ada.example/video/3mms3tfkcxstu")
-	out, err = linker.GenerateVideoCard(ctx, vu, vv, "")
+	out, err = linker.GenerateVideoCard(ctx, vu, vv, "", nil)
 	require.NoError(t, err)
 	page = string(out)
 	require.Contains(t, page, `<meta property="og:title" content="Ada Lovelace on X play"/>`)
@@ -272,7 +285,7 @@ func TestCardTemplates(t *testing.T) {
 	require.Contains(t, page, "<title>Lab replay</title>")
 
 	video.Title = "  "
-	out, err = linker.GenerateVideoCard(ctx, vu, vv, "")
+	out, err = linker.GenerateVideoCard(ctx, vu, vv, "", nil)
 	require.NoError(t, err)
 	require.Contains(t, string(out), "<title>Ada Lovelace on X play</title>", "untitled video: the card title")
 
@@ -305,6 +318,22 @@ func TestCardTemplates(t *testing.T) {
 	page = string(out)
 	require.Contains(t, page, `<meta property="og:title" content="Example Social"/>`)
 	require.Contains(t, page, `<meta property="og:description" content="Trust your feed"/>`)
+}
+
+func TestBootstrapBrandingRejectsCSSInjection(t *testing.T) {
+	ctx := context.Background()
+	sdb, err := statedb.MakeDB(ctx, &config.CLI{DBURL: ":memory:"}, nil, nil)
+	require.NoError(t, err)
+	linker, err := NewLinker(ctx, IndexHTML(t), sdb, &config.CLI{BroadcasterHost: "example.com"})
+	require.NoError(t, err)
+	require.NoError(t, sdb.PutBrandingBlob("did:web:example.com", "backgroundColor", "text/plain", []byte(" #123456 "), nil, nil))
+	require.NoError(t, sdb.PutBrandingBlob("did:web:example.com", "primaryColor", "text/plain", []byte(`</style><script>alert(1)</script>`), nil, nil))
+
+	out, err := linker.GenerateHTML(ctx, &PageConfig{})
+	require.NoError(t, err)
+	require.Contains(t, string(out), "--bootstrap-background:#123456")
+	require.NotContains(t, string(out), "--bootstrap-primary:")
+	require.NotContains(t, string(out), "alert(1)")
 }
 
 // Without the home templates the front page keeps the site's own card.

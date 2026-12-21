@@ -6,6 +6,8 @@ import (
 
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"gorm.io/gorm"
+	"stream.place/streamplace/pkg/atproto/oauthscope"
+	"stream.place/streamplace/pkg/spaces"
 )
 
 func (state *StatefulDB) CreateOAuthSession(id string, session *oatproxy.OAuthSession) error {
@@ -20,7 +22,12 @@ func (state *StatefulDB) LoadOAuthSession(id string) (*oatproxy.OAuthSession, er
 		}
 		return nil, err
 	}
-	if session.Status() != oatproxy.OAuthSessionStateReady || session.Status() != oatproxy.OAuthSessionStateReadyUpstream {
+	if session.Status() != oatproxy.OAuthSessionStateReady && session.Status() != oatproxy.OAuthSessionStateReadyUpstream {
+		return &session, nil
+	}
+	// A delegated session is bound to the station, not the user's actual PDS.
+	// The real PDS remains authoritative in the indexed repo.
+	if state.CLI != nil && state.CLI.UpstreamStation != "" {
 		return &session, nil
 	}
 	r, err := state.model.GetRepo(session.DID)
@@ -28,7 +35,8 @@ func (state *StatefulDB) LoadOAuthSession(id string) (*oatproxy.OAuthSession, er
 		return nil, fmt.Errorf("failed to get repo: %w", err)
 	}
 	if r == nil {
-		return nil, fmt.Errorf("repo not found even though we have a valid session!? repodid=%s", session.DID)
+		// Login is persisted before the asynchronous initial repo sync.
+		return &session, nil
 	}
 	if r.PDS != session.PDSUrl {
 		return nil, fmt.Errorf("pds mismatch (old: %s, new: %s): please log in again", session.PDSUrl, r.PDS)
@@ -63,6 +71,12 @@ func (state *StatefulDB) GetSessionByDID(did string) (*oatproxy.OAuthSession, er
 	return &session, nil
 }
 
+// HasSession reports whether statedb holds a non-revoked OAuth session for did.
+func (state *StatefulDB) HasSession(did string) bool {
+	session, err := state.GetSessionByDID(did)
+	return err == nil && session != nil
+}
+
 // ErrNoSessionWithScope means the user has valid sessions, but none of them
 // was granted the required scope — i.e. they declined those permissions on
 // every device they're logged in on.
@@ -80,9 +94,24 @@ func (state *StatefulDB) GetSessionByDIDWithScope(did string, scope string) (*oa
 		return nil, gorm.ErrRecordNotFound
 	}
 	for i := range sessions {
-		if sessions[i].HasScope(scope) {
+		if oauthscope.SessionGrants(sessions[i].GrantedScope(), scope) {
 			return &sessions[i], nil
 		}
 	}
 	return nil, fmt.Errorf("%w: did=%s scope=%s", ErrNoSessionWithScope, did, scope)
+}
+
+// GetSpaceSession returns the most recently used valid session for the DID
+// that was granted their personal space, or nil when there is none.
+func (state *StatefulDB) GetSpaceSession(did string) (*oatproxy.OAuthSession, error) {
+	var sessions []oatproxy.OAuthSession
+	if err := state.DB.Where("repo_did = ? AND revoked_at IS NULL", did).Order("updated_at DESC").Find(&sessions).Error; err != nil {
+		return nil, err
+	}
+	for i := range sessions {
+		if spaces.Granted(sessions[i].GrantedScope()) {
+			return &sessions[i], nil
+		}
+	}
+	return nil, nil
 }

@@ -21,11 +21,13 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/atproto/oauthscope"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/livecue"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/spmetrics"
 
@@ -62,10 +64,11 @@ func (s *Server) handlePlaceStreamLiveDenyTeleport(ctx context.Context, input *p
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, "Failed to deny teleport")
 	}
 
-	cancelMsg := placestream.Livestream_TeleportCanceled{
-		LexiconTypeID: "place.stream.livestream#teleportCanceled",
-		TeleportUri:   input.Uri,
-		Reason:        "denied",
+	cancelMsg := map[string]any{
+		"$type":       "place.stream.livestream#teleportCanceled",
+		"teleportUri": input.Uri,
+		"cid":         teleport.CID,
+		"reason":      "denied",
 	}
 
 	s.bus.Publish(teleport.RepoDID, cancelMsg)
@@ -255,6 +258,12 @@ func (s *Server) getLiveUsersRanked(ctx context.Context, limit int, userDID stri
 	dids := make([]string, 0, len(scores))
 	for did := range scores {
 		dids = append(dids, did)
+	}
+	if minAge := s.cli.FrontPageMinAge; minAge > 0 && len(dids) > 0 {
+		dids, err = s.frontPageDIDs(ctx, dids, time.Now().UTC().Add(-minAge))
+		if err != nil {
+			return nil, fmt.Errorf("filter front page: %w", err)
+		}
 	}
 	slices.SortStableFunc(dids, func(a, dids_b string) int {
 		sa, sb := scores[a], scores[dids_b]
@@ -537,27 +546,28 @@ func (s *Server) handlePlaceStreamLiveGetRecommendations(ctx context.Context, us
 
 func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body *placestream.LiveStartLivestream_Input) (*placestream.LiveStartLivestream_Output, error) {
 	session, client := oatproxy.GetOAuthSession(ctx)
-	if session != nil {
-		if session.DID != body.Streamer {
-			return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
-		}
-	} else {
-		svc := GetServiceAuth(ctx)
-		if svc == nil {
+	if session == nil {
+		// Without an OAuth session the node writes with the one the streamer
+		// stored here: for the streamer themselves, vouched for by their PDS
+		// (service auth), or for a peer node relaying the call.
+		if caller := GetCaller(ctx); caller != nil {
+			if caller.DID != body.Streamer {
+				return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
+			}
+		} else if GetServiceAuth(ctx) == nil {
 			return nil, echo.NewHTTPError(http.StatusUnauthorized, "you are not authorized")
 		}
-		streamerSession, err := s.statefulDB.GetSessionByDID(body.Streamer)
+		var err error
+		session, client, err = s.storedSessionClient(ctx, body.Streamer)
 		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusInternalServerError, "error getting streamer session", err)
+			return nil, err
 		}
-		if streamerSession == nil {
-			return nil, echo.NewHTTPError(http.StatusNotFound, "streamer session not found")
-		}
-		session = streamerSession
-		client, err = s.op.GetXrpcClient(streamerSession)
-		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusInternalServerError, "error getting streamer client", err)
-		}
+	} else if session.DID != body.Streamer {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "you are not the streamer")
+	}
+
+	if err := s.cli.StreamIsAllowed(session.DID); err != nil {
+		return nil, echo.NewHTTPError(http.StatusForbidden, "user is not allowed to stream on this node")
 	}
 
 	// proxy to the origin node if the streamer is broadcasting elsewhere
@@ -607,7 +617,7 @@ func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body 
 	if livestream.Thumb == nil {
 		// Upload the user's current thumbnail to their PDS as the livestream image.
 		var thumb *glex.Blob
-		thumbData, err := os.ReadFile(s.cli.ThumbnailFilePath(session.DID))
+		thumbData, err := os.ReadFile(s.cli.LatestThumbnailFilePath(session.DID))
 		if err != nil {
 			log.Error(ctx, "failed to read thumbnail file", "err", err)
 		} else {
@@ -629,8 +639,8 @@ func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body 
 	}
 
 	handle := session.DID
-	if repo != nil && repo.Handle != "" {
-		handle = repo.Handle
+	if repo != nil {
+		handle = model.HandleOrDID(repo.Handle, session.DID)
 	}
 
 	canonicalUrl := fmt.Sprintf("https://%s/%s", s.cli.BroadcasterHost, handle)
@@ -639,7 +649,7 @@ func (s *Server) handlePlaceStreamLiveStartLivestream(ctx context.Context, body 
 	}
 
 	createPost := body.CreateBlueskyPost == nil || *body.CreateBlueskyPost
-	if createPost && !session.HasScope(atproto.ScopeBskyPostCreate) {
+	if createPost && !oauthscope.SessionGrants(session.GrantedScope(), atproto.ScopeBskyPostCreate) {
 		log.Debug(ctx, "session was not granted Bluesky post permissions, skipping go-live post", "did", session.DID)
 		createPost = false
 	}
@@ -792,11 +802,19 @@ func (s *Server) endPriorLivestream(ctx context.Context, repoDID string, client 
 
 func (s *Server) handlePlaceStreamLiveStopLivestream(ctx context.Context, body *placestream.LiveStopLivestream_Input) (*placestream.LiveStopLivestream_Output, error) {
 	now := time.Now().UTC().Format(util.ISO8601)
-	session, _ := oatproxy.GetOAuthSession(ctx)
-
-	_, client := oatproxy.GetOAuthSession(ctx)
-	if client == nil {
-		return nil, echo.NewHTTPError(http.StatusUnauthorized, "oauth session required to stop livestream")
+	session, client := oatproxy.GetOAuthSession(ctx)
+	if session == nil {
+		// A caller vouched for by its PDS stops its own stream with the
+		// session it stored here.
+		caller := GetCaller(ctx)
+		if caller == nil {
+			return nil, echo.NewHTTPError(http.StatusUnauthorized, "you are not authorized")
+		}
+		var err error
+		session, client, err = s.storedSessionClient(ctx, caller.DID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	livestream, err := s.model.GetLatestLivestreamForRepo(session.DID)

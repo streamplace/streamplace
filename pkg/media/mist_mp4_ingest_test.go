@@ -11,12 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/crypto/signers"
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/ingestframe"
+	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/test/remote"
 )
@@ -25,17 +26,17 @@ import (
 // isolated ingest worker and returns how many signed canonical segments it
 // emitted. The worker watchdog is shortened so a wedged pipeline returns
 // promptly instead of hanging the test (override via SP_TEST_WATCHDOG to e.g.
-// park a wedge for a stack dump). With transcode=true the node keys are
-// supplied so the worker completes to dual-codec, as production does.
-func runMP4ThroughIngestWorker(t *testing.T, mp4 []byte, transcode bool) (int, error) {
-	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4, transcode)
+// park a wedge for a stack dump). The worker completes single-codec audio to
+// dual-codec, as production does.
+func runMP4ThroughIngestWorker(t *testing.T, mp4 []byte) (int, error) {
+	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4)
 	return len(segs), err
 }
 
 // runMP4ThroughIngestWorkerSegments is runMP4ThroughIngestWorker returning the
 // raw segment payloads, for tests that validate the emitted segments rather
 // than just count them.
-func runMP4ThroughIngestWorkerSegments(t *testing.T, mp4 []byte, transcode bool) ([][]byte, error) {
+func runMP4ThroughIngestWorkerSegments(t *testing.T, mp4 []byte) ([][]byte, error) {
 	t.Helper()
 	old := ingestWorkerWatchdog
 	ingestWorkerWatchdog = 10 * time.Second
@@ -58,10 +59,6 @@ func runMP4ThroughIngestWorkerSegments(t *testing.T, mp4 []byte, transcode bool)
 		CertPEM:         ms.Cert,
 		Manifest:        manifest,
 		BroadcasterHost: "test.example.com",
-	}
-	if transcode {
-		cfg.NodeCertPEM = ms.Cert
-		cfg.NodeKeyPEM = keyPEM
 	}
 
 	var buf bytes.Buffer
@@ -87,20 +84,21 @@ func runMP4ThroughIngestWorkerSegments(t *testing.T, mp4 []byte, transcode bool)
 func runSynthPipeline(t *testing.T, ctx context.Context, desc string) []byte {
 	t.Helper()
 	gstinit.InitGST()
-	pipeline, err := gst.NewPipelineFromString(desc)
+	launched, err := gst.ParseLaunch(desc)
 	require.NoError(t, err)
+	pipeline := launched.(gst.Pipeline)
 
-	sinkEle, err := pipeline.GetElementByName("sink")
-	require.NoError(t, err)
+	sinkEle := pipeline.GetByName("sink")
+	require.NotNil(t, sinkEle)
 	var buf bytes.Buffer
-	app.SinkFromElement(sinkEle).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: WriterNewSample(ctx, &buf),
+	sinkEle.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: WriterNewSample(ctx, &buf),
 	})
 
 	busErr := make(chan error, 1)
 	go func() { busErr <- HandleBusMessages(ctx, pipeline) }()
-	require.NoError(t, pipeline.SetState(gst.StatePlaying))
-	defer func() { _ = pipeline.SetState(gst.StateNull) }()
+	require.NotEqual(t, gst.StateChangeFailure, pipeline.SetState(gst.StatePlaying))
+	defer func() { pipeline.SetState(gst.StateNull) }()
 	require.NoError(t, <-busErr, "synthesize test stream")
 	require.NotEmpty(t, buf.Bytes())
 	return buf.Bytes()
@@ -136,7 +134,7 @@ func TestMP4IngestSparseVideoNoWedge(t *testing.T) {
 	ctx := context.Background()
 	mp4 := makeSparseVideoAACFMP4(t, ctx, 12)
 
-	segs, err := runMP4ThroughIngestWorker(t, mp4, false)
+	segs, err := runMP4ThroughIngestWorker(t, mp4)
 	require.NoError(t, err, "sparse-video stream ingests cleanly (wedge → watchdog → context canceled)")
 	// 12s of 2s-apart keyframes ≈ 6 GoPs; wedging yields 0-1 segments.
 	require.GreaterOrEqual(t, segs, 4, "sparse-video stream emits its segments")
@@ -162,26 +160,27 @@ func videoPTSDTSOffsets(t *testing.T, ctx context.Context, segment []byte) []tim
 		"demux.video_0 ! queue ! h264parse ! appsink name=sink sync=false",
 		"demux.audio_0 ! queue ! fakesink sync=false",
 	}, "\n")
-	pipeline, err := gst.NewPipelineFromString(desc)
+	launched, err := gst.ParseLaunch(desc)
 	require.NoError(t, err)
+	pipeline := launched.(gst.Pipeline)
 
-	srcEle, err := pipeline.GetElementByName("src")
-	require.NoError(t, err)
-	app.SrcFromElement(srcEle).SetCallbacks(&app.SourceCallbacks{
-		NeedDataFunc: ReaderNeedDataIncremental(ctx, bytes.NewReader(flat.Bytes())),
+	srcEle := pipeline.GetByName("src")
+	require.NotNil(t, srcEle)
+	srcEle.(app.AppSrc).SetCallbacks(&app.AppSrcCallbacks{
+		NeedData: ReaderNeedDataIncremental(ctx, bytes.NewReader(flat.Bytes())),
 	})
 
-	sinkEle, err := pipeline.GetElementByName("sink")
-	require.NoError(t, err)
+	sinkEle := pipeline.GetByName("sink")
+	require.NotNil(t, sinkEle)
 	var offsets []time.Duration
-	app.SinkFromElement(sinkEle).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: func(sink *app.Sink) gst.FlowReturn {
+	sinkEle.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: func(sink app.AppSink) gst.FlowReturn {
 			sample := sink.PullSample()
 			if sample == nil {
 				return gst.FlowEOS
 			}
 			buf := sample.GetBuffer()
-			pts, dts := buf.PresentationTimestamp(), buf.DecodingTimestamp()
+			pts, dts := buf.PTS(), buf.DTS()
 			if pts != gst.ClockTimeNone && dts != gst.ClockTimeNone {
 				offsets = append(offsets, time.Duration(int64(pts)-int64(dts)))
 			}
@@ -191,8 +190,8 @@ func videoPTSDTSOffsets(t *testing.T, ctx context.Context, segment []byte) []tim
 
 	busErr := make(chan error, 1)
 	go func() { busErr <- HandleBusMessages(ctx, pipeline) }()
-	require.NoError(t, pipeline.SetState(gst.StatePlaying))
-	defer func() { _ = pipeline.SetState(gst.StateNull) }()
+	require.NotEqual(t, gst.StateChangeFailure, pipeline.SetState(gst.StatePlaying))
+	defer func() { pipeline.SetState(gst.StateNull) }()
 	require.NoError(t, <-busErr, "demux flat-wrapped segment")
 	require.NotEmpty(t, offsets, "segment has video samples with timestamps")
 	return offsets
@@ -211,7 +210,7 @@ func TestMP4IngestMistRealSample(t *testing.T) {
 	mp4, err := os.ReadFile(remote.RemoteFixture("ee4d7f8f9b267ba8229314162ef268186048f91ac4242b13fce3f5ee955b97ae/mist-vt-720p.mp4"))
 	require.NoError(t, err)
 
-	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4, false)
+	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4)
 	require.NoError(t, err, "real Mist fMP4 capture ingests cleanly")
 	require.GreaterOrEqual(t, len(segs), 3, "capture emits its segments")
 
@@ -257,7 +256,7 @@ func TestMP4IngestBFramesValidate(t *testing.T) {
 	ctx := context.Background()
 	mp4 := makeBFrameAACFMP4(t, ctx, 8)
 
-	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4, false)
+	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4)
 	require.NoError(t, err, "B-frame stream ingests cleanly")
 	require.GreaterOrEqual(t, len(segs), 6, "B-frame stream emits its segments")
 
@@ -283,13 +282,31 @@ func TestMP4IngestBFramesValidate(t *testing.T) {
 	t.Logf("B-frame stream: %d segments, all validated", len(segs))
 }
 
+// TestMP4IngestAV1Validate: an AV1 + AAC fMP4 (an Enhanced-RTMP AV1 push
+// through MistServer) ingests through the demux path, parsed by av1parse, and
+// every segment validates as the AV1 it is.
+func TestMP4IngestAV1Validate(t *testing.T) {
+	ctx := context.Background()
+	mp4, err := os.ReadFile(getFixture("av1-aac-frag.mp4"))
+	require.NoError(t, err)
+
+	segs, err := runMP4ThroughIngestWorkerSegments(t, mp4)
+	require.NoError(t, err, "AV1 stream ingests cleanly")
+	require.GreaterOrEqual(t, len(segs), 2, "a 2s stream with 1s GoPs signs into several segments")
+	for i, seg := range segs {
+		res, err := ValidateMP4Media(ctx, seg)
+		require.NoError(t, err, "segment %d validates", i)
+		require.Equal(t, []*localdb.SegmentMediadataVideo{{Codec: "av1", Width: 320, Height: 240, FPSNum: 30, FPSDen: 1}}, res.MediaData.Video, "segment %d", i)
+	}
+}
+
 // TestMP4IngestRejectsMatroskaWithDiagnosis: an MKV stream landing on the
 // fMP4 ingest (a MistServer still running the legacy MKVExec process config)
 // must fail immediately with a message that names the actual problem — not a
 // generic qtdemux parse error on an endless Mist-side restart loop.
 func TestMP4IngestRejectsMatroskaWithDiagnosis(t *testing.T) {
 	mkvish := append(append([]byte{}, matroskaMagic...), make([]byte, 1024)...)
-	_, err := runMP4ThroughIngestWorker(t, mkvish, false)
+	_, err := runMP4ThroughIngestWorker(t, mkvish)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "Matroska")
 	require.Contains(t, err.Error(), "MKVExec")

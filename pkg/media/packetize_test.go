@@ -12,13 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
+	"github.com/go-gst/go-glib/pkg/glib/v2"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/gstinit"
+	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/test/remote"
 )
 
@@ -73,9 +75,44 @@ func innerTestPacketize(t *testing.T, filename string, expectedVideo int, expect
 	packet, err := Packetize(context.Background(), &config.CLI{}, testSeg)
 	require.NoError(t, err)
 	require.NotNil(t, packet)
-	require.Equal(t, expectedVideo, len(packet.Video))
+	require.Equal(t, expectedVideo, len(packet.VideoSamples(VideoH264.MimeType)))
 	require.Equal(t, expectedAudio, len(packet.Audio))
 	require.Equal(t, expectedDuration, packet.Duration)
+}
+
+// A segment with AV1 and H.264 video packetizes both, the source (the first
+// track, AV1) first, so each WebRTC viewer can get the one its offer takes,
+// each under the rendition name it plays by.
+func TestPacketizeMultiVideo(t *testing.T) {
+	withNoGSTLeaks(t, func() {
+		// AV1 640x360 track 1, H.264 426x240 track 2, 1 s GoPs at 30 fps.
+		flat, err := os.ReadFile(getFixture("av1-h264-opus.mp4"))
+		require.NoError(t, err)
+		multi, err := muxl.RunMuxlCanonicalize(context.Background(), flat, nil)
+		require.NoError(t, err)
+		packet, err := Packetize(context.Background(), &config.CLI{}, &bus.Seg{Muxl: multi})
+		require.NoError(t, err)
+		require.Len(t, packet.Video, 2)
+		require.Equal(t, VideoAV1.MimeType, packet.Video[0].MimeType)
+		require.Equal(t, VideoH264.MimeType, packet.Video[1].MimeType)
+		require.Equal(t, []string{"360p", "240p"}, []string{packet.Video[0].Name, packet.Video[1].Name})
+		av1, h264 := packet.Video[0].Samples, packet.Video[1].Samples
+		require.Len(t, av1, 30)
+		require.Len(t, h264, 30)
+		require.True(t, VideoAV1.IsKeyframe(av1[0].Data))
+		require.True(t, tuHasOBU(av1[0].Data, obuSequenceHeader), "a joining decoder needs the sequence header")
+		require.True(t, VideoH264.IsKeyframe(h264[0].Data))
+		require.NotEmpty(t, packet.Audio)
+	})
+}
+
+// The sequence header Packetize puts in an AV1 key frame that lacks one
+// comes out of the av1C codec_data whole: header, size and payload.
+func TestAV1ConfigSequenceHeader(t *testing.T) {
+	gstinit.InitGST()
+	caps := gst.CapsFromString("video/x-av1,codec_data=(buffer)81000c000a0b000000043cffbc02f80040")
+	require.Equal(t, []byte{0x0a, 0x0b, 0x00, 0x00, 0x00, 0x04, 0x3c, 0xff, 0xbc, 0x02, 0xf8, 0x00, 0x40}, av1ConfigSequenceHeader(caps))
+	require.Nil(t, av1ConfigSequenceHeader(gst.CapsFromString("video/x-av1")))
 }
 
 // captionSEINAL builds a minimal valid closed-caption SEI NAL (payload_type 4,
@@ -119,13 +156,14 @@ func makeTrailingCaptionSEIFlatMP4(t *testing.T, ctx context.Context, frames, se
 	}
 	aus := []au{}
 	var vcaps *gst.Caps
-	encPipeline, err := gst.NewPipelineFromString(fmt.Sprintf(
+	encElem, err := gst.ParseLaunch(fmt.Sprintf(
 		"videotestsrc num-buffers=%d ! video/x-raw,width=320,height=240,framerate=30/1 ! x264enc tune=zerolatency speed-preset=ultrafast key-int-max=30 ! h264parse ! video/x-h264,stream-format=avc,alignment=au ! appsink name=sink", frames))
 	require.NoError(t, err)
-	sinkEle, err := encPipeline.GetElementByName("sink")
-	require.NoError(t, err)
-	app.SinkFromElement(sinkEle).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: func(sink *app.Sink) gst.FlowReturn {
+	encPipeline := encElem.(gst.Pipeline)
+	sinkEle := encPipeline.GetByName("sink")
+	require.NotNil(t, sinkEle)
+	sinkEle.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: func(sink app.AppSink) gst.FlowReturn {
 			sample := sink.PullSample()
 			if sample == nil {
 				return gst.FlowEOS
@@ -134,19 +172,23 @@ func makeTrailingCaptionSEIFlatMP4(t *testing.T, ctx context.Context, frames, se
 				vcaps = sample.GetCaps()
 			}
 			buffer := sample.GetBuffer()
+			data, err := copyBufferData(buffer)
+			if err != nil {
+				return gst.FlowError
+			}
 			aus = append(aus, au{
-				data: append([]byte{}, buffer.Bytes()...),
-				pts:  gst.ClockTime(buffer.PresentationTimestamp()),
-				dur:  gst.ClockTime(buffer.Duration()),
+				data: data,
+				pts:  buffer.PTS(),
+				dur:  buffer.Duration(),
 			})
 			return gst.FlowOK
 		},
 	})
 	busErr := make(chan error, 1)
 	go func() { busErr <- HandleBusMessages(ctx, encPipeline) }()
-	require.NoError(t, encPipeline.SetState(gst.StatePlaying))
+	require.NotEqual(t, gst.StateChangeFailure, encPipeline.SetState(gst.StatePlaying))
 	require.NoError(t, <-busErr)
-	require.NoError(t, encPipeline.SetState(gst.StateNull))
+	require.NotEqual(t, gst.StateChangeFailure, encPipeline.SetState(gst.StateNull))
 	require.Len(t, aus, frames)
 	require.NotNil(t, vcaps)
 
@@ -181,41 +223,42 @@ func makeTrailingCaptionSEIFlatMP4(t *testing.T, ctx context.Context, frames, se
 	// Pad names are explicit: the appsrc's caps aren't known at parse time, so
 	// without them gst-parse guesses which mux request pad to link (and
 	// guesses wrong).
-	muxPipeline, err := gst.NewPipelineFromString(strings.Join([]string{
+	muxElem, err := gst.ParseLaunch(strings.Join([]string{
 		"mp4mux name=mux fragment-duration=500 ! appsink name=sink",
 		"appsrc name=vsrc format=time ! mux.video_0",
 		fmt.Sprintf("audiotestsrc num-buffers=%d samplesperbuffer=1024 ! audio/x-raw,rate=48000,channels=2 ! audioconvert ! opusenc ! mux.audio_0", audioBuffers),
 	}, "\n"))
 	require.NoError(t, err)
-	vsrcEle, err := muxPipeline.GetElementByName("vsrc")
-	require.NoError(t, err)
-	require.NoError(t, vsrcEle.SetProperty("caps", vcaps))
+	muxPipeline := muxElem.(gst.Pipeline)
+	vsrcEle := muxPipeline.GetByName("vsrc")
+	require.NotNil(t, vsrcEle)
+	vsrcEle.SetObjectProperty("caps", vcaps)
 	idx := 0
-	app.SrcFromElement(vsrcEle).SetCallbacks(&app.SourceCallbacks{
-		NeedDataFunc: func(self *app.Source, _ uint) {
+	vsrcEle.(app.AppSrc).SetCallbacks(&app.AppSrcCallbacks{
+		NeedData: func(self app.AppSrc, _ uint) {
 			if idx >= len(aus) {
-				self.EndStream()
+				self.EndOfStream()
 				return
 			}
 			a := aus[idx]
 			idx++
-			buffer := gst.NewBufferFromBytes(a.data)
-			buffer.SetPresentationTimestamp(a.pts)
+			buffer := gst.NewBufferWrappedBytes(glib.NewBytes(a.data))
+			buffer.SetPTS(a.pts)
 			buffer.SetDuration(a.dur)
 			self.PushBuffer(buffer)
 		},
 	})
-	outSinkEle, err := muxPipeline.GetElementByName("sink")
-	require.NoError(t, err)
+	outSinkEle := muxPipeline.GetByName("sink")
+	require.NotNil(t, outSinkEle)
 	var out bytes.Buffer
-	app.SinkFromElement(outSinkEle).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: WriterNewSample(ctx, &out),
+	outSinkEle.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: WriterNewSample(ctx, &out),
 	})
 	busErr2 := make(chan error, 1)
 	go func() { busErr2 <- HandleBusMessages(ctx, muxPipeline) }()
-	require.NoError(t, muxPipeline.SetState(gst.StatePlaying))
+	require.NotEqual(t, gst.StateChangeFailure, muxPipeline.SetState(gst.StatePlaying))
 	require.NoError(t, <-busErr2)
-	require.NoError(t, muxPipeline.SetState(gst.StateNull))
+	require.NotEqual(t, gst.StateChangeFailure, muxPipeline.SetState(gst.StateNull))
 	require.NotEmpty(t, out.Bytes())
 	return out.Bytes(), seiCount
 }
@@ -263,15 +306,16 @@ func TestPacketizeTrailingCaptionSEI(t *testing.T) {
 
 		// Exactly one output sample per input frame — caption SEIs must not
 		// become frames of their own.
-		require.Equal(t, frames, len(packet.Video))
+		video := packet.VideoSamples(VideoH264.MimeType)
+		require.Equal(t, frames, len(video))
 		totalSEIs := 0
-		for i, v := range packet.Video {
+		for i, v := range video {
 			require.True(t, hasVideoSlice(v.Data), "video sample %d has no picture", i)
 			totalSEIs += countCaptionSEIs(v.Data)
 			// Real per-sample timing: ~33ms at 30fps, no sample burned by a
 			// zero-length caption "frame". The last sample is exempt — it
 			// stretches to cover the (audio-derived) segment end.
-			if i < len(packet.Video)-1 {
+			if i < len(video)-1 {
 				require.InDelta(t, 33*time.Millisecond, v.Duration, float64(10*time.Millisecond),
 					"video sample %d duration", i)
 			}
@@ -357,7 +401,7 @@ func TestPacketizeSingleTrackSegment(t *testing.T) {
 				"videotestsrc num-buffers=30 ! video/x-raw,width=320,height=240,framerate=30/1 ! x264enc tune=zerolatency speed-preset=ultrafast ! h264parse ! mp4mux fragment-duration=500 ! appsink name=sink")
 			packet, err := Packetize(context.Background(), &config.CLI{}, &bus.Seg{Data: flat})
 			require.NoError(t, err)
-			require.Equal(t, 30, len(packet.Video))
+			require.Equal(t, 30, len(packet.VideoSamples(VideoH264.MimeType)))
 			require.Empty(t, packet.Audio)
 			// Duration falls back to the video span when there's no audio to
 			// derive it from — the sender's latency accounting needs the time

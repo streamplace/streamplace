@@ -1,6 +1,7 @@
 import type { LivestreamStore } from "@streamplace/core";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { place } from "streamplace";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Player } from "../../components/player/player";
@@ -31,17 +32,19 @@ function writeDanmuPreference(enabled: boolean) {
   }
 }
 
-type Segment = { width: number; height: number } | null;
+type Videos = place.stream.segment.Video[] | null;
 type Problem = { code: string; severity: string; message: string };
 
 export function VideoSection({
   store,
   user,
   liveness,
+  overlay,
 }: {
   store: LivestreamStore;
   user: string;
   liveness: Liveness;
+  overlay?: ReactNode;
 }) {
   const [showDanmu, setShowDanmu] = useState(readDanmuPreference);
 
@@ -82,7 +85,8 @@ export function VideoSection({
     <VideoSectionInner
       user={user}
       liveness={liveness}
-      segment={state.segment?.video?.at(0) ?? null}
+      videos={state.segment?.video ?? null}
+      contentWarnings={state.segment?.contentWarnings?.warnings ?? []}
       problems={state.problems}
       playlistUrl={playlistUrl}
       thumbnailUrl={thumbnailUrl}
@@ -94,6 +98,7 @@ export function VideoSection({
       danmuLaneCount={danmuLaneCount}
       danmuMaxMessages={danmuMaxMessages}
       isStreamer={isStreamer}
+      overlay={overlay}
     />
   );
 }
@@ -105,7 +110,8 @@ export function VideoSection({
 export function VideoSectionInner({
   user,
   liveness,
-  segment,
+  videos,
+  contentWarnings = [],
   problems,
   playlistUrl,
   thumbnailUrl,
@@ -119,10 +125,13 @@ export function VideoSectionInner({
   danmuLaneCount = 12,
   danmuMaxMessages = 50,
   isStreamer = false,
+  overlay,
 }: {
   user: string;
   liveness: Liveness;
-  segment: Segment;
+  /** The latest segment's video tracks, the source first. */
+  videos: Videos;
+  contentWarnings?: string[];
   problems: Problem[];
   playlistUrl: string;
   thumbnailUrl: string;
@@ -137,6 +146,7 @@ export function VideoSectionInner({
   danmuLaneCount?: number;
   danmuMaxMessages?: number;
   isStreamer?: boolean;
+  overlay?: ReactNode;
 }) {
   const { t } = useTranslation("common");
   const { theatre } = useFullscreen();
@@ -146,7 +156,8 @@ export function VideoSectionInner({
   const showPlayer = !neverLive && !offline;
 
   // calculate seg ratio for poster aspect ratio correction
-  const segRatio = segment ? segment.width / segment.height : 16 / 9;
+  const source = videos?.[0];
+  const segRatio = source ? source.width / source.height : 16 / 9;
 
   return (
     <div
@@ -189,24 +200,29 @@ export function VideoSectionInner({
                     ? { streamer: user, store: store ?? undefined }
                     : { video: new URL(playlistUrl).searchParams.get("uri")! }
                 }
+                videos={videos}
                 poster={thumbnailUrl}
                 active
                 mode={mode}
+                contentWarnings={contentWarnings}
                 startTime={startTime}
                 showDanmu={showDanmu}
                 onShowDanmuChange={onShowDanmuChange}
                 onError={(message) => captureError(message, { user, mode })}
-                danmuOverlay={
-                  store ? (
-                    <DanmuOverlay
-                      store={store}
-                      enabled={showDanmu && showPlayer}
-                      opacity={danmuOpacity}
-                      speed={danmuSpeed}
-                      laneCount={danmuLaneCount}
-                      maxMessages={danmuMaxMessages}
-                    />
-                  ) : undefined
+                overlay={
+                  <>
+                    {store && (
+                      <DanmuOverlay
+                        store={store}
+                        enabled={showDanmu && showPlayer}
+                        opacity={danmuOpacity}
+                        speed={danmuSpeed}
+                        laneCount={danmuLaneCount}
+                        maxMessages={danmuMaxMessages}
+                      />
+                    )}
+                    {overlay}
+                  </>
                 }
               />
             </div>
@@ -231,6 +247,7 @@ export function VideoSectionInner({
         )}
 
         {neverLive && <UserOffline user={user} />}
+        {!showPlayer && overlay}
 
         {showPlayer &&
           isStreamer &&

@@ -18,7 +18,7 @@ import (
 
 	"github.com/juju/ratelimit"
 	"github.com/julienschmidt/httprouter"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	sloghttp "github.com/samber/slog-http"
 	"stream.place/streamplace/pkg/errors"
@@ -30,6 +30,7 @@ import (
 	notificationpkg "stream.place/streamplace/pkg/notifications"
 	"stream.place/streamplace/pkg/rtcrec"
 	v0 "stream.place/streamplace/pkg/schema/v0"
+	"stream.place/streamplace/pkg/vod"
 )
 
 func (a *StreamplaceAPI) ServeInternalHTTP(ctx context.Context) error {
@@ -94,6 +95,11 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 	triggerCollection := misttriggers.NewMistCallbackHandlersCollection(a.CLI, broker)
 	router.POST("/mist-trigger", triggerCollection.Trigger())
 	router.HandlerFunc("GET", "/healthz", a.HandleHealthz(ctx))
+	router.HandlerFunc("POST", "/api/ingest/client-configuration", a.HandleClientConfiguration(ctx))
+	router.POST("/api/ingest/fmp4/:key", a.HandleFMP4Ingest(ctx))
+	router.HandlerFunc("GET", "/api/desktop/obs-stop-on-teleport", a.handleOBSStopOnTeleportSetting)
+	router.HandlerFunc("PUT", "/api/desktop/obs-stop-on-teleport", a.handleOBSStopOnTeleportSetting)
+	router.HandlerFunc("POST", "/api/desktop/obs-teleport-stop", a.handleOBSTeleportStop)
 
 	// Add pprof handlers
 	router.HandlerFunc("GET", "/debug/pprof/", pprof.Index)
@@ -116,9 +122,8 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 	// Pull a VOD blob from another Streamplace node into our playback
 	// store and attest to it via place.stream.media.origin.
 	router.POST("/vod-transfer", a.HandleVODTransfer(ctx))
-	// Rebuild the local media.origin index from our own server repo, for
-	// blobs we host but never indexed (a dropped firehose event, or a
-	// --secure node whose self-subscription never connected).
+	// Rebuild the local media.origin index from the server repo. With
+	// recover=true, also restore missing origins for stored, indexed VODs.
 	router.POST("/reindex-origins", a.HandleReindexOrigins(ctx))
 
 	router.Handler("GET", "/metrics", promhttp.Handler())
@@ -201,54 +206,7 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 			}
 		}
 
-		reqCtx = log.WithLogValues(reqCtx, "streamer", mediaSigner.Streamer())
-
-		err = a.checkBanned(reqCtx, mediaSigner.Streamer())
-		if err != nil {
-			errors.WriteHTTPUnauthorized(w, err.Error(), err)
-			return
-		}
-
-		if a.CLI.IsolatedIngest {
-			// Zero-downtime path: hijack the authed push connection and hand it to a
-			// DETACHED worker that owns the connection (so it survives a main
-			// restart) and serves signed segments back over its socket.
-			if hj, ok := w.(http.Hijacker); ok {
-				conn, bufrw, herr := hj.Hijack()
-				if herr != nil {
-					log.Error(reqCtx, "ingest hijack failed", "error", herr)
-					return
-				}
-				var prebuf []byte
-				if n := bufrw.Reader.Buffered(); n > 0 {
-					prebuf = make([]byte, n)
-					_, _ = io.ReadFull(bufrw.Reader, prebuf)
-				}
-				chunked := len(httpReq.TransferEncoding) > 0 && httpReq.TransferEncoding[0] == "chunked"
-				if derr := a.MediaManager.MP4IngestDetached(reqCtx, conn, prebuf, chunked, mediaSigner); derr != nil {
-					log.Log(reqCtx, "isolated stream ended", "error", derr)
-				}
-				return // connection hijacked; the HTTP response is ours now
-			}
-			// The isolated path needs a hijackable HTTP/1.1 connection (which the
-			// real /live clients — the `streamplace live` CLI and tests pushing
-			// over localhost — always are; the Mist ingest itself now arrives via
-			// MistPullIngest, not this route). We don't support a non-hijack
-			// fallback: it couldn't receive mid-stream manifest updates and would
-			// stay stuck pre-live, so refuse. Such a client can use WHIP instead.
-			log.Error(reqCtx, "isolated ingest requires a hijackable HTTP/1.1 connection; refusing push")
-			errors.WriteHTTPInternalServerError(w, "isolated ingest requires a hijackable HTTP/1.1 connection; use WHIP", fmt.Errorf("connection is not hijackable"))
-			return
-		} else {
-			err = a.MediaManager.MP4Ingest(reqCtx, r, mediaSigner)
-		}
-
-		if err != nil {
-			log.Log(reqCtx, "stream error", "error", err)
-			errors.WriteHTTPInternalServerError(w, "stream error", err)
-			return
-		}
-		log.Log(reqCtx, "stream success", "url", httpReq.URL.String())
+		a.ingestFMP4Push(w, httpReq, r, mediaSigner, "")
 	}
 
 	// route to accept an incoming fragmented-MP4 stream (the `streamplace live`
@@ -542,18 +500,30 @@ func (a *StreamplaceAPI) InternalHandler(ctx context.Context) (http.Handler, err
 			}
 			secs = parsedSecs
 		}
-		after := time.Now().Add(-time.Duration(secs) * time.Second)
-		w.Header().Set("Content-Type", "video/mp4")
-		err = a.MediaManager.ClipUser(ctx, user, w, nil, &after)
+		now := time.Now()
+		clip, err := vod.FindClip(ctx, a.StatefulDB, a.PlaybackStore, a.MediaManager, user, now.Add(-time.Duration(secs)*time.Second), now, true)
 		if err != nil {
 			errors.WriteHTTPInternalServerError(w, "unable to clip user", err)
 			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		if err := clip.WriteMP4(ctx, w); err != nil {
+			log.Error(ctx, "error writing clip", "error", err)
 		}
 	})
 
 	handler := sloghttp.Recovery(router)
 	if log.Level(4) {
-		handler = sloghttp.New(slog.Default())(handler)
+		logged := sloghttp.New(slog.Default())(handler)
+		raw := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Preserve hijacking and keep real stream keys out of request logs.
+			if strings.HasPrefix(r.URL.Path, "/api/ingest/fmp4/") {
+				raw.ServeHTTP(w, r)
+				return
+			}
+			logged.ServeHTTP(w, r)
+		})
 	}
 	return handler, nil
 }

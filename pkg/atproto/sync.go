@@ -45,6 +45,9 @@ type moderationPermissionViewEvent struct {
 // (bus fanout, notification tasks) has to be skipped when nothing changed. The
 // model layer signals that with [model.ErrAlreadyIndexed]; see pkg/model/indexed.go.
 func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userDID string, rkey syntax.RecordKey, recCBOR *[]byte, cid string, collection syntax.NSID, isUpdate bool, isFirstSync bool, repoRev string) error {
+	if _, err := atsync.indexingDID(ctx, userDID); err != nil {
+		return err
+	}
 	ctx = log.WithLogValues(ctx, "func", "handleCreateUpdate", "userDID", userDID, "rkey", rkey.String(), "cid", cid, "collection", collection.String())
 	now := time.Now()
 	r, err := atsync.Model.GetRepo(userDID)
@@ -86,7 +89,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating block", "userDID", userDID, "subjectDID", rec.Subject)
 		block := &model.Block{
-			RKey:       rkey.String(),
+			URI:        aturi.String(),
 			RepoDID:    userDID,
 			SubjectDID: rec.Subject,
 			Record:     *recCBOR,
@@ -99,7 +102,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if err != nil {
 			return fmt.Errorf("failed to create block: %w", err)
 		}
-		block, err = atsync.Model.GetBlock(ctx, rkey.String())
+		block, err = atsync.Model.GetBlock(ctx, block.URI)
 		if err != nil || block == nil {
 			return fmt.Errorf("failed to get block after we just saved it?!: %w", err)
 		}
@@ -144,15 +147,23 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 
 	case *placestream.ChatMessage:
-		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
+		authorCtx, err := atsync.viaNeighbor(ctx, rec.Streamer)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		repo, err := atsync.SyncBlueskyRepoCached(authorCtx, userDID)
 		if err != nil {
 			return fmt.Errorf("failed to sync bluesky repo: %w", err)
+		}
+		streamerCtx, err := atsync.viaNeighbor(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
 		}
 
 		go func() {
 			// Its own err on purpose: assigning the enclosing function's err
 			// from this goroutine races every later use of it.
-			if _, err := atsync.SyncBlueskyRepoCached(ctx, rec.Streamer); err != nil {
+			if _, err := atsync.SyncBlueskyRepoCached(streamerCtx, rec.Streamer); err != nil {
 				log.Error(ctx, "failed to sync bluesky repo", "err", err)
 			}
 		}()
@@ -179,6 +190,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		mcm := &model.ChatMessage{
 			CID:             cid,
 			URI:             aturi.String(),
+			RepoRev:         repoRev,
 			CreatedAt:       created,
 			ChatMessage:     recCBOR,
 			RepoDID:         userDID,
@@ -187,6 +199,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			IndexedAt:       &now,
 		}
 		if rec.Reply != nil && rec.Reply.Parent.Uri != "" && rec.Reply.Root.Uri != "" {
+			mcm.ReplyToURI = &rec.Reply.Parent.Uri
 			mcm.ReplyToCID = &rec.Reply.Parent.Cid
 		}
 
@@ -204,14 +217,12 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 
 		err = atsync.Model.CreateChatMessage(ctx, mcm)
 		if errors.Is(err, model.ErrAlreadyIndexed) {
-			// Already in the index: this is a cursor replay or a re-walk, not a
-			// new message. Publishing it again would show it in chat twice.
-			log.Debug(ctx, "skipping redelivered chat message", "uri", aturi.String())
+			// The same version or a newer one is already indexed; don't publish a replay.
+			log.Debug(ctx, "skipping stale or redelivered chat message", "uri", aturi.String())
 			return nil
 		}
 		if err != nil {
-			log.Error(ctx, "failed to create chat message", "err", err)
-			return nil
+			return fmt.Errorf("failed to index chat message: %w", err)
 		}
 		// Everything below builds the message view for live consumers -- the
 		// chat websocket and the notification task -- and only messages that
@@ -252,6 +263,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if scm.Author.Handle == "" || scm.Author.Handle == "handle.invalid" {
 			scm.Author.Handle = atsync.ResolveAuthorHandle(ctx, scm.Author.Did)
 		}
+		atsync.DecorateChatProfiles(ctx, scm)
 		atsync.DecorateVerification(ctx, rec.Streamer, scm)
 		if !atsync.ChatAllowed(ctx, rec.Streamer, scm.Author.Did) {
 			// The streamer's chat access rules refuse this author: the message
@@ -284,7 +296,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating gate", "userDID", userDID, "hiddenMessage", rec.HiddenMessage)
 		gate := &model.Gate{
-			RKey:          rkey.String(),
+			URI:           aturi.String(),
 			RepoDID:       userDID,
 			HiddenMessage: rec.HiddenMessage,
 			CID:           cid,
@@ -297,10 +309,6 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		if err != nil {
 			return fmt.Errorf("failed to create gate: %w", err)
-		}
-		gate, err = atsync.Model.GetGate(ctx, rkey.String())
-		if err != nil {
-			return fmt.Errorf("failed to get gate after we just saved it?!: %w", err)
 		}
 		streamplaceGate, err := gate.ToStreamplaceGate()
 		if err != nil {
@@ -382,6 +390,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			if err != nil {
 				return fmt.Errorf("failed to convert chat message: %w", err)
 			}
+			atsync.DecorateChatProfiles(ctx, msgView)
 			pinnedView.Message = msgView
 		}
 		if profile != nil {
@@ -518,6 +527,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			if err != nil {
 				log.Error(ctx, "failed to convert feed post to bsky post view", "err", err)
 			}
+			atsync.DecorateAuthorProfile(ctx, &postView.Author)
 			go atsync.Bus.Publish(livestream.RepoDID, postView)
 		}
 
@@ -542,6 +552,25 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			ls.PostCID = rec.Post.Cid
 			ls.PostURI = rec.Post.Uri
 		}
+		// Whether this version is the node seeing the livestream end: the
+		// version it had indexed, if any, had not ended. Read before indexing
+		// replaces it.
+		seenEnding := false
+		if rec.EndedAt != nil && !isFirstSync {
+			prev, err := atsync.Model.GetLivestream(aturi.String())
+			if err != nil {
+				return fmt.Errorf("failed to get livestream: %w", err)
+			}
+			seenEnding = prev == nil
+			if prev != nil {
+				prevView, err := prev.ToLivestreamView()
+				if err != nil {
+					return fmt.Errorf("failed to decode indexed livestream: %w", err)
+				}
+				prevRec, ok := prevView.Record.Val.(*placestream.Livestream)
+				seenEnding = ok && prevRec.EndedAt == nil
+			}
+		}
 		err = atsync.Model.CreateLivestream(ctx, ls)
 		if errors.Is(err, model.ErrAlreadyIndexed) {
 			// Re-announcing an unchanged livestream would light the red circle
@@ -559,11 +588,25 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if err != nil {
 			return fmt.Errorf("failed to convert livestream to bsky post view: %w", err)
 		}
+		atsync.DecorateAuthorProfile(ctx, &lsv.Author)
 		go atsync.Bus.Publish(userDID, lsv)
 
 		if !isFirstSync {
 			if atsync.CLI.StreamIsAllowed(userDID) != nil {
 				// they're live somewhere but they don't have nothin' to do with us
+				return nil
+			}
+			if seenEnding {
+				if atsync.LivestreamEnded != nil {
+					atsync.LivestreamEnded(context.WithoutCancel(ctx), userDID)
+				}
+				// Publish its VOD if the streamer has that on now. Only on
+				// seeing it end, never for an ended record seen again (a
+				// redelivery, an edit, a backfilled one), so turning it on
+				// later doesn't publish an old recording.
+				if err := atsync.StatefulDB.ScheduleAutoPublishVOD(ctx, userDID, aturi.String()); err != nil {
+					return fmt.Errorf("failed to schedule automatic VOD publishing: %w", err)
+				}
 				return nil
 			}
 			log.Debug(ctx, "stream is allowed, queuing finalize task")
@@ -618,7 +661,27 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if err != nil {
 			return fmt.Errorf("failed to create teleport: %w", err)
 		}
-		go atsync.Bus.Publish(userDID, rec)
+		// Relay reconnects can replay history; only tolerate brief delivery delays.
+		if startsAt.Before(now.Add(-30 * time.Second)) {
+			return nil
+		}
+		teleportMessage := map[string]any{
+			"$type":    rec.RecordTypeID(),
+			"uri":      aturi.String(),
+			"cid":      cid,
+			"streamer": rec.Streamer,
+			"startsAt": rec.StartsAt,
+		}
+		if rec.DurationSeconds != nil {
+			teleportMessage["durationSeconds"] = *rec.DurationSeconds
+		}
+		if rec.Livestream != nil {
+			teleportMessage["livestream"] = rec.Livestream
+		}
+		// Backfills restore pending countdowns; live events may be slightly late.
+		if !isFirstSync || startsAt.After(now) {
+			atsync.Bus.Publish(userDID, teleportMessage)
+		}
 
 		if isFirstSync {
 			// A backfill reads history, and a teleport out of history has
@@ -700,21 +763,30 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		key := model.SigningKey{
 			DID:       rec.SigningKey,
-			RKey:      rkey.String(),
+			URI:       aturi.String(),
+			RepoRev:   repoRev,
 			CreatedAt: time.Time(),
 			RepoDID:   userDID,
 		}
 		err = atsync.Model.UpdateSigningKey(&key)
 		if err != nil {
-			log.Error(ctx, "failed to create signing key", "err", err)
+			return fmt.Errorf("failed to index signing key: %w", err)
 		}
 
 	case *placestream.BroadcastOrigin:
-		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
+		authorCtx, err := atsync.viaNeighbor(ctx, rec.Streamer)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		repo, err := atsync.SyncBlueskyRepoCached(authorCtx, userDID)
 		if err != nil {
 			return fmt.Errorf("failed to sync broadcast origin creator bluesky repo: %w", err)
 		}
-		_, err = atsync.SyncBlueskyRepoCached(ctx, rec.Streamer)
+		streamerCtx, err := atsync.viaNeighbor(ctx, userDID)
+		if err != nil {
+			return fmt.Errorf("failed to get index depth: %w", err)
+		}
+		_, err = atsync.SyncBlueskyRepoCached(streamerCtx, rec.Streamer)
 		if err != nil {
 			return fmt.Errorf("failed to sync broadcast origin streamer bluesky repo: %w", err)
 		}
@@ -732,8 +804,9 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			},
 			Record: &glex.LexiconTypeDecoder{Val: rec},
 		}
-		// publishes with an empty string because we're discovering the stream
-		go atsync.Bus.Publish("", view)
+		// publishes with an empty string because we're discovering the stream;
+		// as a pointer, which is what the replicator's subscription asserts
+		go atsync.Bus.Publish("", &view)
 
 	case *placestream.MetadataConfiguration:
 		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)
@@ -798,6 +871,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			},
 			Record: &glex.LexiconTypeDecoder{Val: rec},
 		}
+		atsync.DecorateAuthorProfile(ctx, &view.Author)
 		// Publish moderation permission view to WebSocket bus for real-time updates
 		// This allows moderators to see their permissions instantly without page refresh
 		go atsync.Bus.Publish(userDID, moderationPermissionViewEvent{
@@ -1003,6 +1077,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		vc := &model.VodComment{
 			CID:            cid,
 			URI:            aturi.String(),
+			RepoRev:        repoRev,
 			CreatedAt:      now,
 			Comment:        recCBOR,
 			RepoDID:        userDID,
@@ -1012,6 +1087,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			IndexedAt:      &now,
 		}
 		if rec.Reply != nil && rec.Reply.Parent.Uri != "" && rec.Reply.Root.Uri != "" {
+			vc.ReplyToURI = &rec.Reply.Parent.Uri
 			vc.ReplyToCID = &rec.Reply.Parent.Cid
 		}
 
@@ -1033,8 +1109,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return nil
 		}
 		if err != nil {
-			log.Error(ctx, "failed to create VOD comment", "err", err)
-			return nil
+			return fmt.Errorf("failed to index VOD comment: %w", err)
 		}
 		vc, err = atsync.Model.GetVodComment(aturi.String())
 		if err != nil {
@@ -1054,6 +1129,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		if sc.Author.Handle == "" || sc.Author.Handle == "handle.invalid" {
 			sc.Author.Handle = atsync.ResolveAuthorHandle(ctx, sc.Author.Did)
 		}
+		atsync.DecorateAuthorProfile(ctx, &sc.Author)
 
 		if videoAuthor != "" {
 			go atsync.Bus.Publish(videoAuthor, sc)
@@ -1106,7 +1182,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "creating VOD gate", "userDID", userDID, "hiddenComment", rec.HiddenComment)
 		gate := &model.VodGate{
-			RKey:          rkey.String(),
+			URI:           aturi.String(),
 			RepoDID:       userDID,
 			HiddenComment: rec.HiddenComment,
 			CID:           cid,

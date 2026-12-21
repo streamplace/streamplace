@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v5"
 	"go.opentelemetry.io/otel"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/atproto"
@@ -57,12 +57,14 @@ type MediaManager struct {
 	// concurrently, so it is how a late pre-live segment is told apart
 	// from the stream going back to preview.
 	liveWindowLatest map[string]time.Time
-	// modBuffers holds a short in-memory ring of each live user's most recent
-	// canonical segments, the source for moderation/report clips now that
-	// segments are no longer archived to disk. Keyed by repoDID. See
-	// moderation_buffer.go.
-	modBuffers     map[string]*modBuffer
-	modBuffersMut  sync.Mutex
+	// prelivePlayback is, per streamer, the one playback that may play their
+	// pre-live stream; guarded by liveWindowsMut.
+	prelivePlayback map[string]prelivePlay
+	// segBuffers holds each stream's recent canonical segments in memory: the
+	// part of a stream this node can clip that no recording holds yet. Keyed
+	// by repoDID. See segment_buffer.go.
+	segBuffers     map[string]*segmentBuffer
+	segBuffersMut  sync.Mutex
 	httpPipes      map[string]io.Writer
 	httpPipesMutex sync.Mutex
 	newSegmentSubs []*segmentSubscriber
@@ -74,7 +76,7 @@ type MediaManager struct {
 	model               model.Model
 	bus                 *bus.Bus
 	atsync              *atproto.ATProtoSynchronizer
-	webrtcAPI           *webrtc.API
+	webrtcAPIs          map[string]*webrtc.API // by video MIME type (see newWebRTCAPI)
 	webrtcConfig        webrtc.Configuration
 	localDB             localdb.LocalDB
 
@@ -148,7 +150,7 @@ func MakeMediaManager(ctx context.Context, cli *config.CLI, signer crypto.Signer
 		return nil, fmt.Errorf("error in gstreamer self-test: %w", err)
 	}
 
-	api, config, err := newWebRTCAPI()
+	apis, config, err := newWebRTCAPIs()
 	if err != nil {
 		return nil, err
 	}
@@ -157,12 +159,12 @@ func MakeMediaManager(ctx context.Context, cli *config.CLI, signer crypto.Signer
 		liveWindows:         map[string]*livehls.Writer{},
 		liveWindowPublished: map[string]bool{},
 		liveWindowLatest:    map[string]time.Time{},
-		modBuffers:          map[string]*modBuffer{},
+		segBuffers:          map[string]*segmentBuffer{},
 		httpPipes:           map[string]io.Writer{},
 		model:               mod,
 		bus:                 bus,
 		atsync:              atsync,
-		webrtcAPI:           api,
+		webrtcAPIs:          apis,
 		webrtcConfig:        config,
 		localDB:             ldb,
 		transcoders:         map[string]*streamTranscoder{},

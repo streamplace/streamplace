@@ -579,5 +579,5 @@ func (mm *MediaManager) PushCanonicalCaptions(streamer string, track captions.Tr
 // SignOriginStream uses the node-wide engine and registers the session for
 // pushCaptions while media is flowing through the streaming signer.
 func (mm *MediaManager) SignOriginStream(ctx context.Context, ms MediaSigner, input io.Reader, events chan *muxl.MuxlEvent) error {
-	return ms.SignSegmentStream(withCaptionManager(ctx, mm), input, events)
+	return ms.SignSegmentStream(withCaptionManager(ctx, mm), input, events, false)
 }

@@ -14,6 +14,23 @@
         },
         "record": { "type": "unknown" }
       }
+    },
+    "syndicationState": {
+      "type": "object",
+      "description": "Whether this node indexes an account, and whether an admin has syndicated it.",
+      "required": ["did", "syncing", "syndicated"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "handle": { "type": "string", "format": "handle" },
+        "syncing": {
+          "type": "boolean",
+          "description": "True when this node backfills the account's repo rather than only indexing its live firehose events."
+        },
+        "syndicated": {
+          "type": "boolean",
+          "description": "True when an admin has syndicated the account on this node."
+        }
+      }
     }
   }
 }

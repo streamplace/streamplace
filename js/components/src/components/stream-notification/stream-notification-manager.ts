@@ -86,7 +86,7 @@ class StreamNotificationManager {
     }, 500);
   }
 
-  hide(id: string, reason: "user" | "auto" = "user") {
+  hide(id: string, reason?: "user" | "auto") {
     console.log("Hide called with id:", id, "reason:", reason);
     console.log(
       "Current notifications:",

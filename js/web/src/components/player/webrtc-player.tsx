@@ -3,6 +3,7 @@
 // lives in <Player> so the chrome (controls, fullscreen, error display) is
 // shared across backends. This is a sibling of hls-player.tsx with the same
 // prop shape so the dispatch in PlayerBackend is a single conditional.
+import { offerWithoutAV1, useSmoothAV1 } from "@streamplace/core";
 import { useEffect, useImperativeHandle, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { place, type StreamplaceAgent } from "streamplace";
@@ -24,6 +25,11 @@ export type WebRTCPlayerProps = {
   onError?: (message: string) => void;
   /** Called roughly once per second with a stats snapshot. */
   onStatsChange?: (stats: PlayerStats) => void;
+  /**
+   * The latest segment's video tracks: the stream's source first, which the
+   * node sends when the offer lists its codec, then its fallbacks.
+   */
+  videos?: place.stream.segment.Video[] | null;
 };
 
 const RECONNECT_DELAY_MS = 3000;
@@ -35,6 +41,23 @@ const STATS_POLL_MS = 1000;
 // network blips time to clear (e.g. ~45s at the default 3s delay) but
 // stop hammering a clearly-broken stream.
 const MAX_RECONNECT_ATTEMPTS = 15;
+
+async function generateP384Certificates(): Promise<
+  RTCCertificate[] | undefined
+> {
+  if (typeof RTCPeerConnection.generateCertificate !== "function") {
+    return undefined;
+  }
+  try {
+    const cert = await RTCPeerConnection.generateCertificate({
+      name: "ECDSA",
+      namedCurve: "P-384",
+    } as EcKeyGenParams);
+    return [cert];
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * The RTCStatsReport inbound-rtp entry carries fields that the TS DOM
@@ -86,6 +109,7 @@ export function WebRTCPlayer({
   videoRef,
   src,
   active,
+  videos,
   onError,
   onStatsChange,
 }: WebRTCPlayerProps & {
@@ -120,6 +144,9 @@ export function WebRTCPlayer({
   onErrorRef.current = onError;
   onStatsChangeRef.current = onStatsChange;
   const { t } = useTranslation();
+  // A connection is made again if this device turns out not to take the
+  // stream's AV1 source, without AV1 so the node sends the H.264 fallback.
+  const smoothAV1 = useSmoothAV1(videos);
 
   useEffect(() => {
     if (!active) return;
@@ -342,13 +369,22 @@ export function WebRTCPlayer({
     async function connect() {
       if (cancelled) return;
 
+      const certificates = await generateP384Certificates();
+      if (cancelled) return;
+
       const peerConnection = new RTCPeerConnection({
         bundlePolicy: "max-bundle",
+        ...(certificates ? { certificates } : {}),
       });
       pcRef.current = peerConnection;
 
       // Receive both video and audio.
-      peerConnection.addTransceiver("video", { direction: "recvonly" });
+      const videoTransceiver = peerConnection.addTransceiver("video", {
+        direction: "recvonly",
+      });
+      if (!smoothAV1) {
+        offerWithoutAV1(videoTransceiver, RTCRtpReceiver);
+      }
       peerConnection.addTransceiver("audio", { direction: "recvonly" });
 
       // When tracks arrive, attach the first stream to the video element.
@@ -409,7 +445,7 @@ export function WebRTCPlayer({
       pcRef.current?.close();
       pcRef.current = null;
     };
-  }, [src, active, videoRef]);
+  }, [src, active, videoRef, smoothAV1]);
 
   return null;
 }

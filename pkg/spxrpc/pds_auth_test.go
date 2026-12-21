@@ -28,7 +28,9 @@ import (
 
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/statedb"
 )
 
 const (
@@ -134,13 +136,13 @@ func TestPDSAuthMiddleware(t *testing.T) {
 	other := newPDSAuthTestKey(t)
 	dir := identity.NewMockDirectory()
 	dir.Insert(pdsAuthTestIdentity(t, priv))
-	e := newPDSAuthTestServer(&dir)
+	e := newPDSAuthTestServer(dir)
 
 	p256, err := atcrypto.GeneratePrivateKeyP256()
 	require.NoError(t, err)
 	p256Dir := identity.NewMockDirectory()
 	p256Dir.Insert(pdsAuthTestIdentity(t, p256))
-	p256Server := newPDSAuthTestServer(&p256Dir)
+	p256Server := newPDSAuthTestServer(p256Dir)
 
 	bareAud := "did:web:" + pdsAuthTestHost
 	now := time.Now()
@@ -199,7 +201,7 @@ func TestPDSAuthMiddleware(t *testing.T) {
 }
 
 type rotatingDirectory struct {
-	identity.MockDirectory
+	*identity.MockDirectory
 	mu      sync.Mutex
 	rotated identity.Identity
 	purges  int
@@ -247,29 +249,123 @@ func TestPDSAuthMiddlewareThrottlesIdentityRefresh(t *testing.T) {
 	require.Equal(t, 1, dir.purges)
 }
 
-func TestPDSAuthCallerCannotTriggerIndependentWrites(t *testing.T) {
-	ctx := context.WithValue(context.Background(), pdsAuthContextKey, pdsAuthTestUser.String())
-	require.NotNil(t, GetCaller(ctx))
-	s := &Server{cli: &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost}}
+// pdsWrite is one write a fake PDS received.
+type pdsWrite struct {
+	method string
+	auth   string
+	repo   string
+	coll   string
+}
 
-	requireUnauthorized := func(t *testing.T, err error) {
+// TestPDSAuthCallerActsWithStoredSession covers a caller that has only its
+// PDS's word (service auth): the node acts for it with the OAuth session the
+// account stored here, and only for that account.
+func TestPDSAuthCallerActsWithStoredSession(t *testing.T) {
+	var mu sync.Mutex
+	var writes []pdsWrite
+	pds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Repo       string `json:"repo"`
+			Collection string `json:"collection"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		writes = append(writes, pdsWrite{method: r.URL.Path, auth: r.Header.Get("Authorization"), repo: body.Repo, coll: body.Collection})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"uri": "at://" + body.Repo + "/" + body.Collection + "/3kstoredsession",
+			"cid": "bafyreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
+		})
+	}))
+	defer pds.Close()
+
+	mod, err := model.MakeDB(":memory:")
+	require.NoError(t, err)
+	state, err := statedb.MakeDB(t.Context(), &config.CLI{DBURL: ":memory:"}, nil, mod)
+	require.NoError(t, err)
+	downstream, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	downstreamJWK, err := jwk.FromRaw(downstream)
+	require.NoError(t, err)
+	op := oatproxy.New(&oatproxy.Config{
+		Host:               pdsAuthTestHost,
+		DownstreamJWK:      downstreamJWK,
+		GetOAuthSession:    state.LoadOAuthSession,
+		UpdateOAuthSession: state.UpdateOAuthSession,
+	})
+
+	upstream, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	upstreamJWK, err := jwk.FromRaw(upstream)
+	require.NoError(t, err)
+	upstreamJSON, err := json.Marshal(upstreamJWK)
+	require.NoError(t, err)
+	exp := time.Now().Add(time.Hour)
+	require.NoError(t, state.CreateOAuthSession("stored-jkt", &oatproxy.OAuthSession{
+		DID:                         pdsAuthTestUser.String(),
+		PDSUrl:                      pds.URL,
+		DownstreamDPoPJKT:           "stored-jkt",
+		DownstreamAccessToken:       "downstream-token",
+		UpstreamAccessToken:         "stored-upstream-token",
+		UpstreamDPoPPrivateJWK:      string(upstreamJSON),
+		UpstreamAccessTokenExp:      &exp,
+		UpstreamAccessTokenLifetime: 3600,
+	}))
+
+	s := &Server{
+		cli:        &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost, DataDir: t.TempDir()},
+		model:      mod,
+		statefulDB: state,
+		op:         op,
+	}
+	asCaller := func(did string) context.Context {
+		return context.WithValue(t.Context(), pdsAuthContextKey, did)
+	}
+	httpCode := func(t *testing.T, err error) int {
 		t.Helper()
 		var he *echo.HTTPError
 		require.ErrorAs(t, err, &he)
-		require.Equal(t, http.StatusUnauthorized, he.Code)
+		return he.Code
 	}
+	noPost := false
 
-	t.Run("publishDraft", func(t *testing.T) {
-		_, err := s.handlePlaceStreamVodPublishDraft(ctx, &placestream.VodPublishDraft_Input{Uri: "at://did:plc:pdsauthtestuser/place.stream.vod.draftVideo/abc"})
-		requireUnauthorized(t, err)
+	t.Run("starts its own stream with the stored session", func(t *testing.T) {
+		out, err := s.handlePlaceStreamLiveStartLivestream(asCaller(pdsAuthTestUser.String()), &placestream.LiveStartLivestream_Input{
+			Streamer:          pdsAuthTestUser.String(),
+			CreateBlueskyPost: &noPost,
+			Livestream:        placestream.Livestream{Title: "stored session"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, "at://"+pdsAuthTestUser.String()+"/place.stream.livestream/3kstoredsession", out.Uri)
+		mu.Lock()
+		defer mu.Unlock()
+		require.Contains(t, writes, pdsWrite{
+			method: "/xrpc/com.atproto.repo.createRecord",
+			auth:   "DPoP stored-upstream-token",
+			repo:   pdsAuthTestUser.String(),
+			coll:   "place.stream.livestream",
+		})
 	})
-	t.Run("createUpload", func(t *testing.T) {
-		_, err := s.handlePlaceStreamMediaCreateUpload(ctx, &placestream.MediaCreateUpload_Input{})
-		requireUnauthorized(t, err)
+
+	t.Run("cannot start someone else's stream", func(t *testing.T) {
+		_, err := s.handlePlaceStreamLiveStartLivestream(asCaller("did:plc:someoneelse"), &placestream.LiveStartLivestream_Input{
+			Streamer:   pdsAuthTestUser.String(),
+			Livestream: placestream.Livestream{Title: "not mine"},
+		})
+		require.Equal(t, http.StatusForbidden, httpCode(t, err))
 	})
-	t.Run("delegated moderation", func(t *testing.T) {
-		_, err := s.GetDelegatedModerationContext(ctx, pdsAuthTestUser.String(), "livestream.manage")
-		requireUnauthorized(t, err)
+
+	t.Run("without a stored session it is told to sign in once", func(t *testing.T) {
+		_, err := s.handlePlaceStreamLiveStopLivestream(asCaller("did:plc:neversignedin"), &placestream.LiveStopLivestream_Input{})
+		require.Equal(t, http.StatusNotFound, httpCode(t, err))
+		require.ErrorContains(t, err, "sign in to this node")
+	})
+
+	t.Run("delegated moderation checks the caller's own permission", func(t *testing.T) {
+		_, err := s.GetDelegatedModerationContext(asCaller("did:plc:notamoderator"), pdsAuthTestUser.String(), "livestream.manage")
+		require.Equal(t, http.StatusForbidden, httpCode(t, err))
+		require.ErrorContains(t, err, "permission denied")
 	})
 }
 
@@ -391,7 +487,7 @@ func TestAuthMiddlewareStack(t *testing.T) {
 	priv := newPDSAuthTestKey(t)
 	dir := identity.NewMockDirectory()
 	dir.Insert(pdsAuthTestIdentity(t, priv))
-	e, client := newOAuthTestStack(t, &dir)
+	e, client := newOAuthTestStack(t, dir)
 
 	t.Run("oatproxy session", func(t *testing.T) {
 		rec := client.call(t, e)
@@ -432,5 +528,170 @@ func TestDIDDocAdvertisesStreamplaceService(t *testing.T) {
 		"id":              "#" + atproto.StreamplaceServiceID,
 		"type":            "StreamplaceServer",
 		"serviceEndpoint": "https://" + pdsAuthTestHost,
+	})
+}
+
+func TestOAuthMiddlewareStaleSessionFallback(t *testing.T) {
+	priv := newPDSAuthTestKey(t)
+	dir := identity.NewMockDirectory()
+	dir.Insert(pdsAuthTestIdentity(t, priv))
+
+	clientKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	clientPub, err := jwk.FromRaw(clientKey.Public())
+	require.NoError(t, err)
+	thumb, err := clientPub.Thumbprint(crypto.SHA256)
+	require.NoError(t, err)
+	jkt := base64.RawURLEncoding.EncodeToString(thumb)
+
+	downstreamRaw, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	downstream, err := jwk.FromRaw(downstreamRaw)
+	require.NoError(t, err)
+	upstreamRaw, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	upstreamJWK, err := jwk.FromRaw(upstreamRaw)
+	require.NoError(t, err)
+	upstreamJSON, err := json.Marshal(upstreamJWK)
+	require.NoError(t, err)
+
+	now := time.Now()
+	revokedAt := now.Add(-time.Minute)
+	upstreamExp := now.Add(time.Hour)
+
+	signAccess := func(exp time.Time, signer jwk.Key) string {
+		access, err := jwt.NewBuilder().
+			Issuer("https://"+pdsAuthTestHost).
+			Subject(pdsAuthTestOAuth).
+			Audience([]string{"did:web:" + pdsAuthTestHost}).
+			IssuedAt(now.Add(-2*time.Hour)).
+			Expiration(exp).
+			Claim("cnf", map[string]any{"jkt": jkt}).
+			Build()
+		require.NoError(t, err)
+		signed, err := jwt.Sign(access, jwt.WithKey(jwa.ES256, signer))
+		require.NoError(t, err)
+		return string(signed)
+	}
+
+	validToken := signAccess(now.Add(time.Hour), downstream)
+	expiredToken := signAccess(now.Add(-time.Minute), downstream)
+
+	var mu sync.Mutex
+	session := &oatproxy.OAuthSession{
+		DID:                         pdsAuthTestOAuth,
+		PDSUrl:                      "https://pds.example",
+		DownstreamDPoPJKT:           jkt,
+		DownstreamDPoPNoncePad:      "noncepad-test",
+		DownstreamAccessToken:       validToken,
+		UpstreamAccessTokenExp:      &upstreamExp,
+		UpstreamDPoPPrivateJWK:      string(upstreamJSON),
+		UpstreamAccessTokenLifetime: 3600,
+	}
+	op := oatproxy.New(&oatproxy.Config{
+		Host:          pdsAuthTestHost,
+		DownstreamJWK: downstream,
+		GetOAuthSession: func(id string) (*oatproxy.OAuthSession, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if id == jkt {
+				return session, nil
+			}
+			return nil, nil
+		},
+		UpdateOAuthSession: func(id string, updated *oatproxy.OAuthSession) error {
+			mu.Lock()
+			defer mu.Unlock()
+			session = updated
+			return nil
+		},
+	})
+
+	s := &Server{
+		cli:               &config.CLI{BroadcasterHost: pdsAuthTestHost, ServerHost: pdsAuthTestHost},
+		identityDirectory: func() identity.Directory { return dir },
+		identityRefreshes: newIdentityRefreshCache(),
+		op:                op,
+	}
+	e := echo.New()
+	s.useAuthMiddleware(e)
+	e.GET("/xrpc/place.stream.live.getSegments", func(c echo.Context) error {
+		if caller := GetCaller(c.Request().Context()); caller != nil {
+			return c.String(http.StatusOK, "authed:"+caller.DID)
+		}
+		return c.String(http.StatusOK, "public")
+	})
+	e.GET("/xrpc/app.bsky.actor.getProfile", func(c echo.Context) error {
+		if caller := GetCaller(c.Request().Context()); caller == nil {
+			return echo.NewHTTPError(http.StatusUnauthorized, "oauth session not found")
+		}
+		return c.String(http.StatusOK, "ok")
+	})
+
+	doDPoP := func(path, token, nonce string) *httptest.ResponseRecorder {
+		ath := sha256.Sum256([]byte(token))
+		claims, err := jwt.NewBuilder().
+			JwtID(base64.RawURLEncoding.EncodeToString([]byte(time.Now().String()))).
+			IssuedAt(time.Now()).
+			Claim("htm", http.MethodGet).
+			Claim("htu", "https://"+pdsAuthTestHost+path).
+			Claim("nonce", nonce).
+			Claim("ath", base64.RawURLEncoding.EncodeToString(ath[:])).
+			Build()
+		require.NoError(t, err)
+		hdrs := jws.NewHeaders()
+		require.NoError(t, hdrs.Set(jws.TypeKey, "dpop+jwt"))
+		require.NoError(t, hdrs.Set(jws.JWKKey, clientPub))
+		proof, err := jwt.Sign(claims, jwt.WithKey(jwa.ES256, clientKey, jws.WithProtectedHeaders(hdrs)))
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "DPoP "+token)
+		req.Header.Set("DPoP", string(proof))
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("stale nonce still challenges with use_dpop_nonce", func(t *testing.T) {
+		rec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		require.Equal(t, http.StatusUnauthorized, rec.Code)
+		require.Contains(t, rec.Header().Get("WWW-Authenticate"), `error="use_dpop_nonce"`)
+		nonce := rec.Header().Get("DPoP-Nonce")
+		require.NotEmpty(t, nonce)
+
+		okRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, nonce)
+		require.Equal(t, http.StatusOK, okRec.Code)
+		require.Equal(t, "authed:"+pdsAuthTestOAuth, okRec.Body.String())
+	})
+
+	t.Run("expired access token falls back to public and challenges auth-required endpoints", func(t *testing.T) {
+		nonceRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		nonce := nonceRec.Header().Get("DPoP-Nonce")
+		require.NotEmpty(t, nonce)
+
+		pubRec := doDPoP("/xrpc/place.stream.live.getSegments", expiredToken, nonce)
+		require.Equal(t, http.StatusOK, pubRec.Code)
+		require.Equal(t, "public", pubRec.Body.String())
+
+		authRec := doDPoP("/xrpc/app.bsky.actor.getProfile", expiredToken, nonce)
+		require.Equal(t, http.StatusUnauthorized, authRec.Code)
+		require.Equal(t, `DPoP error="invalid_token"`, authRec.Header().Get("WWW-Authenticate"))
+		require.Contains(t, authRec.Header().Get("Access-Control-Expose-Headers"), "WWW-Authenticate")
+	})
+
+	t.Run("revoked session falls back to public and challenges auth-required endpoints", func(t *testing.T) {
+		mu.Lock()
+		session.RevokedAt = &revokedAt
+		mu.Unlock()
+
+		pubRec := doDPoP("/xrpc/place.stream.live.getSegments", validToken, "")
+		require.Equal(t, http.StatusOK, pubRec.Code)
+		require.Equal(t, "public", pubRec.Body.String())
+
+		authRec := doDPoP("/xrpc/app.bsky.actor.getProfile", validToken, "")
+		require.Equal(t, http.StatusUnauthorized, authRec.Code)
+		require.Equal(t, `DPoP error="invalid_token"`, authRec.Header().Get("WWW-Authenticate"))
+		require.Contains(t, authRec.Header().Get("Access-Control-Expose-Headers"), "WWW-Authenticate")
 	})
 }

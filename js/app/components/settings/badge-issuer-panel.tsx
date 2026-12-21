@@ -31,8 +31,7 @@ import { place } from "streamplace";
 const { gap, p, px, py, layout } = zero;
 
 type BadgeType =
-  | "place.stream.badge.defs#vip"
-  | "place.stream.badge.defs#event";
+  "place.stream.badge.defs#vip" | "place.stream.badge.defs#event";
 
 const BADGE_TYPE_OPTIONS: { label: string; value: BadgeType }[] = [
   { label: "VIP", value: "place.stream.badge.defs#vip" },
@@ -322,7 +321,7 @@ export function BadgeIssuerPanel() {
 
   if (view === "issue" && selectedDef) {
     return (
-      <ScrollView>
+      <ScrollView contentInsetAdjustmentBehavior="automatic">
         <View style={[layout.flex.align.center, px[2], py[2]]}>
           <View style={{ maxWidth: 500, width: "100%" }}>
             <BackButton
@@ -378,7 +377,7 @@ export function BadgeIssuerPanel() {
 
   if (view === "create") {
     return (
-      <ScrollView>
+      <ScrollView contentInsetAdjustmentBehavior="automatic">
         <View style={[layout.flex.align.center, px[2], py[2]]}>
           <View style={{ maxWidth: 500, width: "100%" }}>
             <BackButton
@@ -528,7 +527,7 @@ export function BadgeIssuerPanel() {
   }
 
   return (
-    <ScrollView>
+    <ScrollView contentInsetAdjustmentBehavior="automatic">
       <View style={[layout.flex.align.center, px[2], py[2]]}>
         <View style={{ maxWidth: 500, width: "100%" }}>
           <Text muted style={{ fontSize: 13 }}>

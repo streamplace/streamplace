@@ -1,32 +1,71 @@
-import { useNavigation } from "@react-navigation/native";
+import { useLinkTo, useNavigation } from "@react-navigation/native";
 import {
+  Button,
   KeepAwake,
   LivestreamProvider,
   PlayerProvider,
   Text,
-  useLivestreamStore,
+  useTheme,
+  useUrl,
+  View,
 } from "@streamplace/components";
-import { colors, surfaces } from "@streamplace/components/src/lib/theme/tokens";
+import { useActorLookup } from "@streamplace/core";
+import Loading from "components/loading/loading";
 import { Player } from "components/mobile/player";
 import { PlayerProps } from "components/player/props";
 import { FullscreenProvider } from "contexts/FullscreenContext";
 import useTitle from "hooks/useTitle";
-import { Platform, View } from "react-native";
+import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import { Platform } from "react-native";
 import { queryToProps } from "./util";
 
 const isWeb = Platform.OS === "web";
 
-function StreamError({ message }: { message: string }) {
+function StreamRouteState({
+  title,
+  description,
+  retry,
+}: {
+  title: string;
+  description: string;
+  retry?: () => void;
+}) {
+  const { t } = useTranslation("common");
+  const { theme } = useTheme();
+  const linkTo = useLinkTo();
+  const navigation = useNavigation();
+  useEffect(() => {
+    navigation.setOptions({ title });
+  }, [navigation, title]);
+
   return (
     <View
       style={{
         flex: 1,
-        justifyContent: "center",
         alignItems: "center",
-        backgroundColor: surfaces.dark[1],
+        justifyContent: "center",
+        padding: theme.spacing[6],
+        gap: theme.spacing[4],
+        backgroundColor: theme.colors.background,
       }}
     >
-      <Text style={{ color: colors.white, fontSize: 18 }}>{message}</Text>
+      <Text role="heading" size="xl" weight="semibold" center>
+        {title}
+      </Text>
+      <Text color="muted" center>
+        {description}
+      </Text>
+      <View style={{ flexDirection: "row", gap: theme.spacing[2] }}>
+        {retry && (
+          <Button width="min" onPress={retry}>
+            {t("try-again")}
+          </Button>
+        )}
+        <Button width="min" onPress={() => linkTo("/")}>
+          {t("nav-home")}
+        </Button>
+      </View>
     </View>
   );
 }
@@ -42,15 +81,7 @@ function MobileStreamInner({
   extraProps: Partial<PlayerProps>;
   onTeleport?: (targetHandle: string, targetDID: string) => void;
 }) {
-  const problems = useLivestreamStore((x) => x.problems);
-
-  const userNotFoundError = problems.find((p) => p.code === "user_not_found");
-
   useTitle(user);
-
-  if (userNotFoundError) {
-    return <StreamError message={userNotFoundError.message} />;
-  }
 
   return (
     <>
@@ -63,16 +94,29 @@ function MobileStreamInner({
 }
 
 export default function MobileStream({ route }) {
-  const { user, protocol, url } = route?.params ?? {};
+  const { user } = route?.params ?? {};
+  const { t } = useTranslation("common");
+  if (!/[.:]/.test(user ?? "")) {
+    return (
+      <StreamRouteState
+        title={t("page-not-found-title")}
+        description={t("page-not-found-description")}
+      />
+    );
+  }
+  return <AccountStream key={user} user={user} />;
+}
+
+function AccountStream({ user }: { user: string }) {
+  const { t } = useTranslation("common");
+  const nodeUrl = useUrl();
+  const actor = useActorLookup(user, nodeUrl);
   let navi = useNavigation();
   let extraProps: Partial<PlayerProps> = {};
   if (isWeb) {
     extraProps = queryToProps(new URLSearchParams(window.location.search));
   }
-  let src = user;
-  if (user === "stream") {
-    src = url;
-  }
+  const src = user;
 
   const handleTeleport = (targetHandle: string, targetDID?: string) => {
     if (!navi || (!targetHandle && !targetDID)) {
@@ -83,6 +127,27 @@ export default function MobileStream({ route }) {
       user: targetHandle,
     });
   };
+
+  if (actor.status === "not-found") {
+    return (
+      <StreamRouteState
+        title={t("creator-not-found-title")}
+        description={t("creator-not-found-description", {
+          handle: user.startsWith("did:") ? user : `@${user}`,
+        })}
+      />
+    );
+  }
+  if (actor.status === "error") {
+    return (
+      <StreamRouteState
+        title={t("creator-lookup-failed-title")}
+        description={t("creator-lookup-failed-description")}
+        retry={actor.retry}
+      />
+    );
+  }
+  if (actor.status === "loading") return <Loading />;
 
   return (
     <LivestreamProvider key={src} src={src} onTeleport={handleTeleport}>

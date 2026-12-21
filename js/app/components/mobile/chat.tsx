@@ -106,7 +106,7 @@ export function DesktopChatPanel({ chatVisible, chatPanelWidth, setShowChat }) {
                 zIndex: 2,
                 width: "100%",
                 minWidth: 350,
-                pointerEvents: "none",
+                pointerEvents: "box-none",
                 transformOrigin: "top right",
               },
               notificationOffsetStyle,
@@ -171,12 +171,15 @@ function FixedChatPanel() {
         ]}
       >
         <ChatPanel />
+        {/* box-none as a prop: react-native-web drops it from inline styles. */}
         <View
+          pointerEvents="box-none"
           style={{
             position: "absolute",
             top: 0,
             left: 0,
             right: 0,
+            bottom: 0,
             zIndex: 2,
           }}
         >

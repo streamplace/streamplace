@@ -9,6 +9,7 @@ interface SwitchProps extends Omit<
   disabled?: boolean;
   className?: string;
   size?: "sm" | "default";
+  "aria-label"?: string;
 }
 
 function Switch({
@@ -17,6 +18,7 @@ function Switch({
   disabled,
   className,
   size = "default",
+  "aria-label": ariaLabel,
   ...props
 }: SwitchProps) {
   const isSmall = size === "sm";
@@ -26,6 +28,7 @@ function Switch({
       type="button"
       role="switch"
       aria-checked={checked}
+      aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => onCheckedChange(!checked)}
       className={cn(

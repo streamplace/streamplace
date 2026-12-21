@@ -12,18 +12,19 @@ import (
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/s3"
 )
 
 // A recording applies uploads and cutovers in arrival order, even when an
 // earlier segment's archive copy takes longer to prepare than later ones, and
 // still applies the ones queued when the session ended.
 func TestS3OperationsKeepArrivalOrder(t *testing.T) {
-	ss := &StreamSession{started: make(chan struct{}), g: &errgroup.Group{}}
+	ss := &StreamSession{started: make(chan struct{}), g: &errgroup.Group{}, s3Uploader: &s3.S3Uploader{}}
 	close(ss.started)
 	var mu sync.Mutex
 	var order []string
 	var errs []error
-	record := func(ctx context.Context, data []byte) error {
+	record := func(ctx context.Context, _ *s3.S3Uploader, data []byte) error {
 		mu.Lock()
 		defer mu.Unlock()
 		order = append(order, string(data))
@@ -38,7 +39,7 @@ func TestS3OperationsKeepArrivalOrder(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ss.s3InOrder(ctx, prepare("first", 50*time.Millisecond), record)
-	ss.s3InOrder(ctx, nil, func(ctx context.Context, _ []byte) error { return record(ctx, []byte("cutover")) })
+	ss.s3InOrder(ctx, nil, func(ctx context.Context, u *s3.S3Uploader, _ []byte) error { return record(ctx, u, []byte("cutover")) })
 	ss.s3InOrder(ctx, prepare("third", 0), record)
 	cancel() // the session ends while the operations are still queued
 	require.NoError(t, ss.g.Wait())

@@ -1,6 +1,10 @@
-import { ProfileViewBasic } from "@atproto/api/dist/client/types/app/bsky/actor/defs";
+import { AppBskyActorDefs } from "@atproto/api";
 import { TriggerRef } from "@rn-primitives/dropdown-menu";
-import { formatBadgeIssuer, formatBadgeLabel } from "@streamplace/core";
+import {
+  formatBadgeIssuer,
+  formatBadgeLabel,
+  formatHandleWithAt,
+} from "@streamplace/core";
 import { Image } from "expo-image";
 import {
   createContext,
@@ -11,7 +15,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { Linking, Platform, Pressable, View } from "react-native";
+import {
+  Linking,
+  Platform,
+  Pressable,
+  type PressableInstance,
+  View,
+} from "react-native";
 import { ChatMessageViewHydrated } from "streamplace";
 import { zero } from "../..";
 import { useAvatars } from "../../hooks/useAvatars";
@@ -31,7 +41,6 @@ import { useLivestreamStore } from "../../livestream-store";
 import { useUrl } from "../../streamplace-store";
 import { useNetworkProfileUrl } from "../../streamplace-store/branding";
 import { useTheme } from "../../ui";
-import { formatHandleWithAt } from "../../utils/format-handle";
 import { NetworkIcon } from "../icons/network-icon";
 import { Button, MenuGroup } from "../ui";
 import {
@@ -65,7 +74,7 @@ const BADGE_META: Record<string, BadgeMeta> = {
 
 interface OpenCardData {
   uri: string;
-  author: ProfileViewBasic;
+  author: AppBskyActorDefs.ProfileViewBasic;
   badges: ChatMessageViewHydrated["badges"];
   anchorX: number;
   anchorY: number;
@@ -83,16 +92,16 @@ const OpenCardContext = createContext<OpenCardContextValue>({
 
 // All hook-derived data needed to render the card — computed outside any Modal boundary.
 interface ProfileCardData {
-  author: ProfileViewBasic;
+  author: AppBskyActorDefs.ProfileViewBasic;
   profile: ReturnType<typeof useAvatars>[string] | undefined;
   profiles: ReturnType<typeof useAvatars>;
   serviceDid: string | null;
   allBadges: NonNullable<ChatMessageViewHydrated["badges"]>;
-  streamer: ProfileViewBasic | undefined;
+  streamer: AppBskyActorDefs.ProfileViewBasic | undefined;
 }
 
 export function useProfileCardData(
-  author: ProfileViewBasic,
+  author: AppBskyActorDefs.ProfileViewBasic,
   badges: ChatMessageViewHydrated["badges"],
 ): ProfileCardData {
   const nodeUrl = useUrl();
@@ -135,7 +144,7 @@ const BadgeRow = ({
 }: {
   badge: NonNullable<ChatMessageViewHydrated["badges"]>[number];
   serviceDid: string;
-  streamer?: ProfileViewBasic;
+  streamer?: AppBskyActorDefs.ProfileViewBasic;
   issuerProfiles: ReturnType<typeof useAvatars>;
 }) => {
   const isServiceIssued = badge.issuer === serviceDid;
@@ -187,6 +196,7 @@ export const ProfileCardContent = ({
 }) => {
   const profileUrl = useNetworkProfileUrl();
   const { author, profile, profiles, serviceDid, allBadges, streamer } = data;
+  const pronouns = profile?.pronouns?.trim();
 
   return (
     <View style={[zero.pb[1]]} testID="chat-profile-card">
@@ -248,7 +258,7 @@ export const ProfileCardContent = ({
             gap.all[2],
           ]}
         >
-          <Text testID="chat-profile-handle">@{author.handle}</Text>
+          <Text testID="chat-profile-handle">{formatHandleWithAt(author)}</Text>
           {Platform.OS === "web" && (
             <View style={{ position: "absolute", right: 2, bottom: 7 }}>
               <Button
@@ -264,6 +274,11 @@ export const ProfileCardContent = ({
             </View>
           )}
         </View>
+        {pronouns ? (
+          <Text testID="chat-profile-pronouns" size="sm" color="muted">
+            {pronouns}
+          </Text>
+        ) : null}
         {allBadges.length > 0 ? (
           <View style={[zero.py[2]]}>
             <MenuGroup>
@@ -404,7 +419,7 @@ export const UserProfileCard = ({
   children,
 }: {
   uri: string;
-  author: ProfileViewBasic;
+  author: AppBskyActorDefs.ProfileViewBasic;
   badges: ChatMessageViewHydrated["badges"];
   children: React.ReactNode;
 }) => {
@@ -413,7 +428,7 @@ export const UserProfileCard = ({
   const { setOpenCard } = useContext(OpenCardContext);
   const [hovered, setHovered] = useState(false);
   // web: ref for measuring anchor position
-  const triggerRef = useRef<View>(null);
+  const triggerRef = useRef<PressableInstance>(null);
   // native: ref for the dropdown trigger
   const dropdownRef = useRef<TriggerRef>(null);
 
@@ -464,6 +479,12 @@ export const UserProfileCard = ({
           marginLeft: -3,
           marginRight: -2,
           marginBottom: -4,
+          // A View inside a Text is an inline-level flex box, so its
+          // shrink-to-fit width is driven by its max-content unless it is
+          // capped here. The compact chat row's handle lives in this box, so
+          // without the cap a handle longer than the row would size this box
+          // past the chat column and take the message with it.
+          maxWidth: "100%",
           ...(hovered ? { backgroundColor: theme.colors.surfaceHover } : {}),
         },
       ]}

@@ -1,6 +1,6 @@
 {
   "name": "@streamplace/core",
-  "version": "0.12.1",
+  "version": "0.13.10",
   "private": true,
   "description": "Streamplace platform-agnostic core (data layer, providers, i18n, theme tokens, hooks). No React Native or Expo dependencies.",
   "main": "./src/index.ts",
@@ -17,14 +17,13 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "vitest": "^4.1.9"
+    "vitest": "^5.1.0"
   },
   "dependencies": {
-    "@atproto/api": "^0.19.3",
-    "@streamplace/components": "workspace:*",
-    "react": "*",
+    "@atproto/api": "^0.30.0",
+    "react": "19.3.0",
     "streamplace": "workspace:*",
-    "zustand": "^5.0.5"
+    "zustand": "^5.0.16"
   },
   "peerDependencies": {
     "react": "*"

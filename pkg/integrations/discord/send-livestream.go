@@ -31,8 +31,12 @@ func SendLivestream(ctx context.Context, w *discordtypes.Webhook, pdsURL string,
 		content = strings.ReplaceAll(content, rewrite.From, rewrite.To)
 	}
 
+	name := model.HandleOrDID(lsv.Author.Handle, lsv.Author.Did)
+	if model.IsUsableHandle(lsv.Author.Handle) {
+		name = "@" + name
+	}
 	payload := discordtypes.Payload{
-		Username: fmt.Sprintf("@%s", lsv.Author.Handle),
+		Username: name,
 		Content:  fmt.Sprintf("%s%s%s", w.Prefix, content, w.Suffix),
 	}
 
@@ -59,18 +63,23 @@ func SendLivestream(ctx context.Context, w *discordtypes.Webhook, pdsURL string,
 		},
 	}
 
+	streamURL := ls.Url
+	if ls.CanonicalUrl != nil && *ls.CanonicalUrl != "" {
+		streamURL = ls.CanonicalUrl
+	}
+
 	suffix := "!"
-	if ls.Url != nil {
-		u, err := url.Parse(*ls.Url)
+	if streamURL != nil {
+		u, err := url.Parse(*streamURL)
 		if err != nil {
 			log.Warn(ctx, "failed to parse URL", "err", err)
 		} else {
 			suffix = fmt.Sprintf(" on %s!", u.Host)
-			payload.Embeds[0].URL = *ls.Url
+			payload.Embeds[0].URL = *streamURL
 		}
 	}
 
-	payload.Embeds[0].Title = fmt.Sprintf("@%s is LIVE%s", lsv.Author.Handle, suffix)
+	payload.Embeds[0].Title = fmt.Sprintf("%s is LIVE%s", name, suffix)
 
 	if ls.Thumb != nil {
 		u, err := url.Parse(fmt.Sprintf("%s/xrpc/com.atproto.sync.getBlob", pdsURL))

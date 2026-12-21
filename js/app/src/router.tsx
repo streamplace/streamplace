@@ -11,10 +11,12 @@ import {
   IconButton,
   ResponsiveDropdownMenuContent,
   Text,
+  Icon as ThemedIcon,
   useTheme,
 } from "@streamplace/components";
 import { statusColors } from "@streamplace/components/src/lib/theme/tokens";
-import { Provider } from "components";
+import { formatHandle, formatHandleWithAt } from "@streamplace/core";
+import Provider from "components/provider/provider";
 import { ImageBackground } from "expo-image";
 import { useLiveUser } from "hooks/useLiveUser";
 import {
@@ -173,7 +175,14 @@ export const LGAvatarButton = () => {
     </LiquidGlassView>
   );
   return (
-    <AQLink to={targetScreen} style={{ marginRight: 10 }}>
+    <AQLink
+      to={targetScreen}
+      role="button"
+      accessibilityLabel={
+        userProfile ? (userIsLive ? "Live dashboard" : "Account") : "Log in"
+      }
+      style={{ marginRight: 10 }}
+    >
       {userProfile && userIsLive ? (
         <View
           style={{
@@ -243,7 +252,7 @@ const AccountMenuItem = ({
             : "transparent",
         }}
       >
-        <Icon size={18} color={iconColor ?? fg} />
+        <ThemedIcon icon={Icon} size={18} color={iconColor ?? fg} />
         <Text
           style={{
             color: fg,
@@ -291,9 +300,8 @@ export const AvatarButton = () => {
 
   if (userProfile) {
     source = userProfile.avatar ? { uri: userProfile.avatar } : undefined;
-    const handle = userProfile.handle;
-    const name = userProfile.displayName?.trim() || handle;
-    const channelUser = handle || userProfile.did;
+    const channelUser = formatHandle(userProfile);
+    const name = userProfile.displayName?.trim() || channelUser;
     const avatar = (
       <ImageBackground
         key={source?.uri ?? "default"}
@@ -371,7 +379,11 @@ export const AvatarButton = () => {
                   alignItems: "center",
                 }}
               >
-                <User size={20} color={c.text3} style={{ zIndex: -2 }} />
+                <ThemedIcon
+                  icon={<User style={{ zIndex: -2 }} />}
+                  size={20}
+                  color={c.text3}
+                />
               </ImageBackground>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text
@@ -380,12 +392,12 @@ export const AvatarButton = () => {
                 >
                   {name}
                 </Text>
-                {handle ? (
+                {userProfile.did ? (
                   <Text
                     numberOfLines={1}
                     style={{ color: c.text3, fontSize: 12.5 }}
                   >
-                    @{handle}
+                    {formatHandleWithAt(userProfile)}
                   </Text>
                 ) : null}
               </View>
@@ -448,7 +460,7 @@ export const AvatarButton = () => {
         accessibilityLabel="Log in"
         style={{ marginRight: 10, marginLeft: "auto" }}
       >
-        <LogIn size={18} color={theme.colors.text2} />
+        <ThemedIcon icon={LogIn} size={18} color={theme.colors.text2} />
       </IconButton>
     );
   }
@@ -541,7 +553,7 @@ const CreateMenuItem = ({
           backgroundColor: active ? c.surface3 : "transparent",
         }}
       >
-        <Icon size={20} color={active ? c.text1 : c.text3} />
+        <ThemedIcon icon={Icon} size={20} color={active ? c.text1 : c.text3} />
         <View style={{ gap: 1 }}>
           <Text
             style={{

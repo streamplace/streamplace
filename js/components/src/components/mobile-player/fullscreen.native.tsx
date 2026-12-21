@@ -1,7 +1,13 @@
+import { NavigationBar } from "@zoontek/react-native-navigation-bar";
 import { VideoView } from "expo-video";
-import { useEffect, useRef, useState } from "react";
-import { BackHandler, Dimensions, StyleSheet, View } from "react-native";
-import { SystemBars } from "react-native-edge-to-edge";
+import { useEffect, useRef } from "react";
+import {
+  BackHandler,
+  StatusBar,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   DanmuOverlay,
@@ -13,15 +19,15 @@ import {
   useDanmuSpeed,
   useLivestreamStore,
   usePlayerStore,
+  useSegmentDimensions,
   VideoRetry,
 } from "../..";
 import { colors, surfaces } from "../../lib/theme/tokens";
 import { CaptionOverlay } from "../captions/caption-overlay";
+import { usePlaybackSession } from "./playback-session";
 import { AudioOnlyOverlay } from "./ui/audio-only-overlay";
+import { PlaybackElsewhereOverlay } from "./ui/playback-elsewhere";
 import Video from "./video.native";
-
-// Standard 16:9 video aspect ratio
-const VIDEO_ASPECT_RATIO = 16 / 9;
 
 export function Fullscreen(props: {
   src: string;
@@ -29,9 +35,15 @@ export function Fullscreen(props: {
   objectFit?: "contain" | "cover";
   pictureInPictureEnabled?: boolean;
 }) {
+  usePlaybackSession(props.src);
   const ref = useRef<VideoView>(null);
   const insets = useSafeAreaInsets();
-  const [dimensions, setDimensions] = useState(Dimensions.get("window"));
+  const dimensions = useWindowDimensions();
+  const videoDimensions = useSegmentDimensions();
+  const videoAspectRatio =
+    videoDimensions.width > 0 && videoDimensions.height > 0
+      ? videoDimensions.width / videoDimensions.height
+      : 16 / 9;
 
   // Get state from player store
   const protocol = usePlayerStore((x) => x.protocol);
@@ -51,46 +63,21 @@ export function Fullscreen(props: {
     setSrc(props.src);
   }, [props.src]);
 
-  // Re-calculate dimensions on orientation change
+  // Stack entries restore the previous bar state when this player leaves.
   useEffect(() => {
-    const updateDimensions = () => {
-      setDimensions(Dimensions.get("window"));
-    };
-
-    const subscription = Dimensions.addEventListener(
-      "change",
-      updateDimensions,
-    );
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  // Hide status bar when in fullscreen mode
-  useEffect(() => {
-    if (fullscreen) {
-      SystemBars.setHidden(true);
-      console.log("setting sidebar hidden");
-
-      // Handle hardware back button
-      const backHandler = BackHandler.addEventListener(
-        "hardwareBackPress",
-        () => {
+    const statusBar = StatusBar.pushStackEntry({ hidden: fullscreen });
+    const navigationBar = NavigationBar.pushStackEntry({ hidden: fullscreen });
+    const backHandler = fullscreen
+      ? BackHandler.addEventListener("hardwareBackPress", () => {
           setFullscreen(false);
           return true;
-        },
-      );
-
-      return () => {
-        backHandler.remove();
-      };
-    } else {
-      SystemBars.setHidden(false);
-    }
+        })
+      : undefined;
 
     return () => {
-      SystemBars.setHidden(false);
+      backHandler?.remove();
+      StatusBar.popStackEntry(statusBar);
+      NavigationBar.popStackEntry(navigationBar);
     };
   }, [fullscreen, setFullscreen]);
 
@@ -112,36 +99,16 @@ export function Fullscreen(props: {
   }, [fullscreen, protocol]);
 
   if (fullscreen && protocol === PlayerProtocol.WEBRTC) {
-    // Determine if we're in landscape mode
-    const isLandscape = dimensions.width > dimensions.height;
-
-    // Calculate video container dimensions based on screen size and orientation
-    let videoWidth: number;
-    let videoHeight: number;
-
-    if (isLandscape) {
-      // In landscape, account for safe areas and use available height
-      const availableHeight = dimensions.height - (insets.top + insets.bottom);
-      const availableWidth = dimensions.width - (insets.left + insets.right);
-
-      videoHeight = availableHeight;
-      videoWidth = videoHeight * VIDEO_ASPECT_RATIO;
-
-      // If calculated width exceeds available width, constrain and maintain aspect ratio
-      if (videoWidth > availableWidth) {
-        videoWidth = availableWidth;
-        videoHeight = videoWidth / VIDEO_ASPECT_RATIO;
-      }
-    } else {
-      // In portrait, account for safe areas
-      const availableWidth = dimensions.width - (insets.left + insets.right);
-      videoWidth = availableWidth;
-      videoHeight = videoWidth / VIDEO_ASPECT_RATIO;
-    }
-
-    // Calculate position to center the video, accounting for safe areas
-    const leftPosition = (dimensions.width - videoWidth) / 2;
-    const topPosition = (dimensions.height - videoHeight) / 2;
+    // Fit the stream inside the safe area without cropping in either orientation.
+    const availableWidth = dimensions.width - insets.left - insets.right;
+    const availableHeight = dimensions.height - insets.top - insets.bottom;
+    const videoWidth = Math.min(
+      availableWidth,
+      availableHeight * videoAspectRatio,
+    );
+    const videoHeight = videoWidth / videoAspectRatio;
+    const leftPosition = insets.left + (availableWidth - videoWidth) / 2;
+    const topPosition = insets.top + (availableHeight - videoHeight) / 2;
 
     // When in custom fullscreen mode
     return (
@@ -149,7 +116,7 @@ export function Fullscreen(props: {
         style={[
           styles.fullscreenContainer,
           {
-            width: isLandscape ? dimensions.width + 40 : dimensions.width,
+            width: dimensions.width,
             height: dimensions.height,
           },
         ]}
@@ -158,17 +125,19 @@ export function Fullscreen(props: {
           style={[
             styles.videoContainer,
             {
-              width: isLandscape ? videoWidth + 40 : videoWidth,
+              width: videoWidth,
               height: videoHeight,
               left: leftPosition,
               top: topPosition,
             },
           ]}
         >
-          <Video
-            objectFit={props.objectFit}
-            pictureInPictureEnabled={props.pictureInPictureEnabled}
-          />
+          <VideoRetry>
+            <Video
+              objectFit={props.objectFit}
+              pictureInPictureEnabled={props.pictureInPictureEnabled}
+            />
+          </VideoRetry>
           <AudioOnlyOverlay />
           <DanmuOverlay
             enabled={danmuEnabled}
@@ -179,6 +148,7 @@ export function Fullscreen(props: {
           />
           <CaptionOverlay />
           {props.children}
+          <PlaybackElsewhereOverlay />
         </View>
       </View>
     );
@@ -203,6 +173,7 @@ export function Fullscreen(props: {
       />
       <CaptionOverlay />
       {props.children}
+      <PlaybackElsewhereOverlay />
     </>
   );
 }

@@ -73,3 +73,16 @@ func (m *DBModel) HasBetaInvite(ctx context.Context, fromRepoDID, subjectDID, fe
 	}
 	return count > 0, nil
 }
+
+// ListBetaInvites returns every place.stream.beta.invite record published by fromRepoDID.
+func (m *DBModel) ListBetaInvites(ctx context.Context, fromRepoDID string) ([]BetaInvite, error) {
+	var invites []BetaInvite
+	err := m.DB.WithContext(ctx).
+		Where("repo_did = ?", fromRepoDID).
+		Order("indexed_at ASC, uri ASC").
+		Find(&invites).Error
+	if err != nil {
+		return nil, fmt.Errorf("list beta invites: %w", err)
+	}
+	return invites, nil
+}

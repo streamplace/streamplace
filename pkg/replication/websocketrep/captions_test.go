@@ -19,7 +19,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
 	"github.com/decred/dcrd/dcrec/secp256k1"
 	"github.com/gorilla/websocket"
-	glex "github.com/streamplace/glex/runtime"
 	upstream "github.com/streamplace/muxl/go"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/atproto"
@@ -135,10 +134,10 @@ func TestCaptionSyndicationWebsocketRoundTripAndLegacyOrigin(t *testing.T) {
 			release := func() { releaseOnce.Do(func() { close(closeServer) }) }
 			defer release()
 			wsURL := strings.Replace(server.URL, "http://", "ws://", 1)
-			view := &placestream.BroadcastDefs_BroadcastOriginView{Record: &glex.LexiconTypeDecoder{Val: &placestream.BroadcastOrigin{Streamer: did, Server: "did:web:upstream.example", WebsocketURL: &wsURL}}}
-			r := NewWebsocketReplicator(b, m, mm, nil)
+			origin := &placestream.BroadcastOrigin{Streamer: did, Server: "did:web:upstream.example", WebsocketURL: &wsURL}
+			r := NewWebsocketReplicator(&config.CLI{StreamSessionTimeout: time.Minute}, b, m, mm, nil, nil)
 			done := make(chan error, 1)
-			go func() { done <- r.openWebsocket(ctx, view) }()
+			go func() { done <- r.openWebsocket(ctx, origin, func() {}) }()
 			require.Equal(t, captions.SyndicationVersion, <-capability)
 			require.NoError(t, <-serverErr)
 			if supportsCaptions {

@@ -39,7 +39,7 @@ type Model interface {
 	CountRepos() (int64, error)
 	SearchReposByHandle(query string, limit int) ([]Repo, error)
 	UpdateRepo(repo *Repo) error
-	UpdateRepoIdentity(did, handle, pds string) error
+	UpdateRepoIdentity(did, handle, pds string) ([]string, error)
 	AdvanceRepoBackfill(ctx context.Context, did, version, rootCID, floor string, done bool) (bool, error)
 	AdvanceRepoVersion(ctx context.Context, did, from, to string) (bool, error)
 	MarkRepoForRepair(ctx context.Context, did, from string) (bool, error)
@@ -48,7 +48,7 @@ type Model interface {
 
 	UpdateSigningKey(key *SigningKey) error
 	GetSigningKey(ctx context.Context, did, repoDID string) (*SigningKey, error)
-	GetSigningKeyByRKey(ctx context.Context, rkey string) (*SigningKey, error)
+	RevokeSigningKey(ctx context.Context, uri, repoRev string, revokedAt time.Time) (*SigningKey, error)
 	GetSigningKeysForRepo(repoDID string) ([]SigningKey, error)
 
 	CreateFollow(ctx context.Context, userDID, rev string, follow appbsky.GraphFollow) error
@@ -72,6 +72,7 @@ type Model interface {
 
 	CreateTeleport(ctx context.Context, tp *Teleport) error
 	GetLatestTeleportForRepo(repoDID string) (*Teleport, error)
+	GetTeleportForViewer(repoDID, resumeURI, resumeCID string) (*Teleport, error)
 	GetActiveTeleportsForRepo(repoDID string) ([]Teleport, error)
 	GetActiveTeleportsToRepo(targetDID string) ([]Teleport, error)
 	GetTeleportByURI(uri string) (*Teleport, error)
@@ -87,18 +88,18 @@ type Model interface {
 	ListChatAccessRules(ctx context.Context, repoDID string) ([]ChatAccessRule, error)
 	ChatAccessSubjects(ctx context.Context) ([]string, map[string][]string, error)
 	VerificationsFor(ctx context.Context, subjectDIDs []string, issuerDIDs []string) (map[string][]Verification, error)
-	GetBlock(ctx context.Context, rkey string) (*Block, error)
+	GetBlock(ctx context.Context, uri string) (*Block, error)
 	GetUserBlock(ctx context.Context, userDID, subjectDID string) (*Block, error)
-	DeleteBlock(ctx context.Context, rkey string) error
+	DeleteBlock(ctx context.Context, uri string) error
 
 	CreateChatMessage(ctx context.Context, message *ChatMessage) error
 	MostRecentChatMessages(repoDID string, since time.Time) ([]placestream.ChatDefs_MessageView, error)
 	GetChatMessage(uri string) (*ChatMessage, error)
-	DeleteChatMessage(ctx context.Context, uri string, deletedAt *time.Time) error
+	DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error)
 
 	CreateGate(ctx context.Context, gate *Gate) error
-	DeleteGate(ctx context.Context, rkey string) error
-	GetGate(ctx context.Context, rkey string) (*Gate, error)
+	DeleteGate(ctx context.Context, uri string) error
+	GetGate(ctx context.Context, uri string) (*Gate, error)
 	GetUserGates(ctx context.Context, userDID string) ([]*Gate, error)
 
 	CreatePinnedRecord(ctx context.Context, pin *PinnedRecord) error
@@ -122,6 +123,7 @@ type Model interface {
 	UpsertRelayCursor(host string, cursor int64, lastEventTime int64) error
 
 	CreateLabel(label *Label) error
+	VerifiedAccounts(ctx context.Context, dids, labelers []string, now time.Time) ([]string, error)
 	GetActiveLabels(uri string) ([]*comatproto.LabelDefs_Label, error)
 
 	UpdateBroadcastOrigin(ctx context.Context, origin placestream.BroadcastOrigin, aturi syntax.ATURI) error
@@ -176,6 +178,7 @@ type Model interface {
 	UpsertBetaInvite(ctx context.Context, rec placestream.BetaInvite, aturi syntax.ATURI) error
 	DeleteBetaInvite(ctx context.Context, uri string) error
 	HasBetaInvite(ctx context.Context, fromRepoDID, subjectDID, feature string) (bool, error)
+	ListBetaInvites(ctx context.Context, fromRepoDID string) ([]BetaInvite, error)
 	UpsertBetaRequest(ctx context.Context, rec placestream.BetaRequest, aturi syntax.ATURI) error
 	DeleteBetaRequest(ctx context.Context, uri string) error
 	HasBetaRequest(ctx context.Context, subjectDID, feature string) (bool, error)
@@ -185,9 +188,10 @@ type Model interface {
 	GetMediaViewCountByURI(ctx context.Context, uri string) (*placestream.MediaViewCount, error)
 	GetVideoView(ctx context.Context, uri string) (*placestream.MediaGetVideo_VideoView, error)
 	GetVideoList(ctx context.Context, repoDID string, limit int, cursor string, hostedByServerDID string) (placestream.MediaGetVideoList_Output, error)
+	WalkVideoContentBlobs(ctx context.Context, visit func(string) error) error
 
 	CreateVodComment(ctx context.Context, comment *VodComment) error
-	DeleteVodComment(ctx context.Context, uri string, deletedAt *time.Time) error
+	DeleteVodComment(ctx context.Context, uri, repoRev string, deletedAt time.Time) error
 	GetVodComment(uri string) (*VodComment, error)
 	GetCommentsForVideo(ctx context.Context, videoURI string, limit int, cursor *time.Time) ([]placestream.VodDefs_CommentView, *time.Time, error)
 
@@ -199,14 +203,13 @@ type Model interface {
 	GetLikeCount(ctx context.Context, subject string) (int64, error)
 
 	CreateVodGate(ctx context.Context, gate *VodGate) error
-	DeleteVodGate(ctx context.Context, rkey string) error
-	GetVodGate(ctx context.Context, rkey string) (*VodGate, error)
+	DeleteVodGate(ctx context.Context, uri string) error
+	GetVodGate(ctx context.Context, uri string) (*VodGate, error)
 	GetUserVodGates(ctx context.Context, userDID string) ([]*VodGate, error)
 }
 
-// DO NOT UPDATE THIS UNLESS A BREAKING CHANGE IS MADE
-// WHICH ALSO SHOULD NOT HAPPEN
-var DBRevision = 5
+// DBRevision selects the on-disk index schema. A new revision is rebuilt with streamplace sync.
+var DBRevision = 6
 
 // MakeDB opens the index with the default connection pool. Callers with a
 // configured pool size (--index-db-connections) use [MakeDBConns].

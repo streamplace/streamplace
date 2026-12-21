@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -81,6 +83,28 @@ func TestStreamThroughMuxl(t *testing.T) {
 	// across builds; we just confirm both hashes are computable.
 	full := sha256.Sum256(out.Bytes())
 	require.NotEmpty(t, hex.EncodeToString(full[:]))
+}
+
+func TestStreamThroughMuxlStorageError(t *testing.T) {
+	warmGST()
+	fixture, err := os.ReadFile(getFixture("av1-12-aac.mp4"))
+	require.NoError(t, err)
+	signer, err := newUploadSigner(time.Now())
+	require.NoError(t, err)
+	storageErr := errors.New("staging storage unavailable")
+	r, w := io.Pipe()
+	require.NoError(t, r.CloseWithError(storageErr))
+	done := make(chan error, 1)
+	go func() {
+		_, err := streamThroughMuxl(t.Context(), bytes.NewReader(fixture), int64(len(fixture)), w, nil, signer.SignerInput)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, storageErr)
+	case <-time.After(30 * time.Second):
+		t.Fatal("signer did not shut down after storage failed")
+	}
 }
 
 // teeWriter is io.MultiWriter inlined to two writers — slightly cheaper

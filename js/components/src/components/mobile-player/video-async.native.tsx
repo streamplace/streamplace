@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { LayoutChangeEvent, Linking } from "react-native";
 import {
   MediaStream,
+  MediaStreamTrack,
   RTCView,
   RTCView as RTCViewIngest,
 } from "react-native-webrtc";
@@ -14,6 +15,7 @@ import {
   PlayerProtocol,
   PlayerStatus,
   Text,
+  useAudioTrackLevels,
   useEffectiveVolume,
   usePlayerStore as useIngestPlayerStore,
   useMuted,
@@ -31,6 +33,14 @@ import {
   p,
 } from "../../lib/theme/atoms";
 import { statusColors } from "../../lib/theme/tokens";
+import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import {
+  exceedsDefaultAbrCap,
+  levelDisplayName,
+  nativeMaxResolution,
+  type NativeVideoTrackInfo,
+} from "../../player-store/abr";
+import type { VodLevel } from "../../player-store/player-state";
 import { useNativeSubtitles } from "../captions/use-native-subtitles";
 import { srcToUrl } from "./shared";
 import useWebRTC, { useWebRTCIngest } from "./use-webrtc";
@@ -75,6 +85,26 @@ export function NativeVideo(props?: {
   const mode = usePlayerStore((x) => x.mode);
 
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  const sourceVideo = useLivestreamStoreOptional((x) => x.segment?.video?.[0]);
+  const [availableVideoTracks, setAvailableVideoTracks] = useState<
+    NativeVideoTrackInfo[]
+  >([]);
+  const maxResolution = nativeMaxResolution(
+    selectedRendition,
+    allowHighQuality,
+    sourceVideo,
+    availableVideoTracks,
+  );
+  const maxResWidth = maxResolution?.width ?? null;
+  const maxResHeight = maxResolution?.height ?? null;
+  const setVodLevels = usePlayerStore((x) => x.setVodLevels);
+  const setPlayingVODRendition = usePlayerStore(
+    (x) => x.setPlayingVODRendition,
+  );
+  const setHasHighQualityVariant = usePlayerStore(
+    (x) => x.setHasHighQualityVariant,
+  );
   const src = usePlayerStore((x) => x.src);
   const { url } = srcToUrl({ src: src, selectedRendition }, protocol);
   const setStatus = usePlayerStore((x) => x.setStatus);
@@ -87,14 +117,16 @@ export function NativeVideo(props?: {
   const setPlayerWidth = usePlayerStore((x) => x.setPlayerWidth);
   const setPlayerHeight = usePlayerStore((x) => x.setPlayerHeight);
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
+  const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
   const setDuration = usePlayerStore((x) => x.setDuration);
   const setBufferedEnd = usePlayerStore((x) => x.setBufferedEnd);
-  const playTime = usePlayerStore((x) => x.playTime);
+  const playbackRate = usePlayerStore((x) => x.playbackRate);
+  const setSeekTo = usePlayerStore((x) => x.setSeekTo);
   const startTime = usePlayerStore((x) => x.startTime);
   const setTogglePlayPause = usePlayerStore((x) => x.setTogglePlayPause);
   const status = usePlayerStore((x) => x.status);
   const statusRef = useRef(status);
-  const lastReportedTimeRef = useRef(0);
+  const endedRef = useRef(false);
   // Source+time already seeked to, so a status change never re-seeks.
   const appliedStartRef = useRef<string | null>(null);
 
@@ -121,19 +153,20 @@ export function NativeVideo(props?: {
   }, [setStatus]);
 
   const player = useVideoPlayer({ uri: url, contentType: "hls" }, (player) => {
-    player.addListener("playingChange", ({ isPlaying }) => {
-      if (isPlaying) {
-        setStatus(PlayerStatus.PLAYING);
-      } else {
-        setStatus(PlayerStatus.WAITING);
-      }
-    });
     player.loop = mode !== "vod";
     player.muted = muted;
+    player.maxResolution = maxResolution;
     player.play();
   });
 
   useNativeSubtitles(player);
+
+  useEffect(() => {
+    player.maxResolution =
+      maxResWidth !== null && maxResHeight !== null
+        ? { width: maxResWidth, height: maxResHeight }
+        : null;
+  }, [player, maxResWidth, maxResHeight]);
 
   useEffect(() => {
     player.muted = muted;
@@ -144,11 +177,16 @@ export function NativeVideo(props?: {
   }, [volume, player]);
 
   useEffect(() => {
+    player.playbackRate = playbackRate;
+  }, [player, playbackRate]);
+
+  useEffect(() => {
     statusRef.current = status;
   }, [status]);
 
   useEffect(() => {
     player.loop = mode !== "vod";
+    endedRef.current = false;
   }, [player, mode]);
 
   useEffect(() => {
@@ -156,18 +194,26 @@ export function NativeVideo(props?: {
       if (statusRef.current === PlayerStatus.PLAYING) {
         player.pause();
       } else {
+        if (
+          mode === "vod" &&
+          (endedRef.current ||
+            (player.duration > 0 && player.currentTime >= player.duration))
+        ) {
+          endedRef.current = false;
+          player.currentTime = 0;
+          setPlayTime(0);
+        }
         player.play();
       }
     });
     return () => setTogglePlayPause(() => {});
-  }, [player, setTogglePlayPause]);
+  }, [player, setTogglePlayPause, mode, setPlayTime]);
 
   useEffect(() => {
     if (mode !== "vod") return;
     const interval = setInterval(() => {
-      const currentTime = player.currentTime;
       const duration = player.duration;
-      lastReportedTimeRef.current = currentTime;
+      const currentTime = endedRef.current ? duration : player.currentTime;
       setPlayTime(currentTime);
       if (isFinite(duration) && duration > 0) {
         setDuration(duration);
@@ -181,12 +227,31 @@ export function NativeVideo(props?: {
   }, [mode, player, setPlayTime, setDuration, setBufferedEnd]);
 
   useEffect(() => {
-    if (mode !== "vod") return;
-    const diff = Math.abs(playTime - lastReportedTimeRef.current);
-    if (diff > 1.0) {
-      player.seekBy(playTime - player.currentTime);
-    }
-  }, [playTime, mode, player]);
+    if (mode !== "vod" || status !== PlayerStatus.PLAYING) return;
+    setObservePlayhead((onTime) => {
+      onTime(player.currentTime);
+      // Expo samples on the player thread; reading currentTime from JS on
+      // every frame would synchronously block on Android's main thread.
+      const sub = player.addListener("timeUpdate", ({ currentTime }) =>
+        onTime(currentTime),
+      );
+      player.timeUpdateEventInterval = 1 / 60;
+      return () => {
+        sub.remove();
+        player.timeUpdateEventInterval = 0;
+      };
+    });
+    return () => setObservePlayhead(undefined);
+  }, [mode, player, setObservePlayhead, status]);
+
+  useEffect(() => {
+    setSeekTo((time) => {
+      endedRef.current = false;
+      player.currentTime = time;
+      setPlayTime(time);
+    });
+    return () => setSeekTo(() => {});
+  }, [player, setSeekTo, setPlayTime]);
 
   // Start a VOD where a `?t=` link asked. The player only accepts a
   // position once the source is loaded, so wait for readyToPlay; the ref
@@ -225,6 +290,20 @@ export function NativeVideo(props?: {
       return player.addListener(evType, (...args) => {
         const now = new Date();
         console.log("video native event", evType);
+        if (evType === "sourceChange") {
+          endedRef.current = false;
+          setAvailableVideoTracks([]);
+        }
+        if (
+          evType === "playToEnd" &&
+          mode === "vod" &&
+          Number.isFinite(player.duration) &&
+          player.duration > 0
+        ) {
+          endedRef.current = true;
+          setPlayTime(player.duration);
+          setStatus(PlayerStatus.PAUSE);
+        }
         if (evType === "statusChange") {
           console.log("player.status", ...args, { url });
         }
@@ -235,10 +314,67 @@ export function NativeVideo(props?: {
     subs.push(
       player.addListener("playingChange", ({ isPlaying }) => {
         if (isPlaying) {
+          if (mode === "vod") {
+            const duration = player.duration;
+            if (Number.isFinite(duration) && duration > 0)
+              setDuration(duration);
+          }
           setStatus(PlayerStatus.PLAYING);
         } else {
-          setStatus(PlayerStatus.WAITING);
+          if (mode === "vod" && !endedRef.current) {
+            setPlayTime(player.currentTime);
+          }
+          setStatus(
+            mode === "vod" &&
+              (endedRef.current || player.status === "readyToPlay")
+              ? PlayerStatus.PAUSE
+              : PlayerStatus.WAITING,
+          );
         }
+      }),
+      // Tells usePlaybackSession its sid may have been rejected.
+      player.addListener("statusChange", ({ status }) => {
+        if (status === "error") setStatus(PlayerStatus.ERROR);
+      }),
+      player.addListener("sourceLoad", ({ availableVideoTracks: tracks }) => {
+        if (!Array.isArray(tracks)) return;
+        setAvailableVideoTracks(tracks);
+        setHasHighQualityVariant(
+          tracks.some((track) =>
+            exceedsDefaultAbrCap({
+              width: track.size?.width,
+              height: track.size?.height,
+              frameRate: track.frameRate ?? undefined,
+            }),
+          ),
+        );
+        if (mode !== "vod") return;
+        const seen = new Set<string>();
+        const levels: VodLevel[] = [];
+        for (const track of tracks) {
+          const name = levelDisplayName({
+            width: track.size?.width,
+            height: track.size?.height,
+            bitrate: track.peakBitrate ?? track.bitrate ?? undefined,
+          });
+          if (seen.has(name)) continue;
+          seen.add(name);
+          levels.push({
+            name,
+            frameRate: track.frameRate ?? undefined,
+          });
+        }
+        setVodLevels(levels);
+      }),
+      player.addListener("videoTrackChange", ({ videoTrack }) => {
+        if (!videoTrack) return;
+        setPlayingVODRendition(
+          levelDisplayName({
+            width: videoTrack.size?.width,
+            height: videoTrack.size?.height,
+            bitrate: videoTrack.peakBitrate ?? videoTrack.bitrate ?? undefined,
+          }),
+        );
       }),
     );
 
@@ -247,7 +383,18 @@ export function NativeVideo(props?: {
         sub.remove();
       }
     };
-  }, [player, playerEvent, setStatus, spurl]);
+  }, [
+    player,
+    playerEvent,
+    setStatus,
+    spurl,
+    mode,
+    setPlayTime,
+    setDuration,
+    setVodLevels,
+    setPlayingVODRendition,
+    setHasHighQualityVariant,
+  ]);
 
   return (
     <>
@@ -281,7 +428,10 @@ export function NativeWHEP(props?: {
 }) {
   const selectedRendition = usePlayerStore((x) => x.selectedRendition);
   const src = usePlayerStore((x) => x.src);
-  const [stream, stuck] = useWebRTC(src, selectedRendition);
+  const [stream, stuck, audioTracks, audioGroups, videoFrames] = useWebRTC(
+    src,
+    selectedRendition,
+  );
   const status = usePlayerStore((x) => x.status);
 
   const setPlayerWidth = usePlayerStore((x) => x.setPlayerWidth);
@@ -306,6 +456,7 @@ export function NativeWHEP(props?: {
   const setStatus = usePlayerStore((x) => x.setStatus);
   const muted = useMuted();
   const volume = useEffectiveVolume();
+  const levels = useAudioTrackLevels(audioGroups);
 
   useEffect(() => {
     if (stuck && status === PlayerStatus.PLAYING) {
@@ -328,16 +479,14 @@ export function NativeWHEP(props?: {
   //   setStatus(PlayerStatus.PLAYING);
   // }, [mediaStream, setStatus]);
 
+  // Every received audio track plays; the levels pick the full mix or stems.
   useEffect(() => {
-    if (!mediaStream) {
-      return;
-    }
-    mediaStream.getTracks().forEach((track) => {
-      if (track.kind === "audio") {
-        track._setVolume(muted ? 0 : volume);
-      }
+    audioTracks.forEach((track, i) => {
+      (track as unknown as MediaStreamTrack | undefined)?._setVolume(
+        muted ? 0 : volume * (levels[i] ?? 0),
+      );
     });
-  }, [mediaStream, muted, volume]);
+  }, [audioTracks, muted, volume, levels]);
 
   // Keep the playerStore videoRef in sync for PiP (if possible)
   useEffect(() => {
@@ -353,6 +502,9 @@ export function NativeWHEP(props?: {
   return (
     <>
       <RTCView
+        // Tagged once video frames arrive, which e2e flows wait on: the
+        // loading overlay also clears on audio alone.
+        testID={videoFrames ? "player-video" : undefined}
         mirror={false}
         objectFit={props?.objectFit || "contain"}
         streamURL={mediaStream.toURL()}

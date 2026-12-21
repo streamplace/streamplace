@@ -490,6 +490,18 @@ export const scrims = {
   light: "rgba(0,0,0,0.55)",
 } as const;
 
+/** Foreground and separate backplates for transient feedback over video. */
+export const playerActionFeedback = {
+  background: "rgba(0,0,0,0.5)",
+  foreground: colors.white,
+  foregroundOpacity: 0.8,
+} as const;
+
+export const brandDefaults = {
+  primary: colors.primary[500],
+  secondary: colors.secondary[500],
+} as const;
+
 /**
  * Spacing — 4px base grid. Canonical steps: 4, 8, 12, 16, 24, 32, 48, 64
  * (keys 1, 2, 3, 4, 6, 8, 12, 16). Off-grid keys are deprecated and will be
@@ -820,6 +832,13 @@ export const motion = {
   easingCss: "cubic-bezier(0.25, 0.1, 0.25, 1)",
   /** subtle spring, allowed ONLY for sheet presentation */
   sheetSpring: { damping: 30, stiffness: 300 },
+} as const;
+
+// Match React Native Web's large ActivityIndicator before React is available.
+export const loadingIndicator = {
+  size: 36,
+  duration: 750,
+  trackOpacity: 0.2,
 } as const;
 
 /** @deprecated use `motion` (fast/base/slow) */

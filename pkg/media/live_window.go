@@ -2,8 +2,11 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -52,16 +55,31 @@ func newLiveWindow() *livehls.Writer {
 // stream). In the latter case the window is dropped from the map so it's freed
 // and the stream reads as offline; it's recreated if the stream resumes.
 func (mm *MediaManager) GetLiveWindow(did string) *livehls.Writer {
+	w, _ := mm.LiveWindowState(did)
+	return w
+}
+
+// LiveWindowState is GetLiveWindow plus whether the window's latest segment
+// was published (the stream is live to the public) rather than pre-live, read
+// under one lock: a window and a flag fetched separately can straddle the
+// stream going public and pair a preview window with the public flag.
+func (mm *MediaManager) LiveWindowState(did string) (*livehls.Writer, bool) {
 	mm.liveWindowsMut.Lock()
 	defer mm.liveWindowsMut.Unlock()
 	w := mm.liveWindows[did]
-	if w != nil && w.Empty() {
-		delete(mm.liveWindows, did)
-		delete(mm.liveWindowPublished, did)
-		delete(mm.liveWindowLatest, did)
-		return nil
+	if w != nil {
+		hasSegments, expired := w.Status()
+		if expired {
+			delete(mm.liveWindows, did)
+			delete(mm.liveWindowPublished, did)
+			delete(mm.liveWindowLatest, did)
+			delete(mm.prelivePlayback, did)
+		}
+		if !hasSegments {
+			return nil, false
+		}
 	}
-	return w
+	return w, mm.liveWindowPublished[did]
 }
 
 // LiveWindowPublished reports whether the streamer's latest windowed segment
@@ -70,6 +88,39 @@ func (mm *MediaManager) LiveWindowPublished(did string) bool {
 	mm.liveWindowsMut.Lock()
 	defer mm.liveWindowsMut.Unlock()
 	return mm.liveWindowPublished[did]
+}
+
+// ErrPlaybackStartedElsewhere refuses a pre-live playback session that a
+// newer one of the streamer's has replaced.
+var ErrPlaybackStartedElsewhere = errors.New("pre-live playback started elsewhere")
+
+// prelivePlay is the one playback a pre-live stream plays to: an owner
+// session, and within it the WebRTC connection, if any, that holds it.
+type prelivePlay struct{ session, conn string }
+
+// ClaimPrelivePlayback makes session (a TID, so newer sorts later) the
+// streamer's one pre-live playback unless a newer one holds it, and reports
+// whether it holds it. conn, a time-ordered WebRTC connection ID, must also be
+// the session's newest: WebRTC media goes wherever the offer says, so a session
+// gets one connection; HLS ("") always answers its session's bound client.
+func (mm *MediaManager) ClaimPrelivePlayback(did, session, conn string) bool {
+	mm.liveWindowsMut.Lock()
+	defer mm.liveWindowsMut.Unlock()
+	cur := mm.prelivePlayback[did]
+	if session == "" || session < cur.session || (session == cur.session && conn != "" && conn < cur.conn) {
+		return false
+	}
+	if session > cur.session {
+		cur = prelivePlay{session: session}
+	}
+	if conn != "" {
+		cur.conn = conn
+	}
+	if mm.prelivePlayback == nil {
+		mm.prelivePlayback = map[string]prelivePlay{}
+	}
+	mm.prelivePlayback[did] = cur
+	return true
 }
 
 // feedLiveWindow re-derives the per-track event stream from a stored canonical
@@ -82,18 +133,15 @@ func (mm *MediaManager) LiveWindowPublished(did string) bool {
 // whether its latest segment was published. The getLive* handlers keep an
 // unpublished window to the streamer's own playback session (see spxrpc's
 // getPlaybackSession) — the HLS counterpart of WebRTC's viewer == streamer
-// gate — and answer StreamNotLive to everyone else. When the stream goes
-// public the window is started over, so no preview segment is ever served
-// as part of the public stream.
+// gate — and answer StreamNotLive to everyone else. A window serves one
+// visibility for life: the stream going public, or back to preview, starts
+// a new one, so a request still holding the old writer never reads bytes of
+// the other visibility appended after it was authorized.
 func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment []byte, start time.Time, published bool) {
 	// Segments are fed from concurrent goroutines, so the window's state
-	// change and the choice of writer happen under one lock: a preview
-	// segment that picked its writer after the stream went public would
-	// otherwise land in the public window. Nor is arrival order segment
-	// order: a pre-live segment that finishes validating after the stream
-	// went public is dropped rather than flipping the window back to a
-	// preview under its viewers. A pre-live segment newer than everything
-	// in the window is the stream going back to preview, and does flip it.
+	// change and the choice of writer happen under one lock. Nor is arrival
+	// order segment order: ignore older segments of the other visibility.
+	// An addendum without a timestamp cannot switch an existing window.
 	mm.liveWindowsMut.Lock()
 	if mm.liveWindowPublished == nil {
 		mm.liveWindowPublished = map[string]bool{}
@@ -101,21 +149,19 @@ func (mm *MediaManager) feedLiveWindow(ctx context.Context, did string, segment 
 	if mm.liveWindowLatest == nil {
 		mm.liveWindowLatest = map[string]time.Time{}
 	}
-	if !published && mm.liveWindowPublished[did] && start.Before(mm.liveWindowLatest[did]) {
+	w := mm.liveWindows[did]
+	flips := published != mm.liveWindowPublished[did]
+	if flips && w != nil && (start.IsZero() || start.Before(mm.liveWindowLatest[did])) {
 		mm.liveWindowsMut.Unlock()
-		log.Debug(ctx, "dropping pre-live segment that arrived after the stream went public", "did", did, "start", start)
+		log.Debug(ctx, "dropping segment that arrived after the stream changed visibility", "did", did, "start", start, "published", published)
 		return
 	}
-	w := mm.liveWindows[did]
-	if published && !mm.liveWindowPublished[did] && w != nil {
-		// The stream just went public. The window's flag is per stream, not
-		// per segment, so everything in it is about to be served to anyone;
-		// the pre-live preview segments still sitting in it must not be. The
-		// public window starts at this segment.
-		w = nil
-	}
-	if w == nil {
-		w = newLiveWindow()
+	if w == nil || flips {
+		if w == nil {
+			w = newLiveWindow()
+		} else {
+			w = w.Cutover()
+		}
 		mm.liveWindows[did] = w
 	}
 	mm.liveWindowPublished[did] = published
@@ -154,11 +200,12 @@ func (mm *MediaManager) FeedLiveRenditions(ctx context.Context, did string, adde
 	mm.feedLiveWindow(ctx, did, addendum, start, published)
 }
 
-// LiveRenditionNames lists the transcoded renditions the streamer's live
-// window currently carries, highest first, named the way the player and
-// the transcode profiles name them ("720p"): what a viewer of this node can
-// actually pick, whether the node transcoded them or received them from
-// the origin. Empty when the stream has no window or no renditions yet.
+// LiveRenditionNames lists the renditions the streamer's live window
+// currently carries besides the source, highest first, named the way the
+// player and the transcode profiles name them ("720p"): what a viewer of
+// this node can actually pick, whether the streamer sent them alongside
+// the source, the node transcoded them or received them from the origin.
+// Empty when the stream has no window or no renditions yet.
 func (mm *MediaManager) LiveRenditionNames(did string) []string {
 	w := mm.GetLiveWindow(did)
 	if w == nil {
@@ -182,21 +229,36 @@ func renditionEdge(width, height uint32) uint32 {
 	return height
 }
 
+// renditionNames names the video tracks, highest first, once per name, but
+// for the source's: the first track, whose fallbacks in other codecs go by
+// its name. A name needs an H.264 track, as WebRTC plays a name only then
+// (see bus.PacketizedSegment.Renditions).
 func renditionNames(tracks []livehls.VideoTrack) []string {
-	var rs []livehls.VideoTrack
+	type named struct {
+		id   uint64
+		edge uint32
+		name string
+		h264 bool
+	}
+	var rs []named
 	for _, t := range tracks {
 		id, err := strconv.ParseUint(t.ID, 10, 32)
-		if err != nil || uint32(id) < renditionTrackBase || t.Height == 0 {
+		if err != nil || t.Height == 0 {
 			continue
 		}
-		rs = append(rs, t)
+		c, _ := VideoCodecForCatalog(t.Codec)
+		rs = append(rs, named{id: id, edge: renditionEdge(t.Width, t.Height), name: RenditionName(t.Width, t.Height), h264: c.Name == VideoH264.Name})
 	}
-	sort.Slice(rs, func(i, j int) bool {
-		return renditionEdge(rs[i].Width, rs[i].Height) > renditionEdge(rs[j].Width, rs[j].Height)
-	})
-	names := make([]string, 0, len(rs))
-	for _, t := range rs {
-		names = append(names, RenditionName(t.Width, t.Height))
+	if len(rs) == 0 {
+		return nil
+	}
+	source := slices.MinFunc(rs, func(a, b named) int { return cmp.Compare(a.id, b.id) }).name
+	sort.SliceStable(rs, func(i, j int) bool { return rs[i].edge > rs[j].edge })
+	var names []string
+	for _, r := range rs {
+		if r.h264 && r.name != source && !slices.Contains(names, r.name) {
+			names = append(names, r.name)
+		}
 	}
 	return names
 }

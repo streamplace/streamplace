@@ -80,6 +80,11 @@ type Track struct {
 	Height     uint32
 	Channels   uint32
 	SampleRate uint32
+	// Group is an audio track's alternateGroup: tracks sharing one carry the
+	// same sound in different codecs, and the lowest group is the full mix
+	// (0 when the stream doesn't distinguish its audio). Higher groups are
+	// stems for WebRTC viewers; HLS plays the full mix only.
+	Group uint32
 
 	Segments []Segment
 
@@ -92,18 +97,25 @@ type Track struct {
 // Writer assembles an in-memory live HLS window from the muxl event stream.
 // Safe for concurrent Observe and read/serve.
 type Writer struct {
-	mu        sync.Mutex
-	tracks    map[string]*Track
-	order     []string      // track ids, sorted
-	window    int           // segments advertised per track; 0 = all retained
-	minDur    time.Duration // the advertised window never spans less than this; 0 = count only
-	minFrag   time.Duration // signed segments shorter than this are joined into one fragment; 0 = none
-	retention time.Duration // max segment age before eviction; 0 = keep 2×window instead
-	finished  bool
+	mu          sync.Mutex
+	tracks      map[string]*Track
+	order       []string // track ids, sorted
+	firstSeq    uint64   // starting sequence for a track first seen in this window
+	lastArrival time.Time
+	finished    bool
+	sealed      bool
 	// epoch is the start time of the first segment observed with a start time:
 	// the zero of the subtitle rendition's cue timeline (see SubtitleWindow).
 	epoch time.Time
-	now   func() time.Time // clock, overridable in tests
+	writerConfig
+}
+
+type writerConfig struct {
+	window    int           // segments advertised per track; 0 = all retained
+	minDur    time.Duration // advertised media duration floor; 0 = count only
+	minFrag   time.Duration // minimum fragment duration; 0 = don't join segments
+	retention time.Duration // max segment age; 0 = keep 2×window instead
+	now       func() time.Time
 }
 
 // Option configures a Writer.
@@ -160,11 +172,31 @@ func WithRetention(d time.Duration) Option {
 
 // NewWriter returns an empty in-memory live HLS window.
 func NewWriter(opts ...Option) *Writer {
-	w := &Writer{tracks: map[string]*Track{}, now: time.Now}
+	w := &Writer{tracks: map[string]*Track{}, writerConfig: writerConfig{now: time.Now}}
 	for _, opt := range opts {
 		opt(w)
 	}
+	w.lastArrival = w.now()
 	return w
+}
+
+// Cutover seals the old window for existing readers. Only its configuration
+// and next media sequence are carried over, never its segments or init data.
+func (w *Writer) Cutover() *Writer {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.sealed = true
+	firstSeq := w.firstSeq
+	for _, t := range w.tracks {
+		firstSeq = max(firstSeq, t.nextSeq)
+	}
+	return &Writer{
+		tracks:       map[string]*Track{},
+		firstSeq:     firstSeq,
+		lastArrival:  w.now(),
+		epoch:        w.epoch,
+		writerConfig: w.writerConfig,
+	}
 }
 
 // Observe folds one muxl event into the window without wall-clock timing;
@@ -184,6 +216,9 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, start time.Time) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.sealed {
+		return nil
+	}
 
 	switch ev.Type {
 	case "init":
@@ -199,6 +234,7 @@ func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, start time.Time) error {
 		if w.epoch.IsZero() {
 			w.epoch = start
 		}
+		w.lastArrival = now
 		for _, tid := range sortedKeys(ev.Tracks) {
 			t := w.track(tid)
 			if n := len(t.Segments); n > 0 && t.Segments[n-1].open {
@@ -263,20 +299,19 @@ func (w *Writer) evictExpired(now time.Time) {
 	}
 }
 
-// Empty reports whether the window holds no segments on any track (after aging
-// out expired ones). The serving layer uses this to drop an ended stream's
-// window — freeing it and returning "no live stream" so players stop replaying
-// the stale tail.
-func (w *Writer) Empty() bool {
+// Status reports whether the window holds segments, and whether an empty
+// window has aged out. A new window is kept while its first feed is in flight.
+func (w *Writer) Status() (hasSegments, expired bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.evictExpired(w.now())
+	now := w.now()
+	w.evictExpired(now)
 	for _, t := range w.tracks {
 		if len(t.Segments) > 0 {
-			return false
+			return true, false
 		}
 	}
-	return true
+	return false, w.retention > 0 && now.Sub(w.lastArrival) >= w.retention
 }
 
 // advertised is the slice of a track's retained segments the media playlist
@@ -412,18 +447,44 @@ func (w *Writer) SegmentData(trackID string, seq uint64) []byte {
 func (w *Writer) PrimaryAudioTrackID() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	primaryAudio := ""
+	return w.primaryAudio()
+}
+
+// mainAudioTracks lists the full mix's audio tracks (the lowest Group), in
+// order. Caller holds w.mu.
+func (w *Writer) mainAudioTracks() []string {
+	var main []string
+	var group uint32
 	for _, tid := range w.order {
-		if t := w.tracks[tid]; t != nil && t.Type == "audio" {
-			if primaryAudio == "" {
-				primaryAudio = tid
-			}
-			if strings.HasPrefix(t.Codec, "mp4a") {
-				return tid
-			}
+		t := w.tracks[tid]
+		if t == nil || t.Type != "audio" {
+			continue
+		}
+		switch {
+		case len(main) == 0 || t.Group < group:
+			main, group = []string{tid}, t.Group
+		case t.Group == group:
+			main = append(main, tid)
 		}
 	}
-	return primaryAudio
+	return main
+}
+
+// primaryAudio picks the default audio rendition from the full mix: AAC
+// (broadest HLS support — Safari has no Opus), else the first track. A
+// segment may carry both after codec completion. "" without audio. Caller
+// holds w.mu.
+func (w *Writer) primaryAudio() string {
+	main := w.mainAudioTracks()
+	for _, tid := range main {
+		if strings.HasPrefix(w.tracks[tid].Codec, "mp4a") {
+			return tid
+		}
+	}
+	if len(main) > 0 {
+		return main[0]
+	}
+	return ""
 }
 
 // MediaPlaylist renders the live HLS media playlist for trackID. initURL is
@@ -449,9 +510,11 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 	if target < 1 {
 		target = 1
 	}
-	mediaSeq := uint64(0)
+	mediaSeq := t.nextSeq
 	if len(segs) > 0 {
 		mediaSeq = segs[0].Seq
+	} else if len(t.Segments) > 0 {
+		mediaSeq = t.Segments[0].Seq // the first fragment is still open
 	}
 
 	var b strings.Builder
@@ -473,8 +536,10 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 }
 
 // MasterPlaylist renders the HLS master playlist. trackURL maps a track id to
-// its media-playlist URL. Audio tracks become EXT-X-MEDIA renditions in the
-// "audio" group; video tracks become EXT-X-STREAM-INF variants.
+// its media-playlist URL. The full mix's audio tracks become EXT-X-MEDIA
+// renditions in the "audio" group (the primary one default, any other codec a
+// selectable alternate); stems are left out; video tracks become
+// EXT-X-STREAM-INF variants.
 func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
 	return w.MasterPlaylistWithSubtitles(trackURL, nil)
 }
@@ -490,28 +555,11 @@ func (w *Writer) MasterPlaylistWithSubtitles(trackURL func(trackID string) strin
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n")
 
-	// Pick the primary audio rendition: prefer AAC (broadest HLS support —
-	// Safari has no Opus) so it's the default; any other codec (Opus) stays a
-	// selectable alternate. A segment may carry both after codec completion.
-	primaryAudio := ""
-	for _, tid := range w.order {
-		if t := w.tracks[tid]; t.Type == "audio" {
-			if primaryAudio == "" {
-				primaryAudio = tid
-			}
-			if strings.HasPrefix(t.Codec, "mp4a") {
-				primaryAudio = tid
-				break
-			}
-		}
-	}
+	primaryAudio := w.primaryAudio()
 	var audioCodec string
 	haveAudio := primaryAudio != ""
-	for _, tid := range w.order {
+	for _, tid := range w.mainAudioTracks() {
 		t := w.tracks[tid]
-		if t.Type != "audio" {
-			continue
-		}
 		def := "NO"
 		if tid == primaryAudio {
 			def = "YES"
@@ -551,7 +599,7 @@ func (w *Writer) MasterPlaylistWithSubtitles(trackURL func(trackID string) strin
 func (w *Writer) track(tid string) *Track {
 	t := w.tracks[tid]
 	if t == nil {
-		t = &Track{Type: "unknown"}
+		t = &Track{Type: "unknown", nextSeq: w.firstSeq}
 		w.tracks[tid] = t
 		w.order = append(w.order, tid)
 		sort.Strings(w.order)
@@ -579,6 +627,7 @@ func (w *Writer) applyCatalog(cat *muxl.MuxlCatalog) {
 			t.Timescale = c.Timescale()
 			t.Channels = c.NumberOfChannels
 			t.SampleRate = c.SampleRate
+			t.Group = c.AlternateGroup
 		}
 	}
 }

@@ -1,9 +1,9 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "CommonJS",
-    "moduleResolution": "node",
-    "lib": ["ES2022", "DOM"],
+    "module": "Node16",
+    "moduleResolution": "Node16",
+    "lib": ["ES2024", "DOM"],
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
@@ -12,8 +12,13 @@
   },
   "include": [
     "flows/**/*.ts",
+    "desktop/**/*.ts",
+    "safari/**/*.mts",
+    "bench/**/*.ts",
     "global-setup.ts",
     "storage.ts",
-    "playwright.config.ts"
+    "playwright.config.ts",
+    "playwright.desktop.config.ts",
+    "playwright.bench.config.ts"
   ]
 }

@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -18,6 +19,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,14 +30,15 @@ import (
 	"time"
 
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/sptls"
 )
 
 // e2eHTTPS gives the e2e harness real, locally trusted HTTPS, so the atproto
 // OAuth flow can run against the local PDS and node unmodified. Neither end
 // accepts less: the Go OAuth client wants a PDS issuer that is https:// with
 // no port, the PDS's OAuth provider refuses client IDs and redirect URIs on
-// .test/.local/.localhost names, and oatproxy and the browser OAuth client
-// both resolve did:plc against a hardcoded https://plc.directory.
+// .test/.local/.localhost names. Native clients use the configured PLC
+// hostname; oatproxy still resolves did:plc against https://plc.directory.
 //
 // So, given public DNS records pointing a PDS hostname, everything under it
 // (account handles) and a station (broadcaster) hostname at 127.0.0.1, the
@@ -42,18 +46,19 @@ import (
 // domains, as they are in production: the PDS refuses to show its sign-in
 // page to a same-site navigation (Sec-Fetch-Site: same-site).
 //
-//   - mints a throwaway CA and one leaf for all of those and plc.directory;
-//   - terminates TLS on 127.0.0.1:443 (or --https-port) and routes by SNI: the PDS hostname and
+//   - mints a throwaway CA and one leaf for all of those, the configured PLC
+//     hostname, and plc.directory (for oatproxy's fixed directory URL);
+//   - terminates TLS on 127.0.0.1:443 and routes by SNI: the PDS hostname and
 //     handles to the dev-env PDS, the station hostname to the node's
-//     plain-HTTP listener (it runs with --behind-https-proxy), plc.directory
+//     plain-HTTP listener (it runs with --behind-https-proxy), both PLC names
 //     to the dev-env PLC;
 //   - has the PDS resolve lexicons, the OAuth permission sets among them,
 //     from a local lexicon authority account that the harness publishes this
 //     build's lexicons into (see publishLexicons in e2e.go);
 //   - runs a CONNECT proxy that sends the names above to that listener and
 //     everything else where it was going. The node (HTTPS_PROXY) and the
-//     browser use it, which is how their hardcoded plc.directory lookups land
-//     on the local PLC.
+//     browser use it, so oatproxy's fixed plc.directory lookups reach the
+//     local PLC without a system DNS override.
 //
 // Nothing is installed system-wide: each process is told to trust the CA on
 // its own (SSL_CERT_DIR for Go, NODE_EXTRA_CA_CERTS for Node, the leaf's SPKI
@@ -61,14 +66,20 @@ import (
 type e2eHTTPS struct {
 	pdsHost     string
 	stationHost string
+	plcHost     string
 	dir         string
 	caPath      string
 	trustDir    string
+	leafPath    string
+	keyPath     string
+	auditPath   string
 	cert        tls.Certificate
 	spki        string
 
-	frontLn net.Listener // 127.0.0.1:443, or whatever loopback 443 redirects to
-	proxyLn net.Listener // CONNECT proxy
+	frontLn      net.Listener // 127.0.0.1:443, or whatever loopback 443 redirects to
+	proxyLn      net.Listener // CONNECT proxy
+	localProxyLn net.Listener
+	localPDSLn   net.Listener
 }
 
 const e2ePLCHost = "plc.directory"
@@ -76,11 +87,11 @@ const e2ePLCHost = "plc.directory"
 // newE2EHTTPS mints the certificates and claims every listener up front, so a
 // harness that cannot bind its port fails before it has started anything else.
 //
-// The front end listens on 127.0.0.1:port while public URLs stay portless.
-// Server-side Go/Node clients and proxied browsers reach it through CONNECT
-// even on a high port. Direct devices must redirect their port 443 to it.
-func newE2EHTTPS(pdsHost, stationHost string, port int) (*e2eHTTPS, error) {
-	h := &e2eHTTPS{pdsHost: pdsHost, stationHost: stationHost}
+// The front end listens on 127.0.0.1:port. The URLs it serves stay portless
+// (https://<host>), so any port other than 443 only works on a machine that
+// redirects loopback 443 to it, e.g. with an iptables REDIRECT rule.
+func newE2EHTTPS(pdsHost, stationHost, plcHost string, port int) (*e2eHTTPS, error) {
+	h := &e2eHTTPS{pdsHost: pdsHost, stationHost: stationHost, plcHost: plcHost}
 	var err error
 	h.dir, err = os.MkdirTemp("", "streamplace-e2e-tls-*")
 	if err != nil {
@@ -108,7 +119,7 @@ func newE2EHTTPS(pdsHost, stationHost string, port int) (*e2eHTTPS, error) {
 }
 
 func (h *e2eHTTPS) Close() {
-	for _, ln := range []net.Listener{h.frontLn, h.proxyLn} {
+	for _, ln := range []net.Listener{h.frontLn, h.proxyLn, h.localProxyLn, h.localPDSLn} {
 		if ln != nil {
 			ln.Close() //nolint:errcheck
 		}
@@ -128,25 +139,25 @@ func (h *e2eHTTPS) ProxyURL() string { return "http://" + h.proxyLn.Addr().Strin
 // hostname, and trust in our CA for what it fetches over https (the node's
 // OAuth client metadata, lexicons from its own public URL).
 func (h *e2eHTTPS) DevEnvEnv() []string {
-	env := []string{
+	return []string{
 		"DEV_ENV_PDS_HOSTNAME=" + h.pdsHost,
 		"NODE_EXTRA_CA_CERTS=" + h.caPath,
 	}
-	if h.frontLn.Addr().(*net.TCPAddr).Port != 443 {
-		// Native clients redirect only their own port 443, not the host's.
-		// Node fetch needs an explicit dispatcher on the pinned Node 22.
-		env = append(env, "DEV_ENV_HTTPS_PROXY=true", "HTTPS_PROXY="+h.ProxyURL(),
-			"NO_PROXY=localhost,127.0.0.1,::1")
-	}
-	return env
 }
 
 // NodeEnv is the extra environment for the forked node, whose broadcaster
-// host is the station hostname. Go reads SSL_CERT_DIR on top of the system
-// bundle file, so public roots still work.
+// host is the station hostname.
 func (h *e2eHTTPS) NodeEnv() []string {
+	return append([]string{"SP_BEHIND_HTTPS_PROXY=true"}, h.TrustEnv()...)
+}
+
+// TrustEnv is what any forked node needs to reach the PDS and PLC at their
+// HTTPS names: the CA, and the proxy that sends the configured PLC hostname
+// and legacy plc.directory to the local PLC. Linux retains the system root
+// bundle alongside SSL_CERT_DIR. The macOS runner enables Go 1.27's file-root
+// override, trusting this run's CA only.
+func (h *e2eHTTPS) TrustEnv() []string {
 	return []string{
-		"SP_BEHIND_HTTPS_PROXY=true",
 		"SSL_CERT_DIR=" + h.trustDir,
 		"HTTPS_PROXY=" + h.ProxyURL(),
 	}
@@ -158,7 +169,7 @@ func (h *e2eHTTPS) Serve(ctx context.Context, pdsAddr, plcAddr, nodeAddr string)
 	route := func(name string) string {
 		name = strings.ToLower(strings.TrimSuffix(name, "."))
 		switch {
-		case name == e2ePLCHost:
+		case name == h.plcHost || name == e2ePLCHost:
 			return plcAddr
 		case name == h.stationHost:
 			return nodeAddr
@@ -179,7 +190,7 @@ func (h *e2eHTTPS) Serve(ctx context.Context, pdsAddr, plcAddr, nodeAddr string)
 
 func (h *e2eHTTPS) mintCerts() error {
 	now := time.Now()
-	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	caKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -202,7 +213,7 @@ func (h *e2eHTTPS) mintCerts() error {
 		return err
 	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return err
 	}
@@ -210,10 +221,14 @@ func (h *e2eHTTPS) mintCerts() error {
 		SerialNumber: randomSerial(),
 		Subject:      pkix.Name{CommonName: h.pdsHost},
 		DNSNames:     []string{h.pdsHost, "*." + h.pdsHost, h.stationHost, e2ePLCHost},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(7 * 24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if h.plcHost != e2ePLCHost {
+		leafTmpl.DNSNames = append(leafTmpl.DNSNames, h.plcHost)
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &leafKey.PublicKey, caKey)
 	if err != nil {
@@ -250,10 +265,9 @@ func randomSerial() *big.Int {
 // keeps websockets working and leaves requests exactly as the client sent
 // them, Host header included (the PDS answers handle lookups by Host).
 func serveTLSPipe(ctx context.Context, ln net.Listener, cert tls.Certificate, route func(sni string) string) {
-	tlsLn := tls.NewListener(ln, &tls.Config{
+	tlsLn := tls.NewListener(ln, sptls.ServerConfig(&tls.Config{
 		Certificates: []tls.Certificate{cert},
-		MinVersion:   tls.VersionTLS12,
-	})
+	}))
 	for {
 		conn, err := tlsLn.Accept()
 		if err != nil {
@@ -354,4 +368,94 @@ func pipeConns(a, b net.Conn) {
 	}()
 	io.Copy(b, a) //nolint:errcheck
 	once.Do(closeBoth)
+}
+
+// BridgeTLS writes the leaf and key only for a real atmoq serve child. Its
+// station DNS SAN permits verified TLS with the SNI required by raw MoQ.
+func (h *e2eHTTPS) BridgeTLS() error {
+	// atmoq watches the certificate directory. Keep logs and its cursor outside
+	// it so their writes do not trigger a certificate-reload feedback loop.
+	dir := filepath.Join(h.dir, "atmoq-tls")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	h.leafPath = filepath.Join(dir, "cert.pem")
+	h.keyPath = filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(h.leafPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.cert.Certificate[0]}), 0o600); err != nil {
+		return err
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(h.cert.PrivateKey)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(h.keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600)
+}
+
+// StartLocalProxy forwards genuine local-node PDS requests and records their
+// method/path/query. The upstream station uses the original proxy, so its
+// ordinary global indexing cannot mask forbidden local account scraping.
+// This is harness-only transport observation, not a production test endpoint.
+func (h *e2eHTTPS) StartLocalProxy(ctx context.Context, pdsURL string) (string, error) {
+	target, err := url.Parse(pdsURL)
+	if err != nil {
+		return "", err
+	}
+	h.auditPath = filepath.Join(h.dir, "local-pds-requests.jsonl")
+	audit, err := os.OpenFile(h.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return "", err
+	}
+	h.localPDSLn, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		audit.Close() //nolint:errcheck
+		return "", err
+	}
+	h.localProxyLn, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		audit.Close() //nolint:errcheck
+		return "", err
+	}
+	reverse := httputil.NewSingleHostReverseProxy(target)
+	var mu sync.Mutex
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entry := struct {
+			Method string `json:"method"`
+			Path   string `json:"path"`
+			Query  string `json:"query"`
+		}{r.Method, r.URL.Path, r.URL.RawQuery}
+		mu.Lock()
+		err := json.NewEncoder(audit).Encode(entry)
+		mu.Unlock()
+		if err != nil {
+			log.Error(ctx, "write local PDS audit", "err", err)
+			http.Error(w, "harness audit failed", http.StatusInternalServerError)
+			return
+		}
+		reverse.ServeHTTP(w, r)
+	})
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		err := srv.Serve(tls.NewListener(h.localPDSLn, sptls.ServerConfig(&tls.Config{Certificates: []tls.Certificate{h.cert}})))
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) && ctx.Err() == nil {
+			log.Error(ctx, "local PDS observer failed", "err", err)
+		}
+	}()
+	go func() {
+		<-ctx.Done()
+		srv.Close()   //nolint:errcheck
+		audit.Close() //nolint:errcheck
+	}()
+	go serveConnectProxy(ctx, h.localProxyLn, func(hostport string) string {
+		host, port, err := net.SplitHostPort(hostport)
+		if err == nil && port == "443" {
+			switch {
+			case host == h.plcHost || host == e2ePLCHost || host == h.stationHost:
+				return h.frontLn.Addr().String()
+			case host == h.pdsHost || strings.HasSuffix(host, "."+h.pdsHost):
+				return h.localPDSLn.Addr().String()
+			}
+		}
+		return hostport
+	})
+	return "http://" + h.localProxyLn.Addr().String(), nil
 }

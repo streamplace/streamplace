@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NYTimes/gziphandler"
@@ -45,11 +46,12 @@ import (
 	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
-	"stream.place/streamplace/pkg/mist/mistconfig"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/notifications"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/replication/websocketrep"
 	"stream.place/streamplace/pkg/rtmps"
+	"stream.place/streamplace/pkg/sptls"
 	"stream.place/streamplace/pkg/spxrpc"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
@@ -80,13 +82,21 @@ type StreamplaceAPI struct {
 	// ACME, when set, supplies TLS certificates for every TLS listener and
 	// answers HTTP-01 challenges on the redirect listener.
 	ACME *acme.Manager
+	// MoqURL is the moqt:// URL peers reach this node's Media over QUIC
+	// listener at, as place.stream.broadcast.getBroadcaster reports it;
+	// nil when --moq-addr is empty.
+	MoqURL func() string
+	// PushStatus reports the --peers push sessions for /api/push; nil
+	// without the websocket replicator.
+	PushStatus func() websocketrep.PushStatus
 	// not thread-safe yet
 	Aliases  map[string]string
 	Bus      *bus.Bus
 	ATSync   *atproto.ATProtoSynchronizer
 	Director *director.Director
 
-	connTracker *WebsocketTracker
+	connTracker       *WebsocketTracker
+	desktopObsPending atomic.Bool
 
 	limiters      map[string]*rate.Limiter
 	limitersMu    sync.Mutex
@@ -180,6 +190,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	}
 	a.XRPCServer = xrpc.(*spxrpc.Server)
 	a.XRPCServer.VideoCaptions = a.recordCaptions()
+	a.XRPCServer.MoqURL = a.MoqURL
 	router := httprouter.New()
 
 	// Create our middleware factory with the default settings.
@@ -196,7 +207,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	}
 
 	router.Handler("GET", "/oauth/*anything", a.op.Handler())
-	router.Handler("POST", "/oauth/*anything", a.op.Handler())
+	router.Handler("POST", "/oauth/*anything", a.HandleOAuthPost(a.op.Handler()))
 	router.Handler("GET", "/.well-known/oauth-authorization-server", a.op.Handler())
 	router.Handler("GET", "/.well-known/oauth-protected-resource", a.op.Handler())
 	router.Handler("GET", "/.well-known/apple-app-site-association", a.HandleAppleAppSiteAssociation(ctx))
@@ -211,18 +222,19 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	// new ones
 	addFunc(apiRouter, "GET", "/api/manifest", a.HandleAppUpdates(ctx))
 	addHandle(apiRouter, "GET", "/api/desktop-updates/:platform/:architecture/:version/:buildTime/:file", a.HandleDesktopUpdates(ctx))
-	addHandle(apiRouter, "POST", "/api/webrtc/:stream", a.MistProxyHandler(ctx, "/webrtc/%s"))
-	addHandle(apiRouter, "OPTIONS", "/api/webrtc/:stream", a.MistProxyHandler(ctx, "/webrtc/%s"))
-	addHandle(apiRouter, "DELETE", "/api/webrtc/:stream", a.MistProxyHandler(ctx, "/webrtc/%s"))
 	addFunc(apiRouter, "POST", "/api/segment", a.HandleSegment(ctx))
 	addFunc(apiRouter, "GET", "/api/healthz", a.HandleHealthz(ctx))
 	apiRouter.Handler("GET", captionerBasePath+"*file", captionerAssets())
 	apiRouter.Handler("HEAD", captionerBasePath+"*file", captionerAssets())
+	addFunc(apiRouter, "GET", "/api/push", a.HandlePush(ctx))
 	// they're jpegs now
 	addHandle(apiRouter, "GET", "/api/playback/:user/stream.jpg", a.HandleThumbnailPlayback(ctx))
 	// this one is actually a jpeg (used previously and shouldn't remove for historical reasons)
 	addHandle(apiRouter, "GET", "/api/playback/:user/stream.png", a.HandleThumbnailPlayback(ctx))
+	addHandle(apiRouter, "GET", "/api/app-return", a.HandleAppReturn(ctx))
 	addHandle(apiRouter, "GET", "/api/app-return/*anything", a.HandleAppReturn(ctx))
+	addHandle(apiRouter, "GET", "/api/desktop/oauth-callback/:token", a.HandleDesktopOAuthCallback(ctx))
+	addFunc(apiRouter, "GET", "/api/desktop/obs-request", a.HandleDesktopOBSRequest(ctx))
 	addHandle(apiRouter, "POST", "/api/playback/:user/webrtc", a.HandleWebRTCPlayback(ctx))
 	addHandle(apiRouter, "POST", "/api/ingest/webrtc", a.HandleWebRTCIngest(ctx))
 	addHandle(apiRouter, "POST", "/api/ingest/webrtc/:key", a.HandleWebRTCIngest(ctx))
@@ -289,6 +301,8 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	router.GET("/.well-known/did.json", a.HandleDidJSON(ctx))
 	router.GET("/.well-known/atproto-did", a.HandleAtprotoDID(ctx))
 	router.GET("/dl/*params", a.HandleAppDownload(ctx))
+	addHandle(router, "GET", "/app-return/desktop/:token", a.HandleDesktopOAuthReturn(ctx))
+	addFunc(router, "GET", "/desktop/obs", a.HandleDesktopOBS(ctx))
 	router.POST("/", a.HandleWebRTCIngest(ctx))
 	if a.CLI.FrontendProxy != "" {
 		u, err := url.Parse(a.CLI.FrontendProxy)
@@ -333,10 +347,11 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	// from tusd and floods the logs with one NetworkTimeoutError warning per
 	// PATCH chunk. Skip it for /api/upload/* so the response writer stays
 	// unwrapped on the upload path; tusd has its own per-request logging.
+	// Ingest URLs carrying a stream key skip it too, keeping keys out of logs.
 	preLog := handler
 	logged := sloghttp.New(slog.Default())(handler)
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, upload.BasePath) {
+		if strings.HasPrefix(r.URL.Path, upload.BasePath) || redactKeyPath(r.URL.Path) != r.URL.Path {
 			preLog.ServeHTTP(w, r)
 			return
 		}
@@ -359,22 +374,21 @@ func (a *StreamplaceAPI) ContextMiddleware(parentContext context.Context) func(n
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			uuid := uuid.New().String()
-			ctx := log.WithLogValues(parentContext, "requestID", uuid, "method", r.Method, "path", r.URL.Path)
+			ctx := log.WithLogValues(parentContext, "requestID", uuid, "method", r.Method, "path", redactKeyPath(r.URL.Path))
 			r = r.WithContext(ctx)
 			next.ServeHTTP(w, r)
 		})
 	}
 }
-func copyHeader(dst, src http.Header) {
-	for k, vv := range src {
-		// we'll handle CORS ourselves, thanks
-		if strings.HasPrefix(k, "Access-Control") {
-			continue
-		}
-		for _, v := range vv {
-			dst.Add(k, v)
+
+// redactKeyPath keeps the stream keys ingest URLs carry out of the logs.
+func redactKeyPath(path string) string {
+	for _, prefix := range []string{"/api/ingest/fmp4/", "/api/ingest/webrtc/"} {
+		if strings.HasPrefix(path, prefix) {
+			return prefix + "REDACTED"
 		}
 	}
+	return path
 }
 
 // frontendSet holds a per-frontend linking handler so the NotFound
@@ -425,6 +439,10 @@ func looksLikeAsset(path string) bool {
 	return assetExtensions[strings.ToLower(filepath.Ext(path))]
 }
 
+// hashedBundlePrefix is where Expo writes content-hashed JS/CSS chunks, which
+// never change once published and never fall back to the app shell.
+const hashedBundlePrefix = "_expo/static/"
+
 // buildLinkingHandler builds the static-file + link-card handler for a
 // single frontend.
 func (a *StreamplaceAPI) buildLinkingHandler(ctx context.Context, load func() (fs.FS, error)) (http.HandlerFunc, error) {
@@ -442,6 +460,9 @@ func (a *StreamplaceAPI) buildLinkingHandler(ctx context.Context, load func() (f
 	}
 	linker, err := linking.NewLinker(ctx, bs, a.StatefulDB, a.CLI)
 	if err != nil {
+		return nil, err
+	}
+	if err := linker.LoadVODBoot(frontendFS); err != nil {
 		return nil, err
 	}
 	return a.notFoundLinkingHandler(ctx, linker, frontendFS)
@@ -473,18 +494,24 @@ func (a *StreamplaceAPI) notFoundLinkingHandler(ctx context.Context, linker *lin
 		if strings.HasPrefix(req.URL.Path, "/docs") && strings.HasSuffix(req.URL.Path, "/") {
 			f += "index.html"
 		}
-		_, err := fsys.Open(f)
+		hashed := strings.HasPrefix(f, hashedBundlePrefix)
+		file, err := fsys.Open(f)
 		if err == nil {
+			if hashed {
+				if info, err := file.Stat(); err == nil && !info.IsDir() {
+					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+				}
+			}
+			_ = file.Close()
 			fileHandler.ServeHTTP(w, req)
 			return
 		}
 		if errors.Is(err, ErrorIndex) || f == "" {
-			if looksLikeAsset(f) {
-				// A missing file, not an app route: a 404, so that a
-				// CDN in front of this node (a blob or segment URL that
-				// reached the app shell by mistake, a stale hashed
-				// asset) caches a short miss rather than the app page
-				// as a month-old "video".
+			if hashed || looksLikeAsset(f) {
+				// Missing assets must not become cacheable app HTML.
+				if hashed {
+					w.Header().Set("Cache-Control", "no-store")
+				}
 				apierrors.WriteHTTPNotFound(w, "file not found", nil)
 				return
 			}
@@ -512,6 +539,11 @@ func (a *StreamplaceAPI) notFoundLinkingHandler(ctx context.Context, linker *lin
 		}
 		req.URL.Host = req.Host
 		req.URL.Scheme = proto
+
+		// HTML and the stable worker URL must revalidate on every visit.
+		if !looksLikeAsset(req.URL.Path) || req.URL.Path == "/sw.js" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
 
 		// The app's tabs each get their own card: the front page (live),
 		// /video (on demand) and /live (go live).
@@ -541,8 +573,8 @@ func (a *StreamplaceAPI) notFoundLinkingHandler(ctx context.Context, linker *lin
 		}
 
 		maybeHandle := strings.TrimPrefix(req.URL.Path, "/")
-		// quick check for things that aren't valid handles/dids
-		if strings.ContainsAny(maybeHandle, "/_") {
+		// The worker URL is reserved; asset-like TLDs can still be handles.
+		if strings.ContainsAny(maybeHandle, "/_") || maybeHandle == "sw.js" {
 			defaultHandler.ServeHTTP(w, req)
 			return
 		}
@@ -598,7 +630,14 @@ func (a *StreamplaceAPI) writeVideoCard(ctx context.Context, w http.ResponseWrit
 		return false
 	}
 	a.hydrateAuthorName(ctx, &vv.Author)
-	bs, err := linker.GenerateVideoCard(ctx, req.URL, vv, a.CLI.SentryDSN)
+	var boot *linking.VODBootPayload
+	if linker.HasVODBoot() && a.XRPCServer != nil {
+		boot, err = a.XRPCServer.VideoBootPayload(req, uri, req.URL.Query().Has("t"))
+		if err != nil {
+			log.Error(ctx, "error preparing VOD boot payload", "uri", uri, "error", err)
+		}
+	}
+	bs, err := linker.GenerateVideoCard(ctx, req.URL, vv, a.CLI.SentryDSN, boot)
 	if err != nil {
 		log.Error(ctx, "error generating video card", "uri", uri, "error", err)
 		return false
@@ -625,51 +664,6 @@ func (a *StreamplaceAPI) hydrateAuthorName(ctx context.Context, author *appbsky.
 	}
 	if name := strings.TrimSpace(*bp.DisplayName); name != "" {
 		author.DisplayName = &name
-	}
-}
-
-func (a *StreamplaceAPI) MistProxyHandler(ctx context.Context, tmpl string) httprouter.Handle {
-	return func(w http.ResponseWriter, req *http.Request, params httprouter.Params) {
-		if !a.CLI.HasMist() {
-			apierrors.WriteHTTPNotImplemented(w, "Playback only on the Linux version for now", nil)
-			return
-		}
-		stream := params.ByName("stream")
-		if stream == "" {
-			apierrors.WriteHTTPBadRequest(w, "missing stream in request", nil)
-			return
-		}
-
-		fullstream := fmt.Sprintf("%s+%s", mistconfig.StreamName, stream)
-		prefix := fmt.Sprintf(tmpl, fullstream)
-		resource := params.ByName("resource")
-
-		// path := strings.TrimPrefix(req.URL.EscapedPath(), "/api")
-
-		client := &http.Client{}
-		req.URL = &url.URL{
-			Scheme:   "http",
-			Host:     fmt.Sprintf("127.0.0.1:%d", a.CLI.MistHTTPPort),
-			Path:     fmt.Sprintf("%s%s", prefix, resource),
-			RawQuery: req.URL.RawQuery,
-		}
-
-		//http: Request.RequestURI can't be set in client requests.
-		//http://golang.org/src/pkg/net/http/client.go
-		req.RequestURI = ""
-
-		resp, err := client.Do(req)
-		if err != nil {
-			apierrors.WriteHTTPInternalServerError(w, "error connecting to mist", err)
-			return
-		}
-		defer resp.Body.Close()
-
-		copyHeader(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		if _, err := io.Copy(w, resp.Body); err != nil {
-			log.Error(ctx, "error writing response", "error", err)
-		}
 	}
 }
 
@@ -881,7 +875,19 @@ func (a *StreamplaceAPI) HandleBlueskyResolve(ctx context.Context) httprouter.Ha
 			apierrors.WriteHTTPInternalServerError(w, "could not get signing keys", err)
 			return
 		}
-		bs, err := json.Marshal(signingKeys)
+		type signingKeyView struct {
+			*model.SigningKey
+			RKey string `json:"rkey"`
+		}
+		views := make([]signingKeyView, len(signingKeys))
+		for i := range signingKeys {
+			key := &signingKeys[i]
+			views[i] = signingKeyView{
+				SigningKey: key,
+				RKey:       key.URI[strings.LastIndexByte(key.URI, '/')+1:],
+			}
+		}
+		bs, err := json.Marshal(views)
 		if err != nil {
 			apierrors.WriteHTTPInternalServerError(w, "could not marshal signing keys", err)
 			return
@@ -1132,6 +1138,7 @@ func (a *StreamplaceAPI) ServeHTTPS(ctx context.Context) error {
 			)
 			return s.ServeTLS(ln, "", "")
 		}
+		s.TLSConfig = sptls.ServerConfig(s.TLSConfig)
 		log.Log(ctx, "https server starting",
 			"addr", ln.Addr(),
 			"certPath", a.CLI.TLSCertPath,
@@ -1148,11 +1155,14 @@ func (a *StreamplaceAPI) ServerWithShutdown(ctx context.Context, handler http.Ha
 	// one NetworkTimeoutError warning per PATCH chunk (plus, more importantly,
 	// prevents tusd from extending the read deadline mid-upload so chunks
 	// taking longer than the default NetworkTimeout will fail). Skip gzip for
-	// /api/upload/*; compressing opaque upload bytes is pointless anyway.
+	// /api/upload/*; compressing opaque upload bytes is pointless anyway. Clips
+	// skip it too: already-compressed video gains nothing, and gzip would drop
+	// the Content-Length a downloader uses for progress.
+	// fMP4 ingest must keep the raw hijackable writer for detached workers.
 	raw := handler
 	gzipped := gziphandler.GzipHandler(handler)
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, upload.BasePath) {
+		if strings.HasPrefix(r.URL.Path, upload.BasePath) || strings.HasPrefix(r.URL.Path, "/api/ingest/fmp4/") || r.URL.Path == "/xrpc/place.stream.live.getClip" {
 			raw.ServeHTTP(w, r)
 			return
 		}

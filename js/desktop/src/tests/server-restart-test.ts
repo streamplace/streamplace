@@ -33,11 +33,13 @@ export const serverRestartTest: E2ETest = {
       SP_DATA_DIR: tmpDir,
       SP_TEST_STREAM: "true",
       SP_NO_FIREHOSE: "true",
+      SP_UPSTREAM_STATION: "",
       SP_WIDE_OPEN: "true",
     };
     let { proc } = await makeNode({
       env: env,
       autoQuit: false,
+      logName: `node-${path.basename(tmpDir)}-initial`,
     });
 
     const testId = uuidv7();
@@ -63,6 +65,7 @@ export const serverRestartTest: E2ETest = {
     let { proc: proc2 } = await makeNode({
       env: env,
       autoQuit: false,
+      logName: `node-${path.basename(tmpDir)}-restarted`,
     });
 
     await delay(60000);

@@ -17,6 +17,7 @@ import (
 	"runtime/pprof"
 	"slices"
 	"strconv"
+	"stream.place/streamplace/pkg/accessctl"
 	"stream.place/streamplace/pkg/acme"
 	"stream.place/streamplace/pkg/branding"
 	"strings"
@@ -42,6 +43,7 @@ import (
 	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/moq"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/notifications"
 	"stream.place/streamplace/pkg/replication"
@@ -60,8 +62,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	_ "github.com/go-gst/go-glib/glib"
-	_ "github.com/go-gst/go-gst/gst"
+	_ "github.com/go-gst/go-glib/pkg/glib/v2"
+	_ "github.com/go-gst/go-gst/pkg/gst"
 	"stream.place/streamplace/pkg/api"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/model"
@@ -97,6 +99,7 @@ func start(build *config.BuildFlags, platformJobs []jobFunc) error {
 		makeStreamCommand(build),
 		makeIngestWorkerCommand(build),
 		makeRTMPPushWorkerCommand(build),
+		makeDuplicateMistWorkerCommand(),
 		makeLiveCommand(build),
 		makeWhepCommand(build),
 		makeWhipCommand(build),
@@ -109,6 +112,7 @@ func start(build *config.BuildFlags, platformJobs []jobFunc) error {
 		makeBrandingCommand(build),
 		makeValidateConfigCommand(build),
 		makeE2eCommand(build),
+		makeVodPocCommand(),
 	}
 	// Add the verbosity flag
 	// app.Flags = append(app.Flags, &urfavecli.StringFlag{
@@ -120,7 +124,9 @@ func start(build *config.BuildFlags, platformJobs []jobFunc) error {
 		// validate-config must run wherever the binary runs, media stack or
 		// not: diagnosing a crashloop with a broken gstreamer install is
 		// exactly when you want pure config validation.
-		if cmd.Name == "validate-config" {
+		// The shadow initializes only its ingest; a node-wide self-test per
+		// publisher would add unrelated work to production diagnostics.
+		if cmd.Name == "validate-config" || cmd.Name == "duplicate-mist-worker" {
 			return ctx, nil
 		}
 		// Run self-test before starting
@@ -289,7 +295,26 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	}
 	cli.ServiceAuthKey = serviceAuthKey
 
+	accessCtl, err := accessctl.New(ctx, cli, state, mod)
+	if err != nil {
+		return fmt.Errorf("access control: %w", err)
+	}
+	cli.Access = accessCtl
+
 	b := bus.NewBus()
+	var upstreamStation *atproto.UpstreamStation
+	if cli.UpstreamStation != "" {
+		upstreamStation, err = atproto.ResolveUpstreamStation(ctx, cli.PLCURL, cli.UpstreamStation)
+		if err != nil {
+			return err
+		}
+		// The station is where this node's streams go out from: push them
+		// there, as a node behind NAT has to (see docs/moq.md).
+		if len(cli.Peers) == 0 {
+			cli.Peers = []string{upstreamStation.URL}
+		}
+		log.Log(ctx, "using upstream station", "did", upstreamStation.DID, "url", upstreamStation.URL, "relays", cli.RelayHost, "peers", cli.Peers)
+	}
 	atsync := &atproto.ATProtoSynchronizer{
 		CLI:        cli,
 		Model:      mod,
@@ -347,12 +372,17 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 
 	var clientMetadata *oatproxy.OAuthClientMetadata
 	var host string
-	if cli.PublicOAuth {
+	var oauthBaseURL, oauthUpstreamURL string
+	if upstreamStation != nil {
+		oauthUpstreamURL = upstreamStation.URL
+	}
+	if cli.PublicOAuth || upstreamStation != nil {
 		u, err := url.Parse(cli.OwnPublicURL())
 		if err != nil {
 			return err
 		}
 		host = u.Host
+		oauthBaseURL = cli.OwnPublicURL()
 		clientMetadata = &oatproxy.OAuthClientMetadata{
 			Scope:      atproto.OAuthString,
 			ClientName: "Streamplace",
@@ -376,14 +406,47 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	op := oatproxy.New(&oatproxy.Config{
 		Host:               host,
 		CreateOAuthSession: state.CreateOAuthSession,
-		UpdateOAuthSession: state.UpdateOAuthSession,
-		GetOAuthSession:    state.LoadOAuthSession,
-		Lock:               state.GetNamedLock,
-		Scope:              atproto.OAuthString,
-		UpstreamJWK:        cli.JWK,
-		DownstreamJWK:      cli.AccessJWK,
-		ClientMetadata:     clientMetadata,
-		Public:             cli.PublicOAuth,
+		UpdateOAuthSession: func(id string, session *oatproxy.OAuthSession) error {
+			if upstreamStation == nil {
+				return state.UpdateOAuthSession(id, session)
+			}
+			previous, err := state.LoadOAuthSession(id)
+			if err != nil {
+				return err
+			}
+			if err := state.UpdateOAuthSession(id, session); err != nil {
+				return err
+			}
+			if previous != nil && ((previous.RevokedAt == nil && session.RevokedAt != nil) ||
+				(previous.DownstreamRevokedAt == nil && session.DownstreamRevokedAt != nil)) {
+				b.Publish(atproto.OAuthSessionTopic, nil)
+			}
+			if session.Status() == oatproxy.OAuthSessionStateReady &&
+				(previous == nil || previous.DownstreamAccessToken == "") {
+				b.Publish(atproto.OAuthSessionTopic, nil)
+				// Persistence opens the user-scoped indexing gate. Never sync while
+				// the OAuth library may hold this session's refresh lock.
+				did := session.DID
+				go func() {
+					if _, err := atsync.SyncBlueskyRepoCached(ctx, did); err != nil {
+						log.Warn(ctx, "failed to sync newly authenticated repo", "did", did, "err", err)
+					}
+					if _, err := state.DesktopStreamKey(ctx, did); err != nil {
+						log.Warn(ctx, "failed to prepare desktop stream key", "did", did, "err", err)
+					}
+				}()
+			}
+			return nil
+		},
+		GetOAuthSession: state.LoadOAuthSession,
+		Lock:            state.GetNamedLock,
+		Scope:           atproto.OAuthString,
+		UpstreamJWK:     cli.JWK,
+		DownstreamJWK:   cli.AccessJWK,
+		ClientMetadata:  clientMetadata,
+		Public:          cli.PublicOAuth,
+		BaseURL:         oauthBaseURL,
+		UpstreamURL:     oauthUpstreamURL,
 	})
 	state.OATProxy = op
 	// The synchronizer uses stored sessions to act as a streamer (e.g. ending
@@ -444,11 +507,24 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			return err
 		}
 	}
+	// MoQ serves TLS itself even behind an HTTPS proxy: with --secure it
+	// uses the node's certificate, otherwise a self-signed one whose hash
+	// peers pin from the advertised URL (see moq.CertHashParam).
+	var moqSelfSigned *moq.SelfSignedCert
+	if cli.MoqAddr != "" && !cli.Secure {
+		moqSelfSigned, err = moq.NewSelfSignedCert()
+		if err != nil {
+			return err
+		}
+	}
+	var wsrep *websocketrep.WebsocketReplicator
 	if slices.Contains(cli.Replicators, config.ReplicatorWebsocket) {
-		replicator = websocketrep.NewWebsocketReplicator(b, mod, mm, state)
+		wsrep = websocketrep.NewWebsocketReplicator(cli, b, mod, mm, state, moqSelfSigned)
+		replicator = wsrep
 	}
 
 	d := director.NewDirector(mm, mod, cli, b, op, state, replicator, ldb, atsync)
+	atsync.LivestreamEnded = d.CutoverLiveRecording
 	um, err := upload.New(ctx, cli, state)
 	if err != nil {
 		return err
@@ -498,6 +574,15 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	// (where the model is in scope) so pkg/vod stays free of pkg/model, then
 	// concatenates the recorded MUXL objects into a VOD.
 	state.SetLivestreamVODFinalizer(func(ctx context.Context, t statedb.FinalizeLivestreamVODTask) (string, error) {
+		// The finalize route refuses banned accounts up front; automatic
+		// publishing (statedb.AutoPublishVODTask) has no caller to refuse.
+		labels, err := mod.GetActiveLabels(t.RepoDID)
+		if err != nil {
+			return "", fmt.Errorf("finalize-livestream-vod: check account labels: %w", err)
+		}
+		if atproto.IsBanned(labels...) {
+			return "", fmt.Errorf("finalize-livestream-vod: account %s is banned; skipping upload %s", t.RepoDID, t.UploadID)
+		}
 		signingKey, err := resolveLiveSigningKey(mod, t.RepoDID)
 		if err != nil {
 			return "", fmt.Errorf("finalize-livestream-vod: resolve signing key: %w", err)
@@ -520,6 +605,12 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			return "", "", fmt.Errorf("finalize-livestream-vod: no VOD store configured")
 		}
 		return vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, t.Publish.Record())
+	})
+	state.SetStoryboardGenerator(func(ctx context.Context, cid string) error {
+		if vodStore == nil {
+			return fmt.Errorf("vod-storyboard: no VOD store configured")
+		}
+		return vod.GenerateStoryboard(ctx, vodStore, cid)
 	})
 	// View-count aggregator runs the log → record pipeline for one
 	// window. Same function-pointer pattern as the VOD processor so
@@ -585,6 +676,18 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if err != nil {
 		return err
 	}
+	// Before any server builds its handler: getBroadcaster reports this
+	// URL, which is how a peer pushing streams here finds the listener.
+	if cli.MoqAddr != "" && wsrep != nil {
+		a.MoqURL = func() string { return websocketrep.AdvertisedMoqURL(cli, moqSelfSigned) }
+		// The listener serves videos to viewers too (--vod-moq).
+		wsrep.VODResolver = vodResolver{a}
+		wsrep.VODStore = vodStore
+		wsrep.ViewLog = viewLog
+	}
+	if wsrep != nil {
+		a.PushStatus = wsrep.PushStatus
+	}
 
 	ctx = log.WithLogValues(ctx, "version", build.Version)
 
@@ -641,6 +744,26 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		})
 	}
 
+	// The MoQ listener is the websocket replicator's: node-to-node
+	// transfer in both directions runs through it (see docs/moq.md).
+	if cli.MoqAddr != "" && wsrep != nil {
+		switch {
+		case a.ACME != nil:
+			tlsConfig := a.ACME.TLSConfig()
+			wsrep.MoqTLS, err = moq.ManagedTLSFiles(cli.DataFilePath([]string{"moq-tls"}), func() (*tls.Certificate, error) {
+				host := (&url.URL{Host: cli.ServerHost}).Hostname()
+				return tlsConfig.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+			})
+		case cli.Secure:
+			wsrep.MoqTLS = moq.StaticTLSFiles(cli.TLSCertPath, cli.TLSKeyPath)
+		default:
+			wsrep.MoqTLS, err = moq.ManagedTLSFiles(cli.DataFilePath([]string{"moq-tls"}), moqSelfSigned.Certificate)
+		}
+		if err != nil {
+			return fmt.Errorf("preparing moq TLS: %w", err)
+		}
+	}
+
 	group.Go(func() error {
 		return a.ServeInternalHTTP(ctx)
 	})
@@ -658,15 +781,22 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if cli.BetaInviteDID != "" {
 		go func() {
 			if _, err := atsync.SyncBlueskyRepoCached(ctx, cli.BetaInviteDID); err != nil {
-				log.Error(ctx, "failed to sync beta-invite issuer repo; gating will rely on the firehose alone",
+				log.Error(ctx, "failed to sync beta-invite issuer repo; skipping beta-invite import on this boot",
+					"did", cli.BetaInviteDID, "err", err)
+				return
+			}
+			if err := accessCtl.ImportBetaInvites(ctx); err != nil {
+				log.Error(ctx, "failed to import beta invites into access grants",
 					"did", cli.BetaInviteDID, "err", err)
 			}
 		}()
 	}
-	for _, labeler := range cli.Labelers {
-		group.Go(func() error {
-			return atsync.StartLabelerFirehose(ctx, labeler)
-		})
+	if upstreamStation == nil {
+		for _, labeler := range cli.Labelers {
+			group.Go(func() error {
+				return atsync.StartLabelerFirehose(ctx, labeler)
+			})
+		}
 	}
 
 	group.Go(func() error {
@@ -799,6 +929,17 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	}
 
 	return group.Wait()
+}
+
+// vodResolver resolves videos through the XRPC server, which exists only
+// once an HTTP server has built its handler.
+type vodResolver struct{ api *api.StreamplaceAPI }
+
+func (v vodResolver) ResolveServableVideo(ctx context.Context, did, rkey, sid string) (*vod.ServableVideo, error) {
+	if v.api.XRPCServer == nil {
+		return nil, errors.New("the XRPC server is not up yet")
+	}
+	return v.api.XRPCServer.ResolveServableVideo(ctx, did, rkey, sid)
 }
 
 // makeVODStore picks the blob.Store backing VOD output for this
@@ -1026,13 +1167,13 @@ func runVODTest(ctx context.Context, path string) error {
 	}
 	fmt.Printf("vod-test: pipeline OK in %s, duration=%dms, output=%d bytes\n", elapsed, result.DurationMS, outBytes)
 	if result.Video != nil {
-		fmt.Printf("  video: codec=%s %dx%d fps=%d/%d\n",
-			result.Video.Codec, result.Video.Width, result.Video.Height,
+		fmt.Printf("  video track %d: codec=%s %dx%d fps=%d/%d\n",
+			result.Video.TrackID, result.Video.Codec, result.Video.Width, result.Video.Height,
 			result.Video.FPSNum, result.Video.FPSDen)
 	}
-	if result.Audio != nil {
-		fmt.Printf("  audio: codec=%s rate=%d channels=%d\n",
-			result.Audio.Codec, result.Audio.Rate, result.Audio.Channels)
+	for _, a := range result.Audio {
+		fmt.Printf("  audio track %d: codec=%s rate=%d channels=%d\n",
+			a.TrackID, a.Codec, a.Rate, a.Channels)
 	}
 	return nil
 }
@@ -1048,6 +1189,21 @@ func makeStreamCommand(build *config.BuildFlags) *urfavecli.Command {
 				return fmt.Errorf("usage: streamplace stream [user]")
 			}
 			return Stream(args.First())
+		},
+	}
+}
+
+// The shadow uses an ephemeral signer and has no node, database, or storage.
+// stdout carries only the per-segment progress bytes; all logs go to stderr.
+func makeDuplicateMistWorkerCommand() *urfavecli.Command {
+	return &urfavecli.Command{
+		Name:   "duplicate-mist-worker",
+		Usage:  "internal: replay a duplicated Mist publisher through native ingest",
+		Hidden: true,
+		Action: func(ctx context.Context, cmd *urfavecli.Command) error {
+			_ = flag.Set("logtostderr", "true")
+			_ = flag.Set("v", "3")
+			return api.RunDuplicateMistWorker(ctx, os.Stdin, os.Stdout)
 		},
 	}
 }

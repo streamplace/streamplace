@@ -3,6 +3,7 @@ import {
   withAndroidManifest,
   withDangerousMod,
   withEntitlementsPlist,
+  withPodfile,
   withXcodeProject,
 } from "expo/config-plugins";
 import fs from "fs";
@@ -23,6 +24,30 @@ export const withoutNotificationsIOS: ConfigPlugin = (config) => {
   });
   return config;
 };
+
+// React Native normalizes library targets, but not their privacy/resource bundles.
+// Xcode 27 rejects those bundles' older deployment targets.
+const withMinimumIOSDeploymentTarget: ConfigPlugin = (config) =>
+  withPodfile(config, (config) => {
+    const hook = "post_install do |installer|";
+    if (!config.modResults.contents.includes(hook)) {
+      throw new Error("Missing CocoaPods post_install hook");
+    }
+    config.modResults.contents = config.modResults.contents.replace(
+      hook,
+      `${hook}
+    minimum = Gem::Version.new(min_ios_version_supported)
+    installer.pods_project.targets.each do |target|
+      target.build_configurations.each do |build_config|
+        current = build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+        if current && Gem::Version.new(current) < minimum
+          build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = minimum.to_s
+        end
+      end
+    end`,
+    );
+    return config;
+  });
 
 const withAndroidProfileable = (config) => {
   return withAndroidManifest(config, (config) => {
@@ -52,7 +77,7 @@ const withAndroidProfileable = (config) => {
 // the device's user store, where hack/e2e-local.sh installs the e2e harness's
 // throwaway CA so the app can reach its HTTPS station and PDS. Never ship
 // this — it lets whoever can add a user CA intercept the app's traffic.
-// Cleartext stays off, as in a release build (targetSdk 28+ default).
+// Only loopback HTTP is allowed, for the upstream-mode local OAuth proxy.
 const withE2EUserTrust: ConfigPlugin = (config) => {
   config = withDangerousMod(config, [
     "android",
@@ -72,6 +97,10 @@ const withE2EUserTrust: ConfigPlugin = (config) => {
       <certificates src="user" />
     </trust-anchors>
   </base-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="false">127.0.0.1</domain>
+    <domain includeSubdomains="false">localhost</domain>
+  </domain-config>
 </network-security-config>
 `,
       );
@@ -193,7 +222,6 @@ export default function () {
           backgroundColor: brand.colors.adaptiveIconBackground,
         },
         package: bundle,
-        edgeToEdgeEnabled: true,
         versionCode: versionCode(pkg.version),
         intentFilters: [
           {
@@ -246,7 +274,6 @@ export default function () {
       web: {
         bundler: "metro",
         output: "single",
-        favicon: "./assets/generated/favicon.png",
       },
       plugins: [
         withAndroidProfileable,
@@ -282,10 +309,7 @@ export default function () {
           "expo-build-properties",
           {
             ios: {
-              useFrameworks: "static",
-              forceStaticLinking: ["RNFBApp", "RNFBMessaging"],
-              // useful if you can't get forceStaticLinking to work
-              //buildReactNativeFromSource: true,
+              useFrameworks: "dynamic",
             },
             // uncomment to test OTA updates to http://localhost:8080
             // android: {
@@ -298,6 +322,7 @@ export default function () {
             },
           },
         ],
+        withMinimumIOSDeploymentTarget,
         [
           "expo-asset",
           {
@@ -306,10 +331,9 @@ export default function () {
         ],
         [withConsistentVersionNumber, { version: pkg.version }],
         [
-          "react-native-edge-to-edge",
+          "@zoontek/react-native-navigation-bar",
           {
             android: {
-              parentTheme: "Default",
               enforceNavigationBarContrast: false,
             },
           },

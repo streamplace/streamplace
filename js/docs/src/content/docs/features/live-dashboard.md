@@ -19,6 +19,7 @@ The stream settings include a **Captions** toggle (on by default) and advanced
 options for supplied captions, language hints, and optional node captions. See
 [Captions for your stream](/docs/guides/start-streaming/captions/) for setup,
 OBS captioning, and VOD caption files.
+While live, select **Teleport** next to **End Livestream** to search for another live channel by handle or stream title. After you confirm, the dashboard shows the departure countdown and lets you cancel before your viewers are sent to the other channel.
 
 ## Widget popouts
 

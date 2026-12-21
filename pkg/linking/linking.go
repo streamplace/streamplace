@@ -11,12 +11,13 @@ import (
 	"regexp"
 	"strings"
 
-	"stream.place/streamplace/pkg/log"
-
+	glex "github.com/streamplace/glex/runtime"
 	"golang.org/x/net/html"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/branding"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -25,6 +26,7 @@ type Linker struct {
 	BaseHTML []byte
 	sdb      *statedb.StatefulDB
 	cli      *config.CLI
+	vodBoot  *vodBootScripts
 }
 
 func NewLinker(ctx context.Context, baseHTML []byte, sdb *statedb.StatefulDB, cli *config.CLI) (*Linker, error) {
@@ -41,6 +43,7 @@ type PageConfig struct {
 	Metas     []MetaTag
 	SentryDSN string
 	Branding  []string
+	VODBoot   *VODBootPayload
 }
 
 // Define all meta tags in a structured way
@@ -66,11 +69,9 @@ const inlineBrandingImageLimit = 96 * 1024
 // theme accepts, so a stored value can be dropped straight into a style.
 var hexColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 
-// bodyBackground returns the node's branded dark background color, if any,
-// so the page can paint it before the bundle loads instead of the default
-// then re-painting (the "flash of unbranded content").
-func (l *Linker) bodyBackground() string {
-	v := l.brandingText("backgroundColor")
+// brandingColor returns a validated node color safe to embed in CSS.
+func (l *Linker) brandingColor(key string) string {
+	v := l.brandingText(key)
 	if !hexColor.MatchString(v) {
 		return ""
 	}
@@ -250,16 +251,17 @@ func siteName(values map[string]string) string {
 }
 
 // expandCard fills a card template's placeholders: {site}, and for a page
-// about one account {name} (display name, falling back to the handle) and
-// {handle}.
+// about one account {name} (display name, falling back to handle or DID) and
+// {handle} (the DID when no verified handle is available).
 func expandCard(tmpl string, values map[string]string, author *appbsky.ActorDefs_ProfileViewBasic) string {
 	r := []string{"{site}", siteName(values)}
 	if author != nil {
-		name := author.Handle
+		handle := model.HandleOrDID(author.Handle, author.Did)
+		name := handle
 		if author.DisplayName != nil && strings.TrimSpace(*author.DisplayName) != "" {
 			name = strings.TrimSpace(*author.DisplayName)
 		}
-		r = append(r, "{name}", name, "{handle}", author.Handle)
+		r = append(r, "{name}", name, "{handle}", handle)
 	}
 	return strings.TrimSpace(strings.NewReplacer(r...).Replace(tmpl))
 }
@@ -290,9 +292,19 @@ func cardTags(u *url.URL, ogType, title, description, image, site string) []Meta
 	return tags
 }
 
+// cardImage is a record's thumbnail through the Bluesky image CDN (which
+// fetches the blob from the author's PDS), else the author's generated profile card.
+func cardImage(u *url.URL, did string, thumb *glex.Blob) string {
+	if thumb != nil && did != "" {
+		return fmt.Sprintf("https://cdn.bsky.app/img/feed_thumbnail/plain/%s/%s@jpeg", did, thumb.Ref.String())
+	}
+	card := url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/xrpc/place.stream.live.getProfileCard", RawQuery: "id=" + did}
+	return card.String()
+}
+
 // GenerateStreamerCard is the card for a stream page: "<name> is live on
-// <site>" (cardLiveTitle) over the stream's post text, with the streamer's
-// profile card as the image.
+// <site>" (cardLiveTitle) over the stream's post text, with the live stream's
+// thumbnail as the image (the profile card once it has ended).
 func (l *Linker) GenerateStreamerCard(ctx context.Context, u *url.URL, lsv *placestream.Livestream_LivestreamView, sentryDSN string) ([]byte, error) {
 	if u == nil {
 		return nil, errors.New("url is nil")
@@ -305,13 +317,14 @@ func (l *Linker) GenerateStreamerCard(ctx context.Context, u *url.URL, lsv *plac
 		return nil, errors.New("livestream view is not a livestream")
 	}
 
-	thumbURL, _ := url.Parse(u.String())
-	thumbURL.Path = "/xrpc/place.stream.live.getProfileCard"
-	thumbURL.RawQuery = fmt.Sprintf("id=%s", lsv.Author.Did)
+	var thumb *glex.Blob
+	if ls.EndedAt == nil {
+		thumb = ls.Thumb
+	}
 
 	brandMetas, values := l.brandMetas(ctx)
 	title := expandCard(cardText(values, "cardLiveTitle"), values, &lsv.Author)
-	metaTags := cardTags(u, "website", title, ls.Title, thumbURL.String(), siteTitle(values))
+	metaTags := cardTags(u, "website", title, ls.Title, cardImage(u, lsv.Author.Did, thumb), siteTitle(values))
 	metaTags = append(metaTags, brandMetas...)
 
 	// at-tags: this page canonically maps to the livestream record, authored
@@ -328,7 +341,7 @@ func (l *Linker) GenerateStreamerCard(ctx context.Context, u *url.URL, lsv *plac
 // GenerateVideoCard is the card for a video page: "<name>'s video on <site>"
 // (cardVideoTitle) over the video's own title. The page's <title> is the
 // video's own title.
-func (l *Linker) GenerateVideoCard(ctx context.Context, u *url.URL, vv *placestream.MediaGetVideo_VideoView, sentryDSN string) ([]byte, error) {
+func (l *Linker) GenerateVideoCard(ctx context.Context, u *url.URL, vv *placestream.MediaGetVideo_VideoView, sentryDSN string, boot *VODBootPayload) ([]byte, error) {
 	if u == nil {
 		return nil, errors.New("url is nil")
 	}
@@ -342,22 +355,7 @@ func (l *Linker) GenerateVideoCard(ctx context.Context, u *url.URL, vv *placestr
 
 	authorDid := vv.Author.Did
 
-	// og:image is the VOD's own thumbnail, served through the Bluesky image
-	// CDN (which fetches the blob from the author's PDS — the same trick used
-	// for game cover art). When the video has no thumbnail we fall back to the
-	// author's generated profile card so the link still carries an image.
-	var imageURL string
-	if video.Thumb != nil && authorDid != "" {
-		imageURL = fmt.Sprintf(
-			"https://cdn.bsky.app/img/feed_thumbnail/plain/%s/%s@jpeg",
-			authorDid, video.Thumb.Ref.String(),
-		)
-	} else {
-		cardURL, _ := url.Parse(u.String())
-		cardURL.Path = "/xrpc/place.stream.live.getProfileCard"
-		cardURL.RawQuery = fmt.Sprintf("id=%s", authorDid)
-		imageURL = cardURL.String()
-	}
+	imageURL := cardImage(u, authorDid, video.Thumb)
 
 	brandMetas, values := l.brandMetas(ctx)
 	title := expandCard(cardText(values, "cardVideoTitle"), values, &vv.Author)
@@ -385,6 +383,7 @@ func (l *Linker) GenerateVideoCard(ctx context.Context, u *url.URL, vv *placestr
 		Title:     pageTitle,
 		Metas:     metaTags,
 		SentryDSN: sentryDSN,
+		VODBoot:   boot,
 	})
 }
 
@@ -572,18 +571,33 @@ func (l *Linker) GenerateHTML(ctx context.Context, pc *PageConfig) ([]byte, erro
 	// element too, since that is what mobile browsers show behind their
 	// translucent bars and in overscroll, and as theme-color for the bars
 	// themselves.
-	if bg := l.bodyBackground(); bg != "" {
-		style := &html.Node{Type: html.ElementNode, Data: "style"}
-		head.AppendChild(style)
-		style.AppendChild(&html.Node{Type: html.TextNode, Data: "html,body{background-color:" + bg + "}"})
+	background := l.brandingColor("backgroundColor")
+	primary := l.brandingColor("primaryColor")
+	var css strings.Builder
+	if background != "" {
+		css.WriteString("html{--bootstrap-background:")
+		css.WriteString(background)
+		css.WriteString("}html,body{background-color:")
+		css.WriteString(background)
+		css.WriteString("}")
 		head.AppendChild(&html.Node{
 			Type: html.ElementNode,
 			Data: "meta",
 			Attr: []html.Attribute{
 				{Key: "name", Val: "theme-color"},
-				{Key: "content", Val: bg},
+				{Key: "content", Val: background},
 			},
 		})
+	}
+	if primary != "" {
+		css.WriteString("html{--bootstrap-primary:")
+		css.WriteString(primary)
+		css.WriteString("}")
+	}
+	if css.Len() > 0 {
+		style := &html.Node{Type: html.ElementNode, Data: "style"}
+		style.AppendChild(&html.Node{Type: html.TextNode, Data: css.String()})
+		head.AppendChild(style)
 	}
 
 	// Add Sentry DSN script if configured
@@ -597,6 +611,10 @@ func (l *Linker) GenerateHTML(ctx context.Context, pc *PageConfig) ([]byte, erro
 			Type: html.TextNode,
 			Data: `window.SENTRY_DSN = "` + pc.SentryDSN + `";`,
 		})
+	}
+
+	if err := l.injectVODBoot(findChild(htmlNode, "body"), pc.VODBoot); err != nil {
+		return nil, err
 	}
 
 	// Render the HTML to a string

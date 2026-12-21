@@ -15,8 +15,9 @@ import (
 )
 
 type VodComment struct {
-	CID            string      `json:"cid"              gorm:"primaryKey;column:cid"`
-	URI            string      `json:"uri"              gorm:"column:uri"`
+	CID            string      `json:"cid"              gorm:"column:cid"`
+	URI            string      `json:"uri"              gorm:"primaryKey;not null;column:uri"`
+	RepoRev        string      `json:"-"                gorm:"column:repo_rev"`
 	CreatedAt      time.Time   `json:"createdAt"        gorm:"column:created_at;index:idx_vod_comments_video,priority:2"`
 	Comment        *[]byte     `json:"comment"          gorm:"column:comment"`
 	RepoDID        string      `json:"repoDID"          gorm:"column:repo_did"`
@@ -24,8 +25,9 @@ type VodComment struct {
 	IndexedAt      *time.Time  `json:"indexedAt"        gorm:"column:indexed_at"`
 	VideoURI       string      `json:"videoURI"         gorm:"column:video_uri;index:idx_vod_comments_video,priority:1"`
 	VideoAuthorDID string      `json:"videoAuthorDID"   gorm:"column:video_author_did"`
+	ReplyToURI     *string     `json:"replyToURI"       gorm:"column:reply_to_uri"`
 	ReplyToCID     *string     `json:"replyToCID"       gorm:"column:reply_to_cid"`
-	ReplyTo        *VodComment `json:"replyTo,omitempty" gorm:"foreignKey:ReplyToCID;references:CID"`
+	ReplyTo        *VodComment `json:"replyTo,omitempty" gorm:"foreignKey:ReplyToURI;references:URI"`
 	DeletedAt      *time.Time  `json:"deletedAt"        gorm:"column:deleted_at"`
 }
 
@@ -88,7 +90,7 @@ func (c *VodComment) ToStreamplaceCommentView() (placestream.VodDefs_CommentView
 		IndexedAt: c.IndexedAt.UTC().Format(time.RFC3339Nano),
 		LikeCount: 0,
 	}
-	if c.ReplyTo != nil {
+	if c.ReplyTo != nil && c.ReplyToCID != nil && c.ReplyTo.CID == *c.ReplyToCID {
 		replyTo, err := c.ReplyTo.ToStreamplaceCommentViewBasic()
 		if err != nil {
 			return placestream.VodDefs_CommentView{}, fmt.Errorf("error converting reply to comment view: %w", err)
@@ -100,29 +102,30 @@ func (c *VodComment) ToStreamplaceCommentView() (placestream.VodDefs_CommentView
 	return commentView, nil
 }
 
-// CreateVodComment indexes one VOD comment. Like chat messages the table is
-// keyed by record CID, so a conflict is always a redelivery of the same comment.
-func (m *DBModel) CreateVodComment(ctx context.Context, comment *VodComment) error {
-	return createOrVerify(ctx, m, comment, map[string]any{"cid": comment.CID})
+func (c *VodComment) revision() (string, bool) {
+	return c.RepoRev, c.DeletedAt != nil
 }
 
-func (m *DBModel) DeleteVodComment(ctx context.Context, uri string, deletedAt *time.Time) error {
-	tx := m.DB.Model(&VodComment{}).Where("uri = ?", uri).Update("deleted_at", deletedAt)
-	if tx.Error != nil {
-		return tx.Error
-	}
-	if tx.RowsAffected == 0 {
-		return fmt.Errorf("no VOD comment found for uri: %s", uri)
-	}
-	return nil
+func (m *DBModel) CreateVodComment(ctx context.Context, comment *VodComment) error {
+	return createVersionedRecord(m.DB.WithContext(ctx), comment)
+}
+
+func (m *DBModel) DeleteVodComment(ctx context.Context, uri, repoRev string, deletedAt time.Time) error {
+	_, err := deleteVersionedRecord[VodComment](m.DB.WithContext(ctx), uri, repoRev, deletedAt, func(db *gorm.DB) *gorm.DB {
+		return db.Select("uri", "repo_rev", "deleted_at")
+	})
+	return err
+}
+
+func vodCommentDetails(db *gorm.DB) *gorm.DB {
+	return db.Preload("Repo").
+		Preload("ReplyTo", "deleted_at IS NULL").
+		Preload("ReplyTo.Repo")
 }
 
 func (m *DBModel) GetVodComment(uri string) (*VodComment, error) {
 	var comment VodComment
-	err := m.DB.
-		Preload("Repo").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
+	err := vodCommentDetails(m.DB).
 		Where("uri = ?", uri).
 		Where("deleted_at IS NULL").
 		First(&comment).Error
@@ -137,16 +140,13 @@ func (m *DBModel) GetVodComment(uri string) (*VodComment, error) {
 
 func (m *DBModel) GetCommentsForVideo(ctx context.Context, videoURI string, limit int, cursor *time.Time) ([]placestream.VodDefs_CommentView, *time.Time, error) {
 	dbcomments := []VodComment{}
-	query := m.DB.
-		Preload("Repo").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
+	query := vodCommentDetails(m.DB).
 		Where("video_uri = ?", videoURI).
 		Where("vod_comments.deleted_at IS NULL").
 		Joins("LEFT JOIN blocks ON blocks.repo_did = vod_comments.video_author_did AND blocks.subject_did = vod_comments.repo_did").
-		Where("blocks.rkey IS NULL").
-		Joins("LEFT JOIN vod_gates ON vod_gates.hidden_comment = vod_comments.uri").
-		Where("vod_gates.rkey IS NULL")
+		Where("blocks.uri IS NULL").
+		Joins("LEFT JOIN vod_gates ON vod_gates.repo_did = vod_comments.video_author_did AND vod_gates.hidden_comment = vod_comments.uri").
+		Where("vod_gates.uri IS NULL")
 	if cursor != nil {
 		query = query.Where("vod_comments.created_at < ?", *cursor)
 	}

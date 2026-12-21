@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/stt"
@@ -81,7 +81,7 @@ func newCaptionAudioDecoder(parent context.Context, codec string, onPCM func(tim
 
 // buildCaptionAudioPipeline demuxes fed fMP4 bytes, decodes the one audio
 // track to 16 kHz mono float samples, and discards the video.
-func buildCaptionAudioPipeline(ctx context.Context, codec string) (*gst.Pipeline, error) {
+func buildCaptionAudioPipeline(ctx context.Context, codec string) (gst.Pipeline, error) {
 	var decode string
 	switch codec {
 	case "aac":
@@ -91,7 +91,7 @@ func buildCaptionAudioPipeline(ctx context.Context, codec string) (*gst.Pipeline
 	default:
 		return nil, fmt.Errorf("unsupported caption audio codec %q", codec)
 	}
-	pipeline, err := gst.NewPipelineFromString(strings.Join([]string{
+	launched, err := gst.ParseLaunch(strings.Join([]string{
 		"appsrc name=src ! qtdemux name=demux",
 		constants.Queue2Big + " name=vq ! fakesink sync=false async=false",
 		fmt.Sprintf("%s name=aq ! %s ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=%d,channels=1,layout=interleaved ! appsink name=sink sync=false", constants.Queue2Big, decode, stt.SampleRate),
@@ -99,21 +99,17 @@ func buildCaptionAudioPipeline(ctx context.Context, codec string) (*gst.Pipeline
 	if err != nil {
 		return nil, fmt.Errorf("create caption audio pipeline: %w", err)
 	}
-	vq, err := pipeline.GetElementByName("vq")
-	if err != nil {
-		return nil, err
+	pipeline, ok := launched.(gst.Pipeline)
+	if !ok {
+		return nil, fmt.Errorf("create caption audio pipeline: not a pipeline")
 	}
-	aq, err := pipeline.GetElementByName("aq")
-	if err != nil {
-		return nil, err
+	vq, aq, demux := pipeline.GetByName("vq"), pipeline.GetByName("aq"), pipeline.GetByName("demux")
+	if vq == nil || aq == nil || demux == nil {
+		return nil, fmt.Errorf("caption audio pipeline is missing an element")
 	}
-	demux, err := pipeline.GetElementByName("demux")
-	if err != nil {
-		return nil, err
-	}
-	if _, err := demux.Connect("pad-added", func(self *gst.Element, pad *gst.Pad) {
+	demux.ConnectPadAdded(func(self gst.Element, pad gst.Pad) {
 		name := pad.GetName()
-		var dst *gst.Pad
+		var dst gst.Pad
 		switch {
 		case strings.HasPrefix(name, "video"):
 			dst = vq.GetStaticPad("sink")
@@ -126,32 +122,26 @@ func buildCaptionAudioPipeline(ctx context.Context, codec string) (*gst.Pipeline
 			// A second track of the same kind is simply not decoded.
 			log.Debug(ctx, "caption audio demux pad not linked", "pad", name, "result", r)
 		}
-	}); err != nil {
-		return nil, fmt.Errorf("connect demux pad-added: %w", err)
-	}
+	})
 	return pipeline, nil
 }
 
-func (d *captionAudioDecoder) run(pipeline *gst.Pipeline, feedR *io.PipeReader) error {
+func (d *captionAudioDecoder) run(pipeline gst.Pipeline, feedR *io.PipeReader) error {
 	ctx := d.ctx
 	defer func() {
-		if e := pipeline.SetState(gst.StateNull); e != nil {
-			log.Error(ctx, "caption audio: set null", "error", e)
+		if pipeline.SetState(gst.StateNull) == gst.StateChangeFailure {
+			log.Error(ctx, "caption audio: set null failed")
 		}
 	}()
-	srcEle, err := pipeline.GetElementByName("src")
-	if err != nil {
-		return err
+	srcEle, sinkEle := pipeline.GetByName("src"), pipeline.GetByName("sink")
+	if srcEle == nil || sinkEle == nil {
+		return fmt.Errorf("caption audio pipeline is missing src or sink")
 	}
-	app.SrcFromElement(srcEle).SetCallbacks(&app.SourceCallbacks{
-		NeedDataFunc: ReaderNeedDataIncremental(ctx, feedR),
+	srcEle.(app.AppSrc).SetCallbacks(&app.AppSrcCallbacks{
+		NeedData: ReaderNeedDataIncremental(ctx, feedR),
 	})
-	sinkEle, err := pipeline.GetElementByName("sink")
-	if err != nil {
-		return err
-	}
-	app.SinkFromElement(sinkEle).SetCallbacks(&app.SinkCallbacks{
-		NewSampleFunc: func(sink *app.Sink) gst.FlowReturn {
+	sinkEle.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: func(sink app.AppSink) gst.FlowReturn {
 			sample := sink.PullSample()
 			if sample == nil {
 				return gst.FlowEOS
@@ -160,18 +150,23 @@ func (d *captionAudioDecoder) run(pipeline *gst.Pipeline, feedR *io.PipeReader) 
 			if buf == nil {
 				return gst.FlowError
 			}
-			pts := buf.PresentationTimestamp()
-			if pts == gst.ClockTimeNone {
+			pts, ok := clockTimeDuration(buf.PTS())
+			if !ok {
 				return gst.FlowOK
 			}
-			d.deliver(time.Duration(pts), buf.Bytes())
+			mapped, ok := buf.Map(gst.MapRead)
+			if !ok {
+				return gst.FlowError
+			}
+			d.deliver(pts, mapped.Data())
+			mapped.Unmap()
 			return gst.FlowOK
 		},
 	})
 	busErr := make(chan error, 1)
 	go func() { busErr <- HandleBusMessages(ctx, pipeline) }()
-	if err := pipeline.SetState(gst.StatePlaying); err != nil {
-		return fmt.Errorf("caption audio: set playing: %w", err)
+	if pipeline.SetState(gst.StatePlaying) == gst.StateChangeFailure {
+		return fmt.Errorf("caption audio: set playing failed")
 	}
 	return <-busErr
 }

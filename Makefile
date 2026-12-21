@@ -4,6 +4,8 @@ $(shell mkdir -p $(OUT_DIR))
 .PHONY: default
 default: streamplace
 
+# build-signable sets this so the darwin targets stop after compiling.
+SKIP_SIGN?=0
 VERSION?=$(shell go run ./pkg/config/git/git.go -v)
 VERSION_NO_V=$(subst v,,$(VERSION))
 VERSION_ELECTRON=$(subst -,-z,$(subst v,,$(VERSION)))
@@ -18,12 +20,26 @@ endif
 ifeq ($(BUILDARCH),x86_64)
 		BUILDARCH=amd64
 endif
+# MoQ's default native codecs link ScreenCaptureKit, available since macOS 12.3.
+MACOSX_DEPLOYMENT_TARGET?=12.3
 MACOS_VERSION_FLAG=
 ifeq ($(BUILDOS),darwin)
-	MACOS_VERSION_FLAG=-mmacosx-version-min=$(shell sw_vers -productVersion)
+	export MACOSX_DEPLOYMENT_TARGET
+	MACOS_VERSION_FLAG=-mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)
+	NATIVE_DYLIB_EXT=dylib
+else
+	NATIVE_DYLIB_EXT=so
 endif
 BUILDDIR?=build-$(BUILDOS)-$(BUILDARCH)
-PKG_CONFIG_PATH=$(shell pwd)/$(BUILDDIR)/lib/pkgconfig:$(shell pwd)/$(BUILDDIR)/lib/gstreamer-1.0/pkgconfig:$(shell pwd)/$(BUILDDIR)/meson-uninstalled
+PKG_CONFIG_PATH=$(shell pwd)/$(BUILDDIR)/meson-uninstalled:$(shell pwd)/$(BUILDDIR)/lib/pkgconfig:$(shell pwd)/$(BUILDDIR)/lib/gstreamer-1.0/pkgconfig
+NATIVE_LIBDIR=$(abspath $(BUILDDIR)/rust/streamplace-native)
+NATIVE_ENV=bash "$(CURDIR)/hack/native-go.sh" "$(NATIVE_LIBDIR)"
+NATIVE_CGO_LDFLAGS=-L$(NATIVE_LIBDIR) -lmoq_ffi $(MACOS_VERSION_FLAG)
+ifeq ($(BUILDOS),windows)
+	NATIVE_CGO_LDFLAGS+= -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic -static-libgcc
+else ifneq ($(BUILDOS),darwin)
+	NATIVE_CGO_LDFLAGS+= -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic
+endif
 
 # Sentinel file that records when lexicons were last built
 LEXICON_STAMP := .build/lexicon-stamp
@@ -124,19 +140,20 @@ android-release: .build/bundletool.jar android-keystore
 	&& cd - \
 	&& mv ./js/app/android/app/build/outputs/bundle/release/app-release.aab ./bin/streamplace-$(VERSION)-android-release.aab \
 	&& cd bin \
-	&& java -jar ../.build/bundletool.jar build-apks --ks ../my-release-key.keystore --ks-key-alias alias_name --ks-pass pass:$(ANDROID_KEYSTORE_PASSWORD) --bundle=streamplace-$(VERSION)-android-release.aab --output=streamplace-$(VERSION)-android-release.apks --mode=universal \
-	&& unzip streamplace-$(VERSION)-android-release.apks && mv universal.apk streamplace-$(VERSION)-android-release.apk && rm toc.pb
+	&& java -jar ../.build/bundletool.jar build-apks --overwrite --ks ../my-release-key.keystore --ks-key-alias alias_name --ks-pass pass:$(ANDROID_KEYSTORE_PASSWORD) --bundle=streamplace-$(VERSION)-android-release.aab --output=streamplace-$(VERSION)-android-release.apks --mode=universal \
+	&& unzip -o streamplace-$(VERSION)-android-release.apks && mv universal.apk streamplace-$(VERSION)-android-release.apk && rm toc.pb
 
 # The release build for the Maestro suite (hack/e2e-local.sh): it trusts
 # user-installed CAs, never takes OTA updates and keeps the player's controls
 # up (SP_E2E_BUILD in js/app/app.config.ts, which both prebuild and the
 # Gradle build read). For testing only; never ship it.
+ANDROID_E2E_ARCHS?=$(if $(filter arm64,$(BUILDARCH)),arm64-v8a,x86_64)
 .PHONY: android-e2e
 android-e2e: .build/bundletool.jar android-keystore
 	cd js/app && SP_E2E_BUILD=true pnpm run prebuild
 	export NODE_ENV=production SP_E2E_BUILD=true \
 	&& cd ./js/app/android \
-	&& ./gradlew :app:bundleRelease \
+	&& ./gradlew :app:bundleRelease -PreactNativeArchitectures=$(ANDROID_E2E_ARCHS) -x lintVitalRelease \
 	&& cd - \
 	&& mv ./js/app/android/app/build/outputs/bundle/release/app-release.aab ./bin/streamplace-$(VERSION)-android-e2e.aab \
 	&& cd bin \
@@ -151,24 +168,69 @@ android-debug: .build/bundletool.jar android-keystore
 	&& cd - \
 	&& mv ./js/app/android/app/build/outputs/bundle/debug/app-debug.aab ./bin/streamplace-$(VERSION)-android-debug.aab \
 	&& cd bin \
-	&& java -jar ../.build/bundletool.jar build-apks --ks ../my-release-key.keystore --ks-key-alias alias_name --ks-pass pass:$(ANDROID_KEYSTORE_PASSWORD) --bundle=streamplace-$(VERSION)-android-debug.aab --output=streamplace-$(VERSION)-android-debug.apks --mode=universal \
-	&& unzip streamplace-$(VERSION)-android-debug.apks && mv universal.apk streamplace-$(VERSION)-android-debug.apk && rm toc.pb
+	&& java -jar ../.build/bundletool.jar build-apks --overwrite --ks ../my-release-key.keystore --ks-key-alias alias_name --ks-pass pass:$(ANDROID_KEYSTORE_PASSWORD) --bundle=streamplace-$(VERSION)-android-debug.aab --output=streamplace-$(VERSION)-android-debug.apks --mode=universal \
+	&& unzip -o streamplace-$(VERSION)-android-debug.apks && mv universal.apk streamplace-$(VERSION)-android-debug.apk && rm toc.pb
 
 .PHONY: ios
 ios: app
-	xcodebuild \
-		-workspace ./js/app/ios/Streamplace.xcworkspace \
+	bash -eu -c ' \
+		set -- ./js/app/ios/*.xcworkspace; \
+		workspace="$$1"; \
+		scheme="$${workspace##*/}"; \
+		scheme="$${scheme%.xcworkspace}"; \
+		xcodebuild \
+		-workspace "$$workspace" \
 		-sdk iphoneos \
+		-destination "generic/platform=iOS" \
 		-configuration Release \
-		-scheme Streamplace \
+		-scheme "$$scheme" \
 		-archivePath ./bin/streamplace-$(VERSION)-ios-release.xcarchive \
-		CODE_SIGN_IDENTITY=- \
-		AD_HOC_CODE_SIGNING_ALLOWED=YES \
-		CODE_SIGN_STYLE=Automatic \
-		DEVELOPMENT_TEAM=ZZZZZZZZZZ \
-		clean archive | xcpretty \
+		CODE_SIGNING_ALLOWED=NO \
+		COMPILATION_CACHE_ENABLE_CACHING=YES \
+		clean archive \
 	&& cd bin \
-	&& tar -czvf streamplace-$(VERSION)-ios-release.xcarchive.tar.gz streamplace-$(VERSION)-ios-release.xcarchive
+	&& tar -czvf streamplace-$(VERSION)-ios-release.xcarchive.tar.gz streamplace-$(VERSION)-ios-release.xcarchive'
+
+# Test-only Release build with embedded JS and OTA updates disabled.
+# Regenerate iOS only; Android is untouched.
+.PHONY: ios-simulator
+ios-simulator: export SP_E2E_BUILD=true
+ios-simulator: install
+	cd js/app && pnpm --filter @streamplace/i18n compile && pnpm run brand && node scripts/generate-build-info.js
+	cd js/app && NODE_ENV=production EXPO_NO_GIT_STATUS=1 pnpm exec expo prebuild --platform ios --clean
+	cd js/app && pnpm run find-node
+	bash -eu -c ' \
+		export NODE_ENV=production; \
+		set -- ./js/app/ios/*.xcworkspace; \
+		if [ "$$#" -ne 1 ] || [ ! -d "$$1" ]; then echo "Expected one iOS workspace after prebuild" >&2; exit 1; fi; \
+		workspace="$$1"; \
+		scheme="$${workspace##*/}"; \
+		scheme="$${scheme%.xcworkspace}"; \
+		xcodebuild \
+		-workspace "$$workspace" \
+		-sdk iphonesimulator \
+		-destination "generic/platform=iOS Simulator" \
+		-configuration Release \
+		-scheme "$$scheme" \
+		-derivedDataPath ./bin/ios-simulator \
+		ARCHS="$$(uname -m)" \
+		ONLY_ACTIVE_ARCH=YES \
+		CODE_SIGNING_ALLOWED=NO \
+		COMPILATION_CACHE_ENABLE_CACHING=YES \
+		SKIP_BUNDLING= \
+		build'
+
+# The full local suite uses the fixture PLC rather than the public directory.
+.PHONY: ios-e2e
+ios-e2e: export EXPO_PUBLIC_PLC_URL ?= https://$(or $(E2E_HTTPS_PLC_HOSTNAME),plc.localhost-pds.streamplace.network)
+ios-e2e:
+	$(MAKE) ios-simulator
+	bash -eu -c ' \
+		set -- ./bin/ios-simulator/Build/Products/Release-iphonesimulator/*.app; \
+		if [ "$$#" -ne 1 ] || [ ! -d "$$1" ]; then echo "Expected one built simulator app" >&2; exit 1; fi; \
+		output="$(OUT_DIR)/streamplace-$(VERSION)-ios-e2e.app"; \
+		rm -rf "$$output"; \
+		ditto "$$1" "$$output"'
 
 #    _____  ____
 #   / ____|/ __ \
@@ -228,9 +290,13 @@ BASE_OPTS = \
 		-D "gst-plugins-good:flv=enabled" \
 		-D "gst-plugins-ugly:x264=enabled" \
 		-D "gst-plugins-ugly:gpl=enabled" \
+		-D "gst-plugins-good:vpx=enabled" \
+		-D "gst-plugins-bad:gpl=enabled" \
+		-D "gst-plugins-bad:x265=enabled" \
+		-D "gst-plugins-bad:svtav1=enabled" \
 		-D "x264:asm=enabled" \
 		-D "gstreamer-full:gst-full=enabled" \
-		-D "gstreamer-full:gst-full-plugins=libgstflv.a;libgstrtmp2.a;libgstopusparse.a;libgstcodectimestamper.a;libgstrtp.a;libgstaudioresample.a;libgstlibav.a;libgstmatroska.a;libgstmultifile.a;libgstjpeg.a;libgstaudiotestsrc.a;libgstaudioconvert.a;libgstaudioparsers.a;libgstfdkaac.a;libgstisomp4.a;libgstapp.a;libgstvideoconvertscale.a;libgstvideobox.a;libgstvideorate.a;libgstpng.a;libgstcompositor.a;libgstaudiorate.a;libgstx264.a;libgstopus.a;libgstvideotestsrc.a;libgstvideoparsersbad.a;libgstaudioparsers.a;libgstmpegtsmux.a;libgstmpegtsdemux.a;libgstplayback.a;libgsttypefindfunctions.a;libgstcoretracers.a;libgstcodec2json.a" \
+		-D "gstreamer-full:gst-full-plugins=libgstflv.a;libgstrtmp2.a;libgstopusparse.a;libgstcodectimestamper.a;libgstrtp.a;libgstaudioresample.a;libgstlibav.a;libgstmatroska.a;libgstmultifile.a;libgstjpeg.a;libgstaudiotestsrc.a;libgstaudioconvert.a;libgstaudioparsers.a;libgstfdkaac.a;libgstisomp4.a;libgstapp.a;libgstvideoconvertscale.a;libgstvideobox.a;libgstvideorate.a;libgstpng.a;libgstcompositor.a;libgstaudiorate.a;libgstx264.a;libgstx265.a;libgstvpx.a;libgstsvtav1.a;libgstopus.a;libgstvideotestsrc.a;libgstvideoparsersbad.a;libgstaudioparsers.a;libgstmpegtsmux.a;libgstmpegtsdemux.a;libgstplayback.a;libgsttypefindfunctions.a;libgstcoretracers.a;libgstcodec2json.a" \
 		-D "gstreamer-full:gst-full-libraries=gstreamer-controller-1.0,gstreamer-plugins-base-1.0,gstreamer-pbutils-1.0" \
 		-D "gstreamer-full:gst-full-elements=coreelements:concat,filesrc,filesink,queue,queue2,multiqueue,typefind,tee,capsfilter,fakesink,identity" \
 		-D "gstreamer-full:bad=enabled" \
@@ -257,10 +323,14 @@ STATIC_OPTS = \
 	-D "gstreamer-full:gst-full-target-type=static_library" \
 	-D "gstreamer:registry=false"
 
+# GStreamer 1.28.8 skips its docs, and so the plugins_cache_generator the
+# plugin modules' docs ask it for, unless gstcheck is built. Static builds
+# skip the docs entirely.
 SHARED_OPTS = \
 	$(BASE_OPTS) \
 	-D "FFmpeg:default_library=shared" \
-	-D "gstreamer:registry=true"
+	-D "gstreamer:registry=true" \
+	-D "gstreamer:check=enabled"
 
 .PHONY: meson
 meson:
@@ -268,19 +338,36 @@ meson:
 	$(MAKE) meson-compile
 
 MESON_SETUP_OPTS?=
+
+# Keep archive UIDs/GIDs out of the checkout, including under rootless Podman.
+MESON = PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$(CURDIR)/hack/meson$${PYTHONPATH:+:$$PYTHONPATH}" meson
 .PHONY: meson-setup
 meson-setup:
-	@meson setup $(BUILDDIR) $(MESON_SETUP_OPTS)
-	@meson configure $(BUILDDIR) $(OPTS)
+	@$(MESON) setup $(BUILDDIR) $(MESON_SETUP_OPTS)
+	@$(MESON) configure $(BUILDDIR) $(OPTS)
 
 .PHONY: meson-setup-static
 meson-setup-static:
-	@meson setup $(BUILDDIR) $(MESON_SETUP_OPTS) $(STATIC_OPTS)
-	@meson configure $(BUILDDIR) $(STATIC_OPTS)
+	@$(MESON) setup $(BUILDDIR) $(MESON_SETUP_OPTS) $(STATIC_OPTS)
+	@$(MESON) configure $(BUILDDIR) $(STATIC_OPTS)
 
 .PHONY: meson-compile
 meson-compile:
-	meson install -C $(BUILDDIR)
+	$(MESON) install -C $(BUILDDIR)
+
+# Source bootstrap is independent of Meson configuration and is a no-op once
+# the pinned checkout exists, so repeated/offline native builds do not fetch.
+# A checkout whose wrap changed since it was fetched (a new pin or diff_files)
+# is moved to the wrap's revision, patches reapplied. Fresh checkouts are left
+# to `meson setup`, and `make link-gstreamer` symlinks to your own tree.
+.PHONY: native-source
+native-source:
+	$(MESON) subprojects download --sourcedir . moq
+	@for p in moq gstreamer-full; do \
+		[ ! -d subprojects/$$p ] || [ -L subprojects/$$p ] || \
+		[ "$$(cat subprojects/$$p/.meson-subproject-wrap-hash.txt 2>/dev/null)" = "$$(shasum -a 256 < subprojects/$$p.wrap | cut -d ' ' -f 1)" ] || \
+		$(MESON) subprojects update --reset --sourcedir . $$p || exit 1; \
+	done
 
 
 #    _____ _______    _______ _____ _____
@@ -300,7 +387,8 @@ static:
 static-test:
 	go install github.com/jstemmer/go-junit-report/v2@latest \
 	&& PKG_CONFIG_PATH=$(shell realpath $(BUILDDIR)/meson-uninstalled) \
-	bash -euo pipefail -c "go test -p 1 -timeout 300s ./pkg/... -v | tee /dev/stderr | go-junit-report -out test.xml"
+	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+	$(NATIVE_ENV) bash -euo pipefail -c "go test -p 1 -timeout 300s ./pkg/... -v | tee /dev/stderr | go-junit-report -out test.xml"
 
 # Run `streamplace vod-test` against a known set of fixture VODs using
 # the static binary at ./build-linux-amd64/streamplace. Skips cleanly
@@ -335,6 +423,14 @@ container:
 dev-container:
 	bash hack/container.sh dev-setup
 
+# One full build of `next`, baked into a local image that new checkouts seed
+# from. Build it once per machine (or whenever `next` moves a lot); it is what
+# keeps `make provision` in a fresh checkout from cold-building. WARM_REF
+# selects the source ref.
+.PHONY: warm-image
+warm-image:
+	bash hack/warm-image.sh
+
 # Cold checkout to a proven dev environment: container, dependencies, embedded
 # frontends, dev binaries, Playwright browser and a passing e2e run. Idempotent
 # — re-run it after a branch switch and it redoes only what went stale.
@@ -352,8 +448,8 @@ dev: app-cached $(LEXICON_STAMP) captions-assets
 	cp ./util/streamplace-dev.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust
 	PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
-	CGO_LDFLAGS="$(MACOS_VERSION_FLAG)" \
-	LD_LIBRARY_PATH=$(BUILDDIR)/lib go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
+	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+	LD_LIBRARY_PATH=$(BUILDDIR)/lib $(NATIVE_ENV) go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
 
 .PHONY: dev-web
 dev-web: app-cached $(LEXICON_STAMP)
@@ -361,8 +457,8 @@ dev-web: app-cached $(LEXICON_STAMP)
 	cp ./util/streamplace-dev-web.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust
 	PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
-	CGO_LDFLAGS="$(MACOS_VERSION_FLAG)" \
-	LD_LIBRARY_PATH=$(BUILDDIR)/lib go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
+	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+	LD_LIBRARY_PATH=$(BUILDDIR)/lib $(NATIVE_ENV) go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
 
 .PHONY: captions-assets
 captions-assets:
@@ -375,36 +471,38 @@ dev-setup-meson:
 
 .PHONY: dev-setup-meson-configure
 dev-setup-meson-configure:
-	meson setup --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
-	meson configure --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
+	$(MESON) setup --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
+	$(MESON) configure --default-library=shared $(BUILDDIR) $(SHARED_OPTS)
 
 .PHONY: dev-rust
-dev-rust: .build/bin/uniffi-bindgen-go-forked
-	cargo build
-	EXT=so; \
-	if [ "$(BUILDOS)" = "darwin" ]; then EXT=dylib; fi; \
-	.build/bin/uniffi-bindgen-go-forked --out-dir pkg/iroh/generated --library ./target/debug/libiroh_streamplace.$$EXT \
-	&& mkdir -p $(BUILDDIR)/rust/iroh-streamplace/ \
-	&& mkdir -p $(BUILDDIR)/lib/ \
-	&& cp ./target/debug/libiroh_streamplace.$$EXT $(BUILDDIR)/rust/iroh-streamplace/libiroh_streamplace.$$EXT.tmp \
-	&& mv $(BUILDDIR)/rust/iroh-streamplace/libiroh_streamplace.$$EXT.tmp $(BUILDDIR)/rust/iroh-streamplace/libiroh_streamplace.$$EXT \
-	&& cp ./target/debug/libiroh_streamplace.$$EXT $(BUILDDIR)/lib/libiroh_streamplace.$$EXT.tmp \
-	&& mv $(BUILDDIR)/lib/libiroh_streamplace.$$EXT.tmp $(BUILDDIR)/lib/libiroh_streamplace.$$EXT
+dev-rust: native-source .build/bin/uniffi-bindgen-go-forked
+	$(MESON) compile -C $(BUILDDIR) streamplace-native
+	$(MAKE) $(IROH_GO_BINDINGS)
+	mkdir -p $(BUILDDIR)/lib/
+	ln -f "$(NATIVE_LIBDIR)/libstreamplace_native.$(NATIVE_DYLIB_EXT)" $(BUILDDIR)/lib/
+
+# The generator reads the whole library, so it only runs when Cargo relinks it.
+IROH_GO_BINDINGS=pkg/iroh/generated/iroh_streamplace/iroh_streamplace.go
+$(IROH_GO_BINDINGS): $(NATIVE_LIBDIR)/libiroh_streamplace.$(NATIVE_DYLIB_EXT)
+	.build/bin/uniffi-bindgen-go-forked --crate iroh_streamplace --out-dir pkg/iroh/generated --library "$<"
+	touch $@
 
 .PHONY: dev-test
 dev-test:
 	go install github.com/jstemmer/go-junit-report/v2@latest \
 	&& PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
 	LD_LIBRARY_PATH=$(shell realpath $(BUILDDIR))/lib \
-	CGO_LDFLAGS="-lm" \
-	bash -euo pipefail -c "go test -p 1 -timeout 30m ./pkg/... -v | tee /dev/stderr | go-junit-report -out test.xml"
+	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+	BUILDDIR=$(BUILDDIR) \
+	$(NATIVE_ENV) bash -euo pipefail -c "go test -p 1 -timeout 30m ./pkg/... -v | tee /dev/stderr | go-junit-report -out test.xml"
 
 .PHONY: iroh-test
 iroh-test:
 	$(MAKE) dev-rust
 	PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
 	LD_LIBRARY_PATH=$(shell realpath $(BUILDDIR))/lib \
-	go build -o $(BUILDDIR)/iroh-test ./pkg/iroh/iroh_test/...
+	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+	$(NATIVE_ENV) go build -o $(BUILDDIR)/iroh-test ./pkg/iroh/iroh_test/...
 
 #   _      _____ _   _ _______ _____ _   _  _____
 #  | |    |_   _| \ | |__   __|_   _| \ | |/ ____|
@@ -413,26 +511,30 @@ iroh-test:
 #  | |____ _| |_| |\  |  | |   _| |_| |\  | |__| |
 #  |______|_____|_| \_|  |_|  |_____|_| \_|\_____|
 
-# gofmt covers the repo's own Go files: ignored downloads (meson subprojects,
-# .build) carry third-party Go sources.
 .PHONY: check
 check: install
 	$(MAKE) golangci-lint
 	pnpm run check
-	if [ -n "`git ls-files -co --exclude-standard '*.go' | xargs gofmt -l`" ]; then echo 'gofmt failed, run make fix'; exit 1; fi
+	@if [ -n "$$(bash hack/gofmt.sh -l)" ]; then echo 'gofmt failed, run make fix'; exit 1; fi
 	RUSTFLAGS="-D warnings" cargo check
 
 .PHONY: fix
 fix:
 	pnpm run fix
-	git ls-files -co --exclude-standard '*.go' | xargs gofmt -w
+	bash hack/gofmt.sh -w
 	cargo fix --allow-dirty
 	go mod tidy
 
 .PHONY: golangci-lint
 golangci-lint:
-	@PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint run -c ./.golangci.yaml
+	@CONTAINER="$$(bash hack/container.sh name 2>/dev/null || true)"; \
+	if [ -n "$$CONTAINER" ] && [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then \
+		docker exec -w /streamplace "$$CONTAINER" $(MAKE) golangci-lint; \
+	else \
+		PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
+		CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
+		$(NATIVE_ENV) go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint run -c ./.golangci.yaml; \
+	fi
 
 #   _      ________   _______ _____ ____  _   _  _____
 #  | |    |  ____\ \ / /_   _/ ____/ __ \| \ | |/ ____|
@@ -445,19 +547,27 @@ golangci-lint:
 
 .PHONY: lexicons
 lexicons:
-	$(MAKE) go-lexicons \
+	$(MAKE) authfull-lexicon \
+	&& $(MAKE) go-lexicons \
 	&& $(MAKE) js-lexicons \
 	&& $(MAKE) md-lexicons
+
+# place.stream.authFull is generated from the place.stream record lexicons,
+# so it must exist before the Go, JS, and docs codegen below read lexicons/.
+.PHONY: authfull-lexicon
+authfull-lexicon:
+	go run ./lexicons/gen_authfull.go
 
 # glex is the standalone Go lexicon codegen tool (github.com/streamplace/glex).
 # It generates Go types that serialize as canonical DAG-CBOR via go-dasl,
 # using the glex runtime (github.com/streamplace/glex/runtime) for the data model.
-GO_LEXICON_GEN := github.com/streamplace/glex/cmd/glex
+# Code generators run on the build machine, even inside a cross-build target.
+GO_LEXICON_GEN := env -u CC -u CXX -u GOOS -u GOARCH go tool github.com/streamplace/glex/cmd/glex
 
 .PHONY: go-lexicons
 go-lexicons:
-	go tool github.com/streamplace/glex/cmd/glex install \
-	&& go tool github.com/streamplace/glex/cmd/glex build \
+	$(GO_LEXICON_GEN) install \
+	&& $(GO_LEXICON_GEN) build \
 		--lexicons-dir lexicons \
 		--output-dir pkg \
 		--module-path stream.place/streamplace/pkg \
@@ -466,7 +576,7 @@ go-lexicons:
 
 .PHONY: js-lexicons
 js-lexicons:
-	pnpm exec lex install \
+	$(GO_LEXICON_GEN) install \
 	&& node js/streamplace/scripts/gen-raw-lexicons.mjs \
 	&& pnpm exec lex build \
 		--lexicons lexicons \
@@ -503,10 +613,10 @@ ci-lexicons:
 LINUX_LINK_COUNT=5
 .PHONY: link-test-linux
 link-test-linux:
-	count=$(shell ldd ./build-linux-amd64/streamplace | wc -l) \
+	count=$(shell ldd ./$(BUILDDIR)/streamplace | wc -l) \
 	&& echo $$count \
 	&& if [ "$$count" != "$(LINUX_LINK_COUNT)" ]; then echo "ldd reports new libaries linked! want $(LINUX_LINK_COUNT) got $$count" \
-		&& ldd ./build-linux-amd64/streamplace \
+		&& ldd ./$(BUILDDIR)/streamplace \
 		&& exit 1; \
 	fi
 
@@ -530,23 +640,67 @@ link-test-windows:
 		&& exit 1; \
 	fi
 
+# Run the GitLab build pipeline locally in the builder container.
+.PHONY: all
+all:
+	bash hack/all.sh
+
+# ATProto publishing is separate from `release` (the lerna version-cut target).
+# VERSION= (or RELEASE_VERSION=) overrides the version across every producer.
+# RELEASE_ARTIFACTS defaults to bin; RELEASE_DRY_RUN=1 previews without PDS auth.
+.PHONY: release-atproto publish-atproto ci-release-atproto ci-check-release-atproto
+release-atproto:
+	bash hack/release-atproto.sh build
+
+publish-atproto:
+	bash hack/release-atproto.sh publish
+
+ci-release-atproto:
+	bash hack/release-atproto.sh ci
+
+ci-check-release-atproto:
+	@files="$$($(MAKE) --silent --no-print-directory ci-upload-release-package LIST_PACKAGE_FILES=1 VERSION=v0.0.0)" \
+	&& printf '%s\n' "$$files" | node hack/release-atproto.mjs check "" v0.0.0
+
+# Split build/sign workflow: build the macOS inputs here, sign them wherever
+# the Developer ID certificate lives, then publish from bin/.
+SIGN_INPUT?=
+.PHONY: build-signable
+build-signable:
+	bash hack/sign-input.sh
+
+.PHONY: sign
+sign:
+	bash hack/sign-release.sh "$(SIGN_INPUT)"
+
 .PHONY: ci
 ci: version install app node-all-platforms ci-upload-node
 
 
+# The darwin binaries are cross-compiled by build-darwin-* and downloaded here.
+# The Electron app is packaged and signed on Linux by the Forge postPackage
+# hook (hack/rcodesign-app.sh); no macOS keychain or util/mac-codesign.sh is
+# involved. The self-test only runs when this target is invoked on macOS, since
+# a darwin binary cannot execute on the Linux builder.
 .PHONY: ci-desktop-darwin
 ci-desktop-darwin: version install
-	./util/mac-codesign.sh \
-	&& for arch in amd64 arm64; do \
+	for arch in amd64 arm64; do \
 		curl -v --fail-with-body -O "$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/streamplace-$(VERSION)-darwin-$$arch.tar.gz" || exit 1 \
 		&& tar -xzvf streamplace-$(VERSION)-darwin-$$arch.tar.gz \
-		&& ./streamplace --version \
-		&& ./streamplace self-test \
+		&& if [ "$$(uname -s)" = "Darwin" ]; then \
+			./streamplace --version \
+			&& ./streamplace self-test; \
+		fi \
 		&& mkdir -p build-darwin-$$arch \
-		&& mv ./streamplace ./build-darwin-$$arch/streamplace; \
+		&& mv ./streamplace ./build-darwin-$$arch/streamplace \
+		&& $(MAKE) ci-download-file download_file=obs-streamplace-$(VERSION)-darwin-$$arch.tar.gz; \
 	done \
-	&& $(MAKE) desktop-darwin \
-	&& for arch in amd64 arm64; do \
+	&& $(MAKE) desktop-darwin
+	$(MAKE) ci-upload-desktop-darwin
+
+.PHONY: ci-upload-desktop-darwin
+ci-upload-desktop-darwin:
+	for arch in amd64 arm64; do \
 		export file=streamplace-desktop-$(VERSION)-darwin-$$arch.zip \
 		&& $(MAKE) ci-upload-file upload_file=$$file \
 		&& export file=streamplace-desktop-$(VERSION)-darwin-$$arch.dmg \
@@ -555,8 +709,8 @@ ci-desktop-darwin: version install
 
 .PHONY: ci-test
 ci-test: app
-	meson setup $(BUILDDIR) $(OPTS)
-	meson test -C $(BUILDDIR) go-tests
+	$(MESON) setup $(BUILDDIR) $(OPTS)
+	$(MESON) test -C $(BUILDDIR) go-tests
 
 .PHONY: ci-npm-release
 ci-npm-release: install
@@ -565,12 +719,12 @@ ci-npm-release: install
 
 .build/bin/uniffi-bindgen-go-forked:
 	mkdir -p .build \
-	&& cargo install uniffi-bindgen-go --git https://github.com/kegsay/uniffi-bindgen-go --rev f1f1064871faf05377c75e098d525d530d402d38 --root .build \
+	&& cargo install uniffi-bindgen-go --git https://github.com/kegsay/uniffi-bindgen-go --rev 73d8f45737c0678bd7abe9366b9d452f9d4abfa9 --root .build \
 	&& mv .build/bin/uniffi-bindgen-go .build/bin/uniffi-bindgen-go-forked
 
 .build/bundletool.jar:
 	mkdir -p .build \
-	&& curl -L -o ./.build/bundletool.jar https://github.com/google/bundletool/releases/download/1.17.0/bundletool-all-1.17.0.jar
+	&& curl -L -o ./.build/bundletool.jar https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
 
 .PHONY: selftest-macos
 selftest-macos:
@@ -599,12 +753,13 @@ selftest-macos:
 
 .PHONY: node-all-platforms
 node-all-platforms: app
-	meson setup build-linux-amd64 $(OPTS) --buildtype debugoptimized
-	meson compile -C build-linux-amd64 archive
+	$(MESON) setup build-linux-amd64 $(OPTS) --buildtype debugoptimized
+	$(MESON) compile -C build-linux-amd64 archive
 	$(MAKE) link-test-linux
 	$(MAKE) linux-arm64
 	$(MAKE) windows-amd64
 	$(MAKE) windows-amd64-startup-test
+	$(MAKE) obs-plugin-linux-amd64 obs-plugin-linux-arm64 obs-plugin-windows-amd64
 	$(MAKE) desktop-linux
 	$(MAKE) desktop-windows-amd64
 
@@ -618,14 +773,16 @@ desktop-linux-amd64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch x64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage
+	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& mv "js/desktop/out/make/deb/x64/streamplace-desktop_$(VERSION_ELECTRON)_amd64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 
 .PHONY: desktop-linux-arm64
 desktop-linux-arm64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch arm64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage
+	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& mv "js/desktop/out/make/deb/arm64/streamplace-desktop_$(VERSION_ELECTRON)_arm64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.deb
 
 .PHONY: desktop-windows-amd64
 desktop-windows-amd64:
@@ -639,11 +796,11 @@ desktop-windows-amd64:
 
 .PHONY: streamplace
 streamplace: app-cached meson-setup-static
-	meson compile -C $(BUILDDIR) streamplace | grep -v drectve
+	$(MESON) compile -C $(BUILDDIR) streamplace
 
 .PHONY: archive
 archive: app-cached meson-setup-static godeps
-	meson compile -C $(BUILDDIR) archive | grep -v drectve
+	$(MESON) compile -C $(BUILDDIR) archive
 
 .PHONY: linux-amd64
 linux-amd64:
@@ -667,49 +824,82 @@ windows-amd64:
 	&& CC=x86_64-w64-mingw32-gcc-posix \
 	LD=x86_64-w64-mingw32-ld \
 	CROSS_COMPILE=1 \
+	CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
 	MESON_SETUP_OPTS="--cross-file util/windows-amd64-gnu.ini" \
 	BUILDDIR=build-windows-amd64 \
 	$(MAKE) -j $(shell nproc) archive
 
 .PHONY: darwin-amd64
 darwin-amd64:
-	export CC=x86_64-apple-darwin24.4-clang \
-	&& export CC_X86_64_APPLE_DARWIN=x86_64-apple-darwin24.4-clang \
-	&& export CXX_X86_64_APPLE_DARWIN=x86_64-apple-darwin24.4-clang++ \
-	&& export AR_X86_64_APPLE_DARWIN=x86_64-apple-darwin24.4-ar \
-	&& export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-darwin24.4-clang \
+	export CC=x86_64-apple-darwin25.1-clang \
+	&& export CC_X86_64_APPLE_DARWIN=x86_64-apple-darwin25.1-clang \
+	&& export CXX_X86_64_APPLE_DARWIN=x86_64-apple-darwin25.1-clang++ \
+	&& export AR_X86_64_APPLE_DARWIN=x86_64-apple-darwin25.1-ar \
+	&& export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-darwin25.1-clang \
 	&& export MACOSX_DEPLOYMENT_TARGET=10.15 \
 	&& export CGO_CFLAGS="-mmacosx-version-min=10.15" \
 	&& export CGO_CXXFLAGS="-mmacosx-version-min=10.15" \
 	&& export CGO_LDFLAGS="-mmacosx-version-min=10.15" \
-	&& export LD=x86_64-apple-darwin24.4-ld \
+	&& export LD=x86_64-apple-darwin25.1-ld \
 	&& export CROSS_COMPILE=1 \
+	&& export MACOSX_DEPLOYMENT_TARGET=12.3 \
 	&& export MESON_SETUP_OPTS="--cross-file util/osxcross-darwin-amd64.ini" \
 	&& export BUILDDIR=build-darwin-amd64 \
 	&& $(MAKE) -j $(shell nproc) streamplace \
-	&& ./util/osxcross-codesign.sh ./build-darwin-amd64/streamplace \
-	&& mkdir -p bin \
-	&& cd build-darwin-amd64 \
-	&& tar -czvf ../bin/streamplace-$(VERSION)-darwin-amd64.tar.gz ./streamplace \
-	&& cd -
+	&& if [ "$(SKIP_SIGN)" = "1" ]; then \
+		echo "SKIP_SIGN=1: leaving build-darwin-amd64/streamplace unsigned"; \
+	else \
+		./util/osxcross-codesign.sh ./build-darwin-amd64/streamplace \
+		&& mkdir -p bin \
+		&& cd build-darwin-amd64 \
+		&& tar -czvf ../bin/streamplace-$(VERSION)-darwin-amd64.tar.gz ./streamplace \
+		&& cd -; \
+	fi
 
 .PHONY: darwin-arm64
 darwin-arm64:
-	export CC=aarch64-apple-darwin24.4-clang \
-	&& export CC_AARCH64_APPLE_DARWIN=aarch64-apple-darwin24.4-clang \
-	&& export CXX_AARCH64_APPLE_DARWIN=aarch64-apple-darwin24.4-clang++ \
-	&& export AR_AARCH64_APPLE_DARWIN=aarch64-apple-darwin24.4-ar \
-	&& export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=aarch64-apple-darwin24.4-clang \
-	&& export LD=aarch64-apple-darwin24.4-ld \
+	export CC=aarch64-apple-darwin25.1-clang \
+	&& export CC_AARCH64_APPLE_DARWIN=aarch64-apple-darwin25.1-clang \
+	&& export CXX_AARCH64_APPLE_DARWIN=aarch64-apple-darwin25.1-clang++ \
+	&& export AR_AARCH64_APPLE_DARWIN=aarch64-apple-darwin25.1-ar \
+	&& export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=aarch64-apple-darwin25.1-clang \
+	&& export LD=aarch64-apple-darwin25.1-ld \
 	&& export CROSS_COMPILE=1 \
+	&& export MACOSX_DEPLOYMENT_TARGET=12.3 \
 	&& export MESON_SETUP_OPTS="--cross-file util/osxcross-darwin-arm64.ini" \
 	&& export BUILDDIR=build-darwin-arm64 \
 	&& $(MAKE) -j $(shell nproc) streamplace \
-	&& ./util/osxcross-codesign.sh ./build-darwin-arm64/streamplace \
-	&& mkdir -p bin \
-	&& cd build-darwin-arm64 \
-	&& tar -czvf ../bin/streamplace-$(VERSION)-darwin-arm64.tar.gz ./streamplace \
-	&& cd -
+	&& if [ "$(SKIP_SIGN)" = "1" ]; then \
+		echo "SKIP_SIGN=1: leaving build-darwin-arm64/streamplace unsigned"; \
+	else \
+		./util/osxcross-codesign.sh ./build-darwin-arm64/streamplace \
+		&& mkdir -p bin \
+		&& cd build-darwin-arm64 \
+		&& tar -czvf ../bin/streamplace-$(VERSION)-darwin-arm64.tar.gz ./streamplace \
+		&& cd -; \
+	fi
+
+# The OBS plugin in obs-plugin/, cross-compiled with the same cross files as the node.
+OBS_PLUGIN_TARGETS=linux-amd64 linux-arm64 windows-amd64 darwin-amd64 darwin-arm64
+OBS_PLUGIN_CROSS_FILE_linux-arm64=--cross-file ../util/linux-arm64-gnu.ini
+OBS_PLUGIN_CROSS_FILE_windows-amd64=--cross-file ../util/windows-amd64-gnu.ini
+OBS_PLUGIN_CROSS_FILE_darwin-amd64=--cross-file ../util/osxcross-darwin-amd64.ini
+OBS_PLUGIN_CROSS_FILE_darwin-arm64=--cross-file ../util/osxcross-darwin-arm64.ini
+
+.PHONY: $(addprefix obs-plugin-,$(OBS_PLUGIN_TARGETS))
+$(addprefix obs-plugin-,$(OBS_PLUGIN_TARGETS)): obs-plugin-%:
+	cd obs-plugin \
+	&& $(MESON) setup --reconfigure build-$* $(OBS_PLUGIN_CROSS_FILE_$*) -Dplugin_version=$(VERSION) \
+	&& $(MESON) compile -C build-$*
+	./obs-plugin/package.sh $* $(VERSION) $(OUT_DIR)
+
+# local obs plugin build for whatever you're on
+.PHONY: obs-plugin
+obs-plugin:
+	cd obs-plugin \
+	&& $(MESON) setup --reconfigure build-$(BUILDOS)-$(BUILDARCH) -Dplugin_version=$(VERSION) \
+	&& $(MESON) compile -C build-$(BUILDOS)-$(BUILDARCH)
+	./obs-plugin/package.sh $(BUILDOS)-$(BUILDARCH) $(VERSION) $(OUT_DIR)
 
 # unbuffer here is a workaround for wine trying to pop up a terminal window and failing
 .PHONY: windows-amd64-startup-test
@@ -724,8 +914,22 @@ desktop-darwin-amd64:
 desktop-darwin-arm64:
 	echo "TODO"
 
+# On macOS Forge signs and notarizes with the platform tools. Elsewhere the
+# postPackage hook signs with rcodesign and hack/make-dmg.sh builds the DMG.
 .PHONY: desktop-darwin
 desktop-darwin:
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		$(MAKE) desktop-darwin-macos; \
+	else \
+		$(MAKE) desktop-darwin-linux; \
+	fi
+
+.PHONY: desktop-darwin-linux
+desktop-darwin-linux:
+	bash hack/desktop-darwin-linux.sh
+
+.PHONY: desktop-darwin-macos
+desktop-darwin-macos:
 	export DEBUG="electron-osx-sign*" \
 	&& cd js/desktop \
 	&& pnpm run make --platform darwin --arch arm64 \
@@ -917,10 +1121,12 @@ deb-release:
 	aptly repo create -distribution=all -component=main streamplace-releases
 	aptly mirror create old-version $$S3_PUBLIC_URL/debian all
 	aptly mirror update old-version
-	aptly repo import old-version streamplace-releases streamplace
+	aptly repo import old-version streamplace-releases 'Name (streamplace) | Name (streamplace-desktop)'
 	aptly repo add streamplace-releases \
 		bin/streamplace-$(VERSION)-linux-arm64.deb \
-		bin/streamplace-$(VERSION)-linux-amd64.deb
+		bin/streamplace-$(VERSION)-linux-amd64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-arm64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 	aptly snapshot create streamplace-$(VERSION) from repo streamplace-releases
 	aptly publish snapshot -distribution=all streamplace-$(VERSION) s3:streamplace-releases:
 
@@ -928,6 +1134,8 @@ deb-release:
 ci-deb-release:
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-amd64.deb
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-arm64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-amd64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-arm64.deb
 	echo $$CI_SIGNING_KEY_BASE64 | base64 -d | gpg --import
 	gpg --armor --export | gpg --no-default-keyring --keyring trustedkeys.gpg --import
 	echo '{"S3PublishEndpoints":{"streamplace-releases":{"region":"'$$S3_REGION'","bucket":"'$$S3_BUCKET_NAME'","endpoint":"'$$S3_ENDPOINT'","acl":"public-read","prefix":"debian"}}}' > ~/.aptly.conf
@@ -945,16 +1153,25 @@ ci-deb-release:
 .PHONY: ci-upload
 ci-upload: ci-upload-node ci-upload-android
 
+.PHONY: ci-upload-release-package
+ci-upload-release-package: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)) \
+	ci-upload-android-debug ci-upload-android-release ci-upload-desktop-darwin
+
+.PHONY: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS))
+$(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)): ci-upload-release-node-%: ci-upload-node-% ci-upload-obs-plugin-%
+
 .PHONY: ci-upload-node-linux-amd64
 ci-upload-node-linux-amd64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.deb
 
 .PHONY: ci-upload-node-linux-arm64
 ci-upload-node-linux-arm64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.deb
 
 .PHONY: ci-upload-node-darwin-arm64
@@ -969,13 +1186,10 @@ ci-upload-node-darwin-amd64:
 
 .PHONY: ci-upload-node-windows-amd64
 ci-upload-node-windows-amd64:
-	export file=streamplace-$(VERSION)-windows-amd64.zip \
-	&& $(MAKE) ci-upload-file upload_file=$$file; \
-	export file=streamplace-desktop-$(VERSION)-windows-amd64.exe \
-	&& $(MAKE) ci-upload-file upload_file=$$file; \
-	export SUM=$$(cat bin/streamplace-desktop-$(VERSION)-windows-amd64.nupkg.sha1) \
-	&& export file=streamplace-desktop-$(VERSION)-windows-amd64.$$SUM.nupkg \
-	&& $(MAKE) ci-upload-file upload_file=$$file;
+	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-windows-amd64.zip \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.exe \
+	&& sum=$(if $(filter 1,$(LIST_PACKAGE_FILES)),0000000000000000000000000000000000000000,$$(cat bin/streamplace-desktop-$(VERSION)-windows-amd64.nupkg.sha1)) \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.$$sum.nupkg
 
 .PHONY: ci-upload-node-macos
 ci-upload-node-macos: node-all-platforms-macos
@@ -1009,27 +1223,34 @@ ci-upload-android-release:
 ci-upload-ios: ios
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-ios-release.xcarchive.tar.gz
 
+.PHONY: $(addprefix ci-upload-obs-plugin-,$(OBS_PLUGIN_TARGETS))
+$(addprefix ci-upload-obs-plugin-,$(OBS_PLUGIN_TARGETS)): ci-upload-obs-plugin-%:
+	$(MAKE) ci-upload-file upload_file=obs-streamplace-$(VERSION)-$*.$(if $(findstring windows,$*),zip,tar.gz)
+
 upload_file?=""
 .PHONY: ci-upload-file
 ci-upload-file:
+ifeq ($(LIST_PACKAGE_FILES),1)
+	@printf '%s\n' "$(upload_file)"
+else
 	curl \
 		--fail-with-body \
 		--header "JOB-TOKEN: $$CI_JOB_TOKEN" \
 		--upload-file bin/$(upload_file) \
 		"$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/$(upload_file)";
+endif
 
 download_file?=""
 .PHONY: ci-download-file
 ci-download-file:
 	curl \
-		--fail-with-body \
+		--fail-with-body --create-dirs \
 		--header "JOB-TOKEN: $$CI_JOB_TOKEN" \
 		-o bin/$(download_file) \
 		"$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/$(download_file)";
 
 .PHONY: c2pa-types
 c2pa-types:
-	$(MAKE) dev-rust
-	./target/debug/export_c2pa_schema
+	cargo run --package export_c2pa_schema
 	npx quicktype --lang go --src-lang schema --package c2patypes --out pkg/c2patypes/c2patypes.go ./target/schema/C2PA.schema.json
 	gofmt -w pkg/c2patypes/c2patypes.go

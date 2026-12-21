@@ -89,7 +89,7 @@ func TestFeedStreamTranscoderRebuildsOnNewSession(t *testing.T) {
 				meta:    &SegmentMetadata{StartTime: aqtime.FromTime(base.Add(time.Duration(startIdx+i) * time.Second))},
 				local:   true,
 			}
-			require.NoError(t, mm.feedStreamTranscoder(sctx, vs, seg, "aac", ms.Cert, keyPEM),
+			require.NoError(t, mm.feedStreamTranscoder(sctx, vs, seg, "aac", trackSigner{creator: ms.Streamer(), cert: ms.Cert, keyPEM: keyPEM}),
 				"feed session %d segment %d", epoch, i)
 		}
 	}
@@ -127,7 +127,7 @@ func allSignedBareSegments(t *testing.T, ctx context.Context, ms *MediaSignerLoc
 	eventCh := make(chan *muxl.MuxlEvent, 16)
 	errCh := make(chan error, 1)
 	go func() {
-		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh)
+		err := ms.SignSegmentStream(ctx, bytes.NewReader(frag), eventCh, false)
 		close(eventCh)
 		errCh <- err
 	}()
@@ -200,7 +200,7 @@ func TestStreamTranscoderGapless(t *testing.T) {
 
 	var mu sync.Mutex
 	var completed [][]byte
-	tr := mm.newStreamTranscoder(ctx, "aac", ms.Cert, keyPEM, func(_ any, c []byte) {
+	tr := mm.newStreamTranscoder(ctx, "aac", trackSigner{creator: ms.Streamer(), cert: ms.Cert, keyPEM: keyPEM}, func(_ any, c []byte) {
 		mu.Lock()
 		completed = append(completed, c)
 		mu.Unlock()
@@ -266,6 +266,48 @@ func TestStreamTranscoderGapless(t *testing.T) {
 		"transcoded AAC total drifts from source Opus beyond priming + boundary quantization")
 }
 
+// TestStreamTranscoderAV1 completes an AV1 stream's audio either way: the
+// passthrough cut clock is parsed as the AV1 it is, and every completed
+// segment carries both codecs and verifies.
+func TestStreamTranscoderAV1(t *testing.T) {
+	for _, tc := range []struct{ fixture, target string }{
+		{"av1-opus-frag.mp4", "aac"},
+		{"av1-aac-frag.mp4", "opus"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			ctx := context.Background()
+			ms := newBareSegmentSigner(t)
+			segs := allSignedBareSegments(t, ctx, ms, getFixture(tc.fixture))
+			keyPEM, err := signers.MarshalES256KPrivateKeyPEM(ms.Signer)
+			require.NoError(t, err)
+
+			mm := &MediaManager{cli: &config.CLI{BroadcasterHost: "test.example.com"}}
+			var mu sync.Mutex
+			var completed [][]byte
+			tr := mm.newStreamTranscoder(ctx, tc.target, trackSigner{creator: ms.Streamer(), cert: ms.Cert, keyPEM: keyPEM}, func(_ any, c []byte) {
+				mu.Lock()
+				completed = append(completed, c)
+				mu.Unlock()
+			})
+			for i, s := range segs {
+				require.NoError(t, tr.Feed(s, i), "feed segment %d", i)
+			}
+			require.NoError(t, tr.Close())
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.NotEmpty(t, completed, "transcoder emitted completed segments")
+			for i, c := range completed {
+				codecs := audioCodecsOf(t, ctx, c)
+				require.Len(t, codecs, 2, "segment %d carries both codecs (got %v)", i, codecs)
+				out, err := muxl.RunMuxlVerify(ctx, bytes.NewReader(c))
+				require.NoError(t, err, "segment %d verify", i)
+				require.NotContains(t, out, `"validation_state":"Invalid"`, "segment %d must validate", i)
+			}
+		})
+	}
+}
+
 // TestStreamTranscoderDegenerateTimestamps feeds a real WHIP-captured segment
 // whose source video carries degenerate timestamps — several frames sharing a
 // PTS, plus zero/N/A frame durations (a variable-frame-rate capture artifact
@@ -288,7 +330,7 @@ func TestStreamTranscoderDegenerateTimestamps(t *testing.T) {
 
 	var mu sync.Mutex
 	var completed [][]byte
-	tr := mm.newStreamTranscoder(ctx, "aac", ms.Cert, keyPEM, func(_ any, c []byte) {
+	tr := mm.newStreamTranscoder(ctx, "aac", trackSigner{creator: ms.Streamer(), cert: ms.Cert, keyPEM: keyPEM}, func(_ any, c []byte) {
 		mu.Lock()
 		completed = append(completed, c)
 		mu.Unlock()
@@ -325,4 +367,47 @@ func TestStreamTranscoderDegenerateTimestamps(t *testing.T) {
 	o, a := audioDurationsSeconds(t, ctx, c)
 	require.Greater(t, a, 0.65*o,
 		"transcoded AAC %.3fs far short of source Opus %.3fs", a, o)
+}
+
+// A locally ingested segment completes under its own signer (as the streamer);
+// a pulled one completes as this node's station.
+func TestCompletionSignedAsTheSegment(t *testing.T) {
+	ctx := context.Background()
+	ms := newBareSegmentSigner(t)
+	segs := allSignedBareSegments(t, ctx, ms, getFixture("h264-opus-frag.mp4"))
+	stationCert, stationKey := nodeSignerForTest(t)
+	mm := &MediaManager{cli: &config.CLI{BroadcasterHost: "test.example.com"}, nodeCert: stationCert, nodeKeyPEM: stationKey}
+	mm.nodeSignerOnce.Do(func() {})
+	// Another station's node, trusting nobody but the streamer.
+	otherCert, otherKey := nodeSignerForTest(t)
+	other := &MediaManager{cli: &config.CLI{BroadcasterHost: "other.test", TrustedTranscoders: []string{}}, nodeCert: otherCert, nodeKeyPEM: otherKey}
+	other.nodeSignerOnce.Do(func() {})
+	complete := func(signer trackSigner) *ValidationResult {
+		t.Helper()
+		var mu sync.Mutex
+		var completed [][]byte
+		tr := mm.newStreamTranscoder(ctx, "aac", signer, func(_ any, c []byte) {
+			mu.Lock()
+			completed = append(completed, c)
+			mu.Unlock()
+		})
+		for i, s := range segs {
+			require.NoError(t, tr.Feed(s, i))
+		}
+		require.NoError(t, tr.Close())
+		mu.Lock()
+		defer mu.Unlock()
+		require.NotEmpty(t, completed)
+		valid, err := ValidateMP4Media(ctx, completed[0])
+		require.NoError(t, err)
+		return valid
+	}
+
+	ingested, err := mm.completionSigner(withSegmentSigner(ctx, ms), true)
+	require.NoError(t, err)
+	require.NoError(t, other.trustSegmentTracks(ctx, complete(ingested), ms.Streamer()), "ingested here: signed as the streamer")
+
+	pulled, err := mm.completionSigner(withSegmentSigner(ctx, ms), false)
+	require.NoError(t, err)
+	require.ErrorIs(t, other.trustSegmentTracks(ctx, complete(pulled), ms.Streamer()), ErrUntrustedTranscoder, "not ingested here: signed as the station")
 }

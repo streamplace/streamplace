@@ -1,0 +1,33 @@
+appId: ${APP_ID}
+# Verifies that an OAuth login error toast actually clears instead of lingering
+# for 100s, and that non-callback paths like /oauth/return are ignored by the
+# app's deep-link OAuth callback listener.
+---
+- launchApp
+# Wait for the JS bundle and BlueskyProvider's Linking listener to mount before
+# sending a warm deep link; opening immediately after launchApp can race boot.
+- extendedWaitUntil:
+    visible:
+      text: "Log in"
+    timeout: 30000
+- openLink: "${APP_ID}:/?error=access_denied&error_description=This%20request%20was%20already%20authorized&state=stale-e2e"
+- extendedWaitUntil:
+    visible:
+      text: ".*This request was already authorized.*"
+    timeout: 15000
+- takeScreenshot: oauth-error-toast-visible
+# The toast should dismiss cleanly on its own (~8s), not stay stuck on screen.
+- extendedWaitUntil:
+    notVisible:
+      text: ".*This request was already authorized.*"
+    timeout: 20000
+# An upstream /oauth/return link must never be fed into the downstream callback.
+- openLink: "${APP_ID}://oauth/return?code=upstream&state=upstream&iss=https://bsky.social"
+- extendedWaitUntil:
+    visible:
+      text: "Log in"
+    timeout: 15000
+- assertNotVisible:
+    text: "Login issue.*"
+- assertNotVisible:
+    text: "An issue occured.*"

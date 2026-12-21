@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import {
+  IconButton,
   LivestreamProvider,
   Player,
   PlayerProvider,
@@ -7,12 +8,14 @@ import {
   Trans,
   useAvatars,
   useLivestreamStore,
+  useTheme,
   useTranslation,
   View,
   zero,
 } from "@streamplace/components";
 import { overflow } from "@streamplace/components/src/lib/theme/atoms";
 import { scrims } from "@streamplace/components/src/lib/theme/tokens";
+import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import { Image } from "expo-image";
 import { ChevronLeft } from "lucide-react-native";
 import { memo, useEffect, useMemo, useState } from "react";
@@ -20,6 +23,7 @@ import { Platform, Pressable, useWindowDimensions } from "react-native";
 import { useStore } from "../../store";
 import FollowButton from "../follow-button";
 import { DesktopUi } from "./desktop-ui";
+import { SyndicateButton } from "./syndicate-button";
 
 const { bg, borders, flex, gap, h, layout, mt, position, px, py, r, text, w } =
   zero;
@@ -29,9 +33,11 @@ interface SourceType {
   source: string;
 }
 
-export const UserOffline = memo(() => {
+export const UserOffline = memo((props: { compact?: boolean }) => {
+  const compact = props.compact ?? false;
   console.log("rendering offline");
   const { t } = useTranslation("common");
+  const { theme } = useTheme();
   const navigation = useNavigation();
   const profile = useLivestreamStore((x) => x.profile);
   const { width, height } = useWindowDimensions();
@@ -58,7 +64,7 @@ export const UserOffline = memo(() => {
   const detailedProfile = profile ? pfp[profile?.did] : null;
 
   useEffect(() => {
-    if (!profile?.did) return;
+    if (compact || !profile?.did) return;
 
     let mounted = true;
 
@@ -93,7 +99,47 @@ export const UserOffline = memo(() => {
     return () => {
       mounted = false;
     };
-  }, [profile?.did, getRecommendations]);
+  }, [compact, profile?.did, getRecommendations]);
+
+  const goBack = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.reset({
+        index: 0,
+        routes: [
+          {
+            name: "MainTabs",
+            params: {
+              screen: "HomeTab",
+              params: { screen: "HomeMain" },
+            },
+          },
+        ],
+      });
+    }
+  };
+
+  if (compact) {
+    return (
+      <View style={[flex.values[1], layout.flex.center, px[4]]}>
+        {Platform.OS !== "web" && (
+          <View
+            style={[
+              layout.position.absolute,
+              position.top[2],
+              position.left[4],
+            ]}
+          >
+            <IconButton accessibilityLabel={t("back")} onPress={goBack}>
+              <ChevronLeft color={theme.colors.text1} size={theme.spacing[5]} />
+            </IconButton>
+          </View>
+        )}
+        <Text color="muted">{t("user-offline")}</Text>
+      </View>
+    );
+  }
 
   if (!profile) {
     return (
@@ -133,20 +179,7 @@ export const UserOffline = memo(() => {
             ]}
           >
             <View style={[layout.flex.row, layout.flex.center, gap.all[2]]}>
-              <Pressable
-                onPress={() => {
-                  if (navigation.canGoBack()) {
-                    navigation.goBack();
-                  } else {
-                    navigation.reset({
-                      index: 0,
-                      routes: [
-                        { name: "MainTabs", params: { screen: "Home" } },
-                      ],
-                    });
-                  }
-                }}
-              >
+              <Pressable onPress={goBack}>
                 <ChevronLeft color="white" />
               </Pressable>
               <Image
@@ -166,7 +199,7 @@ export const UserOffline = memo(() => {
                   borders.color.gray[700],
                 ]}
               />
-              <Text>{profile?.handle}</Text>
+              <Text>{profile && formatHandle(profile)}</Text>
             </View>
           </View>
         )}
@@ -221,7 +254,7 @@ export const UserOffline = memo(() => {
               <Trans
                 i18nKey="user-offline-no-recommendations"
                 ns="common"
-                values={{ handle: profile.handle }}
+                values={{ handle: formatHandleWithAt(profile) }}
                 components={{
                   1: (
                     <Text
@@ -233,6 +266,7 @@ export const UserOffline = memo(() => {
                 }}
               />
             </Text>
+            <SyndicateButton did={profile.did} />
           </View>
         </View>
       </View>
@@ -266,18 +300,7 @@ export const UserOffline = memo(() => {
           ]}
         >
           <View style={[layout.flex.row, layout.flex.center, gap.all[2]]}>
-            <Pressable
-              onPress={() => {
-                if (navigation.canGoBack()) {
-                  navigation.goBack();
-                } else {
-                  navigation.reset({
-                    index: 0,
-                    routes: [{ name: "MainTabs", params: { screen: "Home" } }],
-                  });
-                }
-              }}
-            >
+            <Pressable onPress={goBack}>
               <ChevronLeft color="white" />
             </Pressable>
             <Image
@@ -297,7 +320,7 @@ export const UserOffline = memo(() => {
                 borders.color.gray[700],
               ]}
             />
-            <Text>{profile?.handle}</Text>
+            <Text>{profile && formatHandle(profile)}</Text>
           </View>
         </View>
       )}
@@ -355,7 +378,7 @@ export const UserOffline = memo(() => {
                   i18nKey="user-offline-message"
                   ns="common"
                   values={{
-                    handle: profile.handle,
+                    handle: formatHandleWithAt(profile),
                     source: recommendedSource.source,
                   }}
                   components={{
@@ -368,6 +391,7 @@ export const UserOffline = memo(() => {
                   }}
                 />
               </Text>
+              <SyndicateButton did={profile.did} />
               <View style={[gap.all[1]]}>
                 {isLoadingRecommendation ? (
                   <Text style={[text.gray[300]]}>{t("loading")}</Text>
@@ -422,6 +446,7 @@ const RecommendedSourceInfo = memo(() => {
 
   const pfp = useAvatars(profile?.did ? [profile.did] : []);
   const detailedProfile = profile?.did ? pfp[profile.did] : null;
+  const author = detailedProfile ?? profile;
 
   return (
     <View
@@ -443,9 +468,7 @@ const RecommendedSourceInfo = memo(() => {
             ]}
           />
           <View style={[flex.values[1]]}>
-            <Text weight="bold">
-              @{detailedProfile?.handle || profile?.handle}
-            </Text>
+            <Text weight="bold">{author && formatHandleWithAt(author)}</Text>
             <Text style={[text.gray[300]]} size="base">
               {t("viewer-count", { count: viewers || 0 })}
             </Text>

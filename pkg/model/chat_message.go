@@ -16,8 +16,9 @@ import (
 )
 
 type ChatMessage struct {
-	CID             string       `json:"cid"                    gorm:"primaryKey;column:cid"`
-	URI             string       `json:"uri"                    gorm:"column:uri"`
+	CID             string       `json:"cid"                    gorm:"column:cid"`
+	URI             string       `json:"uri"                    gorm:"primaryKey;not null;column:uri"`
+	RepoRev         string       `json:"-"                      gorm:"column:repo_rev"`
 	CreatedAt       time.Time    `json:"createdAt"              gorm:"column:created_at;index:idx_recent_messages,priority:2"`
 	ChatMessage     *[]byte      `json:"chatMessage"            gorm:"column:chat_message"`
 	RepoDID         string       `json:"repoDID"                gorm:"column:repo_did"`
@@ -26,8 +27,9 @@ type ChatMessage struct {
 	IndexedAt       *time.Time   `json:"indexedAt,omitempty"    gorm:"column:indexed_at"`
 	StreamerRepoDID string       `json:"streamerRepoDID"        gorm:"column:streamer_repo_did;idx_recent_messages,priority:1"`
 	StreamerRepo    *Repo        `json:"streamerRepo,omitempty" gorm:"foreignKey:DID;references:StreamerRepoDID"`
+	ReplyToURI      *string      `json:"replyToURI,omitempty"   gorm:"column:reply_to_uri"`
 	ReplyToCID      *string      `json:"replyToCID,omitempty"   gorm:"column:reply_to_cid"`
-	ReplyTo         *ChatMessage `json:"replyTo,omitempty"      gorm:"foreignKey:ReplyToCID;references:CID"`
+	ReplyTo         *ChatMessage `json:"replyTo,omitempty"      gorm:"foreignKey:ReplyToURI;references:URI"`
 	DeletedAt       *time.Time   `json:"deletedAt,omitempty"    gorm:"column:deleted_at"`
 }
 
@@ -80,7 +82,7 @@ func (m *ChatMessage) ToStreamplaceMessageView() (*placestream.ChatDefs_MessageV
 		}
 
 	}
-	if m.ReplyTo != nil {
+	if m.ReplyTo != nil && m.ReplyToCID != nil && m.ReplyTo.CID == *m.ReplyToCID {
 		replyTo, err := m.ReplyTo.ToStreamplaceMessageView()
 		if err != nil {
 			return nil, fmt.Errorf("error converting reply to to streamplace message view: %w", err)
@@ -92,32 +94,33 @@ func (m *ChatMessage) ToStreamplaceMessageView() (*placestream.ChatDefs_MessageV
 	return &message, nil
 }
 
-// CreateChatMessage indexes one chat message. The table is keyed by record CID,
-// so every conflict here is a redelivery of a message we already have; an edited
-// message is a different CID and lands as its own row, as it always has.
-func (m *DBModel) CreateChatMessage(ctx context.Context, message *ChatMessage) error {
-	return createOrVerify(ctx, m, message, map[string]any{"cid": message.CID})
+func (m *ChatMessage) recordURI() string { return m.URI }
+func (m *ChatMessage) recordCID() string { return m.CID }
+func (m *ChatMessage) revision() (string, bool) {
+	return m.RepoRev, m.DeletedAt != nil
 }
 
-func (m *DBModel) DeleteChatMessage(ctx context.Context, uri string, deletedAt *time.Time) error {
-	tx := m.DB.Model(&ChatMessage{}).Where("uri = ?", uri).Update("deleted_at", deletedAt)
-	if tx.Error != nil {
-		return tx.Error
-	}
-	if tx.RowsAffected == 0 {
-		return fmt.Errorf("no chat message found for uri: %s", uri)
-	}
-	return nil
+func (m *DBModel) CreateChatMessage(ctx context.Context, message *ChatMessage) error {
+	return createVersionedRecord(m.DB.WithContext(ctx), message)
+}
+
+// DeleteChatMessage records a tombstone even when the create has not arrived.
+// It returns the previously visible version, if any, for the deletion event.
+func (m *DBModel) DeleteChatMessage(ctx context.Context, uri, repoRev string, deletedAt time.Time) (*ChatMessage, error) {
+	return deleteVersionedRecord[ChatMessage](m.DB.WithContext(ctx), uri, repoRev, deletedAt, chatMessageDetails)
+}
+
+func chatMessageDetails(db *gorm.DB) *gorm.DB {
+	return db.Preload("Repo").
+		Preload("ChatProfile").
+		Preload("ReplyTo", "deleted_at IS NULL").
+		Preload("ReplyTo.Repo").
+		Preload("ReplyTo.ChatProfile")
 }
 
 func (m *DBModel) GetChatMessage(uri string) (*ChatMessage, error) {
 	var message ChatMessage
-	err := m.DB.
-		Preload("Repo").
-		Preload("ChatProfile").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
-		Preload("ReplyTo.ChatProfile").
+	err := chatMessageDetails(m.DB).
 		Where("uri = ?", uri).
 		Where("deleted_at IS NULL").
 		First(&message).
@@ -133,12 +136,7 @@ func (m *DBModel) GetChatMessage(uri string) (*ChatMessage, error) {
 
 func (m *DBModel) MostRecentChatMessages(repoDID string, since time.Time) ([]placestream.ChatDefs_MessageView, error) {
 	dbmessages := []ChatMessage{}
-	query := m.DB.
-		Preload("Repo").
-		Preload("ChatProfile").
-		Preload("ReplyTo").
-		Preload("ReplyTo.Repo").
-		Preload("ReplyTo.ChatProfile").
+	query := chatMessageDetails(m.DB).
 		Where("streamer_repo_did = ?", repoDID)
 	if !since.IsZero() {
 		// Chat is a live conversation, not an archive: withhold history older
@@ -150,10 +148,10 @@ func (m *DBModel) MostRecentChatMessages(repoDID string, since time.Time) ([]pla
 	err := query.
 		// Exclude messages from users blocked by the streamer
 		Joins("LEFT JOIN blocks ON blocks.repo_did = chat_messages.streamer_repo_did AND blocks.subject_did = chat_messages.repo_did").
-		Where("blocks.rkey IS NULL"). // Only include messages where no block exists
+		Where("blocks.uri IS NULL").
 		// Exclude gated messages
 		Joins("LEFT JOIN gates ON gates.repo_did = chat_messages.streamer_repo_did AND gates.hidden_message = chat_messages.uri").
-		Where("gates.hidden_message IS NULL"). // Only include messages where no gate exists
+		Where("gates.uri IS NULL").
 		// Exclude labeled messages
 		Joins("LEFT JOIN labels ON labels.uri = chat_messages.uri").
 		Where("labels.uri IS NULL"). // Only include messages where no label exists

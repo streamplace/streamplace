@@ -44,6 +44,10 @@ debug-recording-title = Allow { $host } to record your livestream for debugging 
 debug-recording-description = Optional
 livestream-recording-title = Record my livestreams into VODs on { $host }
 livestream-recording-description = When enabled, your livestreams are saved so you can finalize and publish them as videos
+auto-publish-vods-title = Publish my livestreams as VODs automatically
+auto-publish-vods-description = When a recorded livestream ends, { $host } publishes it as a video right away, without waiting for you to finalize it
+auto-publish-vods-stream-label = Publish VOD automatically
+auto-publish-vods-stream-description = Publish recorded streams as VODs automatically. Applies to future streams too, until you turn it off.
 
 ## Key Management
 manage-keys = Manage Keys
@@ -80,7 +84,7 @@ log-out = Log out
 optional = optional
 
 ## Account Settings
-account-greeting = Hey, @{ $handle }.
+account-greeting = Hey, { $handle }.
 edit-profile-bluesky = Edit profile (on { $network })
 change-name-color = Change name color
 
@@ -172,6 +176,7 @@ failed-load-multistream-targets = Failed to load multistream targets. Please try
 failed-toggle-multistream-target = Failed to toggle multistream target. Please try again.
 failed-delete-multistream-target = Failed to delete multistream target. Please try again.
 no-multistream-targets-yet = No targets yet!
+no-multistream-destinations = No multistream destinations yet
 multistream-targets-count = { $count ->
     [one] { $count } target
    *[other] { $count } targets
@@ -294,6 +299,39 @@ branding-social-links = Social links
 branding-social-links-description = The row of icon links at the bottom of the sidebar. The first field is its heading; the second is a JSON list of objects with label, url and icon, where icon is bluesky, discord, one of the navigation icon names, or socialIcon1 to socialIcon4 for an uploaded icon. Unset shows the Streamplace links; Hide removes the row.
 branding-social-heading-placeholder = Say Hello?
 branding-social-hide = Hide
+
+## Access Control
+access-admin = Access Control
+access-admin-description = Decide who can use this node. Admins always hold every role.
+access-admin-required = You need to be signed in as an administrator of this node to manage access.
+access-policy = Policy
+access-grants = Grants
+access-role-admin = Admin
+access-role-streamer = Streamer
+access-role-streamer-description = Go live and send video to this node
+access-role-syndicate = Syndicate
+access-role-syndicate-description = Media carried over from other nodes
+access-role-vod = VOD
+access-role-vod-description = Upload videos and record livestreams
+access-mode-open = Open
+access-mode-allowlist = Allowlist
+access-mode-off = Off
+access-filter = Filter by role
+access-filter-all = All
+access-add-grant = Grant access
+access-subject-placeholder = Handle or DID
+access-note-placeholder = Note (optional)
+access-source-environment = From environment
+access-remove = Remove
+access-confirm-remove = Confirm removal
+access-no-grants = No grants yet.
+access-policy-updated = Policy updated
+access-policy-update-failed = Failed to update policy
+access-grant-created = Access granted to { $subject }
+access-grant-create-failed = Failed to grant access
+access-grant-deleted = Grant removed
+access-grant-delete-failed = Failed to remove grant
+access-grants-load-failed = Failed to load grants
 branding-upload = Upload
 branding-remove = Remove
 branding-social-icons-description = Uploaded icons, referenced from the list above by slot name. SVG preferred, 24 x 24, max 64KB; an SVG drawn with currentColor takes the sidebar's icon color.
@@ -345,8 +383,11 @@ branding-accent-color = Accent Color (secondary surfaces, highlights)
 branding-accent-color-placeholder = #8b5cf6
 branding-main-logo = Main Logo
 branding-main-logo-description = SVG, PNG, or JPEG (max 500KB)
-branding-favicon = Favicon
-branding-favicon-description = SVG, PNG, or ICO (max 100KB)
+branding-favicon = Default favicon
+branding-favicon-light = Light mode favicon
+branding-favicon-dark = Dark mode favicon
+branding-favicon-description = SVG, PNG, or ICO (max 100KB). Used when an override is absent or the client does not support theme selection. An icon with a background works well as the default.
+branding-favicon-override-description = SVG, PNG, or ICO (max 100KB). Overrides the default for the browser or OS appearance, not the app theme. Transparent backgrounds are supported.
 branding-sidebar-bg = Sidebar Background Image
 branding-sidebar-bg-description = SVG, PNG, or JPEG (max 500kb) - appears aligned to bottom of sidebar, full width. Upload an image with opacity for best results, as there is not currently a separate opacity option.
 branding-current = Current: { $value }

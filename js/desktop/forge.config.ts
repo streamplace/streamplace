@@ -1,29 +1,29 @@
+import { MakerDeb } from "@electron-forge/maker-deb";
 import { MakerDMG } from "@electron-forge/maker-dmg";
 import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
-import type {
-  ForgeConfig,
-  ForgePackagerOptions,
-} from "@electron-forge/shared-types";
-// import { MakerDeb } from "@electron-forge/maker-deb";
-// import { MakerRpm } from "@electron-forge/maker-rpm";
 import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { WebpackPlugin } from "@electron-forge/plugin-webpack";
 import { PublisherS3 } from "@electron-forge/publisher-s3";
+import type {
+  ForgeConfig,
+  ForgePackagerOptions,
+} from "@electron-forge/shared-types";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { MakerAppImage } from "@reforged/maker-appimage";
 import child_process from "child_process";
 import fs from "fs";
+import path from "path";
 import { mainConfig } from "./webpack.main.config";
 import { rendererConfig } from "./webpack.renderer.config";
 
 export default async function () {
   // go get the version from the actual script
-  let version = child_process
+  const gitVersion = child_process
     .execSync("go run ../../pkg/config/git/git.go -v")
-    .toString()
-    .slice(1);
+    .toString();
+  let version = gitVersion.slice(1);
 
   let versionCode = child_process
     .execSync("go run ../../pkg/config/git/git.go --js")
@@ -76,14 +76,69 @@ export default async function () {
         if (!config.packagerConfig.extraResource) {
           config.packagerConfig.extraResource = [];
         }
+        // The OBS plugin from this same build, unpacked, for src/obs.ts to
+        // install from.
+        const target = `${platform}-${architecture}`;
+        const pluginArchive = `../../bin/obs-streamplace-${gitVersion}-${target}.${platform === "windows" ? "zip" : "tar.gz"}`;
+        if (!fs.existsSync(pluginArchive)) {
+          throw new Error(
+            `could not find ${pluginArchive} while building electron bundle. do you need to run make obs-plugin-${target}?`,
+          );
+        }
+        const pluginDir = `./out/obs-plugin/${target}`;
+        fs.rmSync(pluginDir, { recursive: true, force: true });
+        fs.mkdirSync(pluginDir, { recursive: true });
+        if (platform === "windows") {
+          child_process.execFileSync("unzip", [
+            "-q",
+            pluginArchive,
+            "-d",
+            pluginDir,
+          ]);
+        } else {
+          child_process.execFileSync("tar", [
+            "-xzf",
+            pluginArchive,
+            "-C",
+            pluginDir,
+          ]);
+        }
+        const plugin = `${pluginDir}/obs-streamplace${platform === "darwin" ? ".plugin" : ""}`;
+
         config.packagerConfig.extraResource = [
           ...config.packagerConfig.extraResource,
           binary,
+          plugin,
         ];
       },
       readPackageJson: async (forgeConfig, packageJson) => {
         packageJson.version = version;
         return packageJson;
+      },
+      postPackage: async (_config, packageResult) => {
+        // macOS uses the built-in osxSign/osxNotarize above. Elsewhere (the
+        // builder container) sign each .app with rcodesign so fuses, signing,
+        // and notarization all still happen before the makers run.
+        // STREAMPLACE_SKIP_SIGNING produces unsigned .app bundles for the
+        // split build/sign workflow (make build-signable / make sign).
+        if (
+          process.platform === "darwin" ||
+          process.env.STREAMPLACE_SKIP_SIGNING === "1"
+        ) {
+          return;
+        }
+        for (const outputPath of packageResult.outputPaths) {
+          const app = fs
+            .readdirSync(outputPath)
+            .find((entry) => entry.endsWith(".app"));
+          if (app) {
+            child_process.execFileSync(
+              path.join(__dirname, "../../hack/rcodesign-app.sh"),
+              [path.join(outputPath, app)],
+              { stdio: "inherit" },
+            );
+          }
+        }
       },
     },
     rebuildConfig: {},
@@ -93,15 +148,34 @@ export default async function () {
           "https://git.stream.place/-/project/1/uploads/2e5899ffd2b4799ce661cf9b8675e610/streamplace-logo-256.ico",
         setupIcon: "./assets/images/streamplace-logo.ico",
       }),
-      new MakerDMG(
-        {
-          icon: "./assets/images/streamplace-logo.icns",
-          appPath: "./Streamplace.app",
-        },
-        ["darwin"],
-      ),
+      // @electron-forge/maker-dmg requires hdiutil, so non-macOS hosts build
+      // the DMG from the signed bundle with hack/make-dmg.sh instead.
+      ...(process.platform === "darwin"
+        ? [
+            new MakerDMG(
+              {
+                icon: "./assets/images/streamplace-logo.icns",
+                appPath: "./Streamplace.app",
+              },
+              ["darwin"],
+            ),
+          ]
+        : []),
       new MakerZIP({}, ["darwin"]),
-      // new MakerRpm({}),
+      // The .deb installs chrome-sandbox setuid root, which AppImages can't do on
+      // Ubuntu 24.04+ (unprivileged user namespaces are restricted there).
+      new MakerDeb({
+        options: {
+          name: "streamplace-desktop",
+          productName: "Streamplace",
+          genericName: "Live Streaming",
+          bin: "Streamplace",
+          icon: "./assets/images/streamplace-logo.png",
+          section: "video",
+          categories: ["AudioVideo", "Video", "Network"],
+          homepage: "https://stream.place",
+        },
+      }),
       new MakerAppImage({
         options: {
           bin: "Streamplace",
@@ -151,7 +225,11 @@ export default async function () {
       }),
     ],
   };
+  // Only the macOS host uses @electron/packager's built-in signing and
+  // notarization. Elsewhere the postPackage hook signs with rcodesign; setting
+  // osxNotarize here would make packager invoke Apple's notarytool on Linux.
   if (
+    process.platform === "darwin" &&
     process.env.NOTARIZATION_TEAM_ID &&
     process.env.NOTARIZATION_EMAIL &&
     process.env.NOTARIZATION_PASSWORD

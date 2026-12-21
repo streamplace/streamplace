@@ -1,3 +1,4 @@
+import { useFullscreen } from "@/contexts/fullscreen-context";
 import { useStore as useAppStore } from "@/lib/store";
 import { useSonare } from "@/lib/useSonare";
 import {
@@ -9,9 +10,11 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import type { place } from "streamplace";
 import { cn } from "../../lib/utils";
 import { Loader } from "../ui/loader";
 import { CaptionOverlay } from "./caption-overlay";
+import { ContentWarningOverlay } from "./content-warning-overlay";
 import { HLSPlayer } from "./hls-player";
 import {
   getBufferingOverlayPresentation,
@@ -29,6 +32,11 @@ import { WebRTCPlayer } from "./webrtc-player";
 export type PlayerProps = {
   /** Full URL to the media source. Scheme/route is dispatched to a backend. */
   src: string;
+  /**
+   * The live stream's latest segment's video tracks, the source first, for
+   * WebRTC's codec choice; see WebRTCPlayer.
+   */
+  videos?: place.stream.segment.Video[] | null;
   /** Live streams hide the scrubber; VODs get a seek bar. */
   mode?: "live" | "vod";
   /**
@@ -59,10 +67,12 @@ export type PlayerProps = {
   /** Toggle the danmu overlay. */
   onShowDanmuChange?: (show: boolean) => void;
   /**
-   * Danmu overlay node rendered inside the player container so it
+   * Overlay node rendered inside the player container so it
    * travels with the video into fullscreen.
    */
-  danmuOverlay?: ReactNode;
+  overlay?: ReactNode;
+  /** Content-warning labels associated with the current video or stream. */
+  contentWarnings?: string[];
   /** Whether the current user is the stream owner. */
   isStreamer?: boolean;
   captionSource?: PlayerCaptionSource;
@@ -74,6 +84,8 @@ export type QualityOption = {
   index: number;
   /** Human-readable label, e.g. "Auto", "1080p", "720p". */
   label: string;
+  /** Frames per second advertised by the HLS rendition. */
+  frameRate?: number;
 };
 
 /**
@@ -171,16 +183,19 @@ export function Player({
   poster,
   fallbackPoster,
   active,
+  videos,
   onError,
   onPlaying,
   showDanmu = false,
   onShowDanmuChange,
-  danmuOverlay,
+  overlay,
+  contentWarnings = [],
   isStreamer,
   captionSource,
 }: PlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const { fullscreen } = useFullscreen();
   const backendRef = useRef<PlayerBackendHandle | null>(null);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { t } = useTranslation();
@@ -349,6 +364,7 @@ export function Player({
   return (
     <div
       ref={containerRef}
+      data-player-shortcuts=""
       className="group relative h-full w-full bg-black"
       onMouseMove={bumpControls}
       onMouseLeave={() => {
@@ -399,6 +415,7 @@ export function Player({
           lowLatency={lowLatency}
           videoRef={videoRef}
           active={active}
+          videos={videos}
           onError={surfaceError}
           onQualitiesChange={setQualities}
           onCurrentQualityChange={setCurrentQuality}
@@ -419,12 +436,19 @@ export function Player({
         </div>
       )}
 
-      {active && danmuOverlay}
+      {active && overlay}
       {active && (
         <CaptionOverlay
           lines={captions.lines}
           prefs={captionPrefs}
           raised={showControls}
+        />
+      )}
+
+      {active && (
+        <ContentWarningOverlay
+          warnings={contentWarnings}
+          portalContainer={fullscreen ? containerRef : undefined}
         />
       )}
 
@@ -486,6 +510,7 @@ function PlayerBackend({
   lowLatency,
   videoRef,
   active,
+  videos,
   onError,
   onQualitiesChange,
   onCurrentQualityChange,
@@ -499,6 +524,7 @@ function PlayerBackend({
   lowLatency: boolean;
   videoRef: RefObject<HTMLVideoElement | null>;
   active: boolean;
+  videos?: place.stream.segment.Video[] | null;
   onError: (msg: string) => void;
   onQualitiesChange: (qualities: QualityOption[]) => void;
   onCurrentQualityChange: (index: number) => void;
@@ -512,6 +538,7 @@ function PlayerBackend({
         videoRef={videoRef}
         src={src}
         active={active}
+        videos={videos}
         onError={onError}
         onStatsChange={onStatsChange}
       />

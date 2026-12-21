@@ -20,7 +20,15 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# New containers mount the checkout at /streamplace and warm builds are baked
+# there, so use that path when it is this checkout (not a visible sibling).
+if [[ -f /streamplace/go.mod && . -ef /streamplace ]]; then
+  cd /streamplace
+fi
 REPO="$PWD"
+# shellcheck source=hack/lib/frontend-inputs.sh
+. hack/lib/frontend-inputs.sh
 NAME="$(basename "$REPO")"
 
 N=0
@@ -47,8 +55,25 @@ else
   CONTAINER="$(bash hack/container.sh name)"
 fi
 
+# Build at the path the existing build tree was configured for. New checkouts
+# (and everything seeded from a warm image) use /streamplace; a checkout whose
+# artifacts predate that keeps building at its host path.
+WORKDIR="$REPO"
+if [[ -n "$CONTAINER" ]]; then
+  COREDATA="$REPO/build-linux-amd64/meson-private/coredata.dat"
+  if [[ -d "$REPO/build-linux-amd64" ]]; then
+    if grep -aq "/streamplace" "$COREDATA" 2>/dev/null &&
+      ! grep -aqF "$REPO" "$COREDATA" 2>/dev/null; then
+      WORKDIR=/streamplace
+    fi
+  elif docker exec "$CONTAINER" test -d /streamplace 2>/dev/null; then
+    WORKDIR=/streamplace
+  fi
+fi
+echo "building in $WORKDIR"
+
 run() {
-  if [[ -z "$CONTAINER" ]]; then "$@"; else docker exec -w "$REPO" "$CONTAINER" "$@"; fi
+  if [[ -z "$CONTAINER" ]]; then "$@"; else docker exec -w "$WORKDIR" "$CONTAINER" "$@"; fi
 }
 
 # --- dependencies -----------------------------------------------------------
@@ -76,12 +101,7 @@ frontends_stale() {
       echo "  $f is newer than js/app/dist/index.html"
       return 0
     fi
-  done < <(git ls-files -z -- \
-    js/app/src js/app/components js/app/store js/app/public \
-    js/app/app.config.ts js/app/package.json \
-    js/web js/components/src js/streamplace/src js/streamplace/package.json \
-    js/i18n/locales js/i18n/i18next.config.js js/brand/generate.mjs \
-    package.json pnpm-lock.yaml pnpm-workspace.yaml)
+  done < <(git ls-files -z -- "${FRONTEND_INPUTS[@]}")
   return 1
 }
 
@@ -103,7 +123,8 @@ run pnpm --filter @streamplace/e2e-web install-browser >/dev/null
 step "e2e (hack/e2e-web-local.sh)"
 E2E_LOG="$(mktemp)"
 trap 'rm -f "$E2E_LOG"' EXIT
-run hack/e2e-web-local.sh 2>&1 | tee "$E2E_LOG"
+# shellcheck disable=SC2086
+run hack/e2e-web-local.sh ${PROVISION_E2E_SPECS:-} 2>&1 | tee "$E2E_LOG"
 E2E_RESULT="$(grep -E '[0-9]+ passed' "$E2E_LOG" | tail -1 || true)"
 if [[ -z "$E2E_RESULT" ]]; then
   echo "e2e did not report a pass — the environment is not provisioned" >&2
@@ -113,7 +134,7 @@ fi
 # --- what you now have ------------------------------------------------------
 cat <<EOF
 
-provisioned $REPO
+provisioned $WORKDIR
   container   ${CONTAINER:-this container}
   build       build-linux-amd64/libstreamplace + the dev launcher
   frontends   js/app/dist, js/web/dist (embedded in the binary)

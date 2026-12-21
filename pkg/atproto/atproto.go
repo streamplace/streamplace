@@ -2,8 +2,10 @@ package atproto
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +24,22 @@ var SyncGetRepo = comatproto.SyncGetRepo
 func (atsync *ATProtoSynchronizer) SyncBlueskyRepoCached(ctx context.Context, handle string) (*model.Repo, error) {
 	ctx, span := otel.Tracer("signer").Start(ctx, "SyncBlueskyRepoCached")
 	defer span.End()
+	handle, err := atsync.indexingDID(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
 	repo, err := atsync.Model.GetRepoByHandleOrDID(handle)
+	if errors.Is(err, model.ErrAmbiguousHandle) {
+		// More than one indexed row claims the handle. The directory knows
+		// which account it verifies for; refreshing that account releases the
+		// others' claims. Falling through to the cached directory instead
+		// would hand back whichever owner it last saw.
+		ident, rerr := atsync.RefreshIdentity(ctx, handle)
+		if rerr != nil {
+			return nil, fmt.Errorf("%w: %w", err, rerr)
+		}
+		repo, err = atsync.Model.GetRepo(ident.DID.String())
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get repo for %s: %w", handle, err)
 	}
@@ -40,6 +57,9 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepoCached(ctx context.Context, ha
 	// running in this process, in which case the placeholder is exactly what
 	// the caller should see (records being indexed right now call back in here).
 	if repo != nil && (repo.Version != "" || syncInFlight(repo.DID)) {
+		if err := atsync.noteDepth(ctx, repo.DID); err != nil {
+			log.Warn(ctx, "failed to record index depth", "did", repo.DID, "err", err)
+		}
 		return repo, nil
 	}
 
@@ -47,6 +67,10 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepoCached(ctx context.Context, ha
 }
 
 func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle string, mod model.Model) (*model.Repo, error) {
+	handle, err := atsync.indexingDID(ctx, handle)
+	if err != nil {
+		return nil, err
+	}
 	ident, err := atsync.resolveIdent(ctx, handle, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve Bluesky handle %s: %w", handle, err)
@@ -71,6 +95,9 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 	handleLock := handleLocks.GetLock(ident.DID.String())
 	handleLock.Lock()
 	defer handleLock.Unlock()
+	if _, err := atsync.indexingDID(ctx, ident.DID.String()); err != nil {
+		return nil, err
+	}
 	ctx = markWalking(ctx, ident.DID.String())
 
 	// Tell re-entrant callers (handleCreateUpdate syncs the repos it sees
@@ -87,7 +114,17 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 		log.Debug(ctx, "found existing DID record", "did", oldRepo.DID, "handle", oldRepo.Handle, "version", oldRepo.Version)
 		return oldRepo, nil
 	}
+	depth, record := unknownDepth, unknownDepth
+	if atsync.jitIndexing() {
+		if depth, record, err = atsync.indexDepth(ctx, ident.DID.String()); err != nil {
+			return nil, fmt.Errorf("failed to get index depth for %s: %w", ident.DID.String(), err)
+		}
+	}
+	backfill := atsync.withinIndexDepth(depth)
 	if oldRepo != nil {
+		if !backfill {
+			return oldRepo, nil
+		}
 		// A placeholder from a backfill that never finished: the repo is
 		// half-indexed, so sync it again rather than leaving it that way
 		// forever. The placeholder row is already there, don't rewrite it.
@@ -105,12 +142,18 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 		if err != nil {
 			return nil, fmt.Errorf("failed to create empty DID record for %s: %w", ident.DID.String(), err)
 		}
-		err = atsync.StatefulDB.AddRepo(ident.DID.String())
+		if !backfill {
+			// Past --index-depth: the row lets its live events be indexed and shown.
+			log.Debug(ctx, "met repo past --index-depth, indexing live events only", "did", ident.DID.String())
+			return &newRepo, nil
+		}
+		err = atsync.StatefulDB.AddRepo(ident.DID.String(), depthPtr(record))
 		if err != nil {
 			return nil, fmt.Errorf("failed to add repo to stateful DB for %s: %w", ident.DID.String(), err)
 		}
 		log.Log(ctx, "discovered new user", "did", ident.DID.String(), "handle", ident.Handle.String(), "pds", ident.PDSEndpoint())
 	}
+	ctx = withIndexDepth(ctx, nextDepth(record))
 
 	// Debug: this fires on every sync operation, not just first contact --
 	// "discovered new user" above is the first-contact line.
@@ -140,6 +183,9 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 		}
 		return nil, err
 	}
+	if _, err := atsync.indexingDID(ctx, ident.DID.String()); err != nil {
+		return nil, err
+	}
 
 	// A completed backfill proves the account is fine, so Status goes back to
 	// empty -- UpdateRepo writes every column, so this happens by construction.
@@ -162,7 +208,7 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 	if err != nil {
 		return nil, fmt.Errorf("failed to update DID record for %s: %w", ident.DID.String(), err)
 	}
-	err = atsync.StatefulDB.AddRepo(ident.DID.String())
+	err = atsync.StatefulDB.AddRepo(ident.DID.String(), depthPtr(record))
 	if err != nil {
 		return nil, fmt.Errorf("failed to add repo to stateful DB for %s: %w", ident.DID.String(), err)
 	}
@@ -189,6 +235,9 @@ func (atsync *ATProtoSynchronizer) SyncBlueskyRepo(ctx context.Context, handle s
 // served -- and stays out of the wedge path -- for the entire time its history
 // is being filled in.
 func (atsync *ATProtoSynchronizer) DeepenRepo(ctx context.Context, did string) (bool, string, error) {
+	if _, err := atsync.indexingDID(ctx, did); err != nil {
+		return false, "", err
+	}
 	repo, err := atsync.Model.GetRepo(did)
 	if err != nil {
 		return false, "", fmt.Errorf("failed to get repo for %s: %w", did, err)
@@ -216,8 +265,18 @@ func (atsync *ATProtoSynchronizer) DeepenRepo(ctx context.Context, did string) (
 	handleLock := handleLocks.GetLock(did)
 	handleLock.Lock()
 	defer handleLock.Unlock()
+	if _, err := atsync.indexingDID(ctx, did); err != nil {
+		return false, "", err
+	}
 	defer markSyncInFlight(did)()
 	ctx = markWalking(ctx, did)
+	if atsync.jitIndexing() {
+		_, record, err := atsync.indexDepth(ctx, did)
+		if err != nil {
+			return false, "", fmt.Errorf("failed to get index depth for %s: %w", did, err)
+		}
+		ctx = withIndexDepth(ctx, nextDepth(record))
+	}
 
 	ident, err := atsync.resolveIdent(ctx, did, true)
 	if err != nil {
@@ -247,6 +306,9 @@ func (atsync *ATProtoSynchronizer) DeepenRepo(ctx context.Context, did string) (
 		if parked := parkTerminalRepo(ctx, atsync.Model, did, err); parked != nil {
 			return false, "", parked
 		}
+		return false, "", err
+	}
+	if _, err := atsync.indexingDID(ctx, did); err != nil {
 		return false, "", err
 	}
 
@@ -316,46 +378,76 @@ func syncInFlight(did string) bool {
 	return syncsInFlight.dids[did] > 0
 }
 
-func (atsync *ATProtoSynchronizer) RefreshIdentity(ctx context.Context, did string) (*identity.Identity, error) {
-	id, err := atsync.resolveIdent(ctx, did, false)
+// RefreshIdentity re-resolves an identity straight from the directory and
+// brings the indexed row's handle and PDS in line with it. Only those columns
+// are written, and only on a row that already exists: the sync state on the
+// rest of the row is not this call's to touch, and an identity event or an
+// XRPC caller is not a request to index the account.
+//
+// Resolve and write under the stable DID's lock, including requests made by
+// handle. Otherwise an older resolution could write after a newer refresh.
+func (atsync *ATProtoSynchronizer) RefreshIdentity(ctx context.Context, identifier string) (*identity.Identity, error) {
+	// Upstream mode refreshes the account a local session authorized, by its
+	// DID, not whoever holds that session's handle now.
+	identifier, err := atsync.indexingDID(ctx, identifier)
+	if err != nil {
+		return nil, err
+	}
+	requestedHandle := ""
+	if !strings.HasPrefix(identifier, "did:") {
+		requestedHandle = identifier
+		// Find the account first; re-resolve under its DID lock so a handle
+		// request and a firehose/sweep refresh cannot write out of order.
+		ident, err := atsync.resolveIdent(ctx, identifier, false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve ident: %w", err)
+		}
+		identifier = ident.DID.String()
+	}
+	lock := identityLocks.GetLock(identifier)
+	lock.Lock()
+	defer lock.Unlock()
+
+	id, err := atsync.resolveIdent(ctx, identifier, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve ident: %w", err)
 	}
-	newRepo := model.Repo{
-		DID:    id.DID.String(),
-		PDS:    id.PDSEndpoint(),
-		Handle: id.Handle.String(),
+	did, handle := id.DID.String(), id.Handle.String()
+	if requestedHandle != "" && !strings.EqualFold(requestedHandle, handle) {
+		return nil, fmt.Errorf("handle %s no longer verifies for %s", requestedHandle, did)
 	}
-	// UpdateRepo writes every column, so carry the sync state over: blanking
-	// Version here would mark the repo as never-backfilled and (now that an
-	// empty Version means "re-sync me") make every identity event trigger a
-	// pointless full re-index.
-	oldRepo, err := atsync.Model.GetRepo(id.DID.String())
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repo: %w", err)
+	if model.IsUsableHandle(handle) {
+		// Different DIDs can race to claim the same handle. Check ownership
+		// under its own lock, held through the write: a delayed old answer
+		// must not evict an account that has already claimed the handle.
+		ownership := identityLocks.GetLock(handle)
+		ownership.Lock()
+		defer ownership.Unlock()
+		owner, err := atsync.resolveIdent(ctx, handle, false)
+		if err != nil {
+			return nil, fmt.Errorf("failed to verify handle ownership: %w", err)
+		}
+		if owner.DID != id.DID {
+			return nil, fmt.Errorf("handle %s no longer verifies for %s", handle, did)
+		}
 	}
-	if oldRepo != nil {
-		newRepo.Version = oldRepo.Version
-		newRepo.RootCID = oldRepo.RootCID
-		// Same reasoning for Status: an identity event is not evidence the
-		// account came back, and blanking it here would put every deactivated
-		// repo back in the boot-time sync sweep.
-		newRepo.Status = oldRepo.Status
-		// And for the backfill watermark: losing it would make the sweep walk
-		// this repo's whole history again from the top of the ladder.
-		newRepo.BackfillFloor = oldRepo.BackfillFloor
-		newRepo.BackfillDone = oldRepo.BackfillDone
-		// And for the repair watermark, which is how a pending repair knows
-		// which span of history it is there to re-read.
-		newRepo.RepairFrom = oldRepo.RepairFrom
-	}
-	err = atsync.Model.UpdateRepo(&newRepo)
+	evicted, err := atsync.Model.UpdateRepoIdentity(did, handle, id.PDSEndpoint())
 	if err != nil {
 		return nil, fmt.Errorf("failed to update repo: %w", err)
 	}
 	// Drop the cached identity so subsequent cached resolves pick up the new
-	// PDS/handle instead of serving the stale entry for up to 24h.
-	atsync.purgeIdentCache(ctx, id.DID.String())
+	// PDS/handle instead of serving the stale entry for up to 24h. The same
+	// goes for every account that just lost its claim to the handle: a cached
+	// entry would keep naming it by a handle it no longer has. And the handle
+	// itself is purged so a cached lookup by name stops at the old owner.
+	atsync.purgeIdentCache(ctx, did)
+	for _, stale := range evicted {
+		log.Log(ctx, "released stale handle claim", "did", stale, "handle", handle, "owner", did)
+		atsync.purgeIdentCache(ctx, stale)
+	}
+	if model.IsUsableHandle(handle) {
+		atsync.purgeIdentCache(ctx, handle)
+	}
 	return id, nil
 }
 
@@ -382,8 +474,7 @@ func (atsync *ATProtoSynchronizer) directory(cached bool) identity.Directory {
 		atsync.PLCDirectory = CustomDirectory(atsync.CLI.PLCURL)
 	}
 	if atsync.CachedPLCDirectory == nil {
-		cachedDir := identity.NewCacheDirectory(atsync.PLCDirectory, 250_000, time.Hour*24, time.Minute*2, time.Minute*5)
-		atsync.CachedPLCDirectory = &cachedDir
+		atsync.CachedPLCDirectory = identity.NewCacheDirectory(atsync.PLCDirectory, 250_000, time.Hour*24, time.Minute*2, time.Minute*5)
 	}
 	if cached {
 		return atsync.CachedPLCDirectory
@@ -412,7 +503,7 @@ func (atsync *ATProtoSynchronizer) purgeIdentCache(ctx context.Context, did stri
 		return
 	}
 	if cd, ok := atsync.directory(true).(*identity.CacheDirectory); ok {
-		if err := cd.Purge(ctx, *atid); err != nil {
+		if err := cd.Purge(ctx, atid); err != nil {
 			log.Debug(ctx, "failed to purge cached identity", "did", did, "err", err)
 		}
 	}
@@ -425,7 +516,7 @@ func (atsync *ATProtoSynchronizer) resolveIdent(ctx context.Context, arg string,
 		return nil, err
 	}
 
-	resolvedID, err := dir.Lookup(ctx, *id)
+	resolvedID, err := dir.Lookup(ctx, id)
 	if err != nil {
 		return nil, err
 	}

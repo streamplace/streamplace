@@ -12,6 +12,92 @@ import (
 type Message any
 type Subscription chan Message
 
+const maxQueuedMessages = 1000
+
+// Each subscriber drains one queue so a teleport cannot overtake its cancellation.
+type subscriber struct {
+	ch         Subscription
+	mu         sync.Mutex
+	cond       *sync.Cond
+	queue      []Message
+	limit      int
+	onOverflow func()
+	present    bool
+	closed     bool
+	done       chan struct{}
+}
+
+func newSubscriber(limit int, onOverflow func()) *subscriber {
+	s := &subscriber{
+		ch:         make(Subscription, 100),
+		done:       make(chan struct{}),
+		limit:      limit,
+		onOverflow: onOverflow,
+	}
+	s.cond = sync.NewCond(&s.mu)
+	go s.deliver()
+	return s
+}
+
+func (s *subscriber) enqueue(msg Message) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	if s.limit > 0 && len(s.queue) >= s.limit {
+		s.closed = true
+		s.queue = nil
+		close(s.done)
+		s.cond.Signal()
+		onOverflow := s.onOverflow
+		s.mu.Unlock()
+		if onOverflow != nil {
+			onOverflow()
+		}
+		return false
+	}
+	s.queue = append(s.queue, msg)
+	s.cond.Signal()
+	s.mu.Unlock()
+	return true
+}
+
+func (s *subscriber) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	s.queue = nil
+	close(s.done)
+	s.cond.Signal()
+}
+
+func (s *subscriber) deliver() {
+	for {
+		s.mu.Lock()
+		for len(s.queue) == 0 && !s.closed {
+			s.cond.Wait()
+		}
+		if s.closed {
+			s.mu.Unlock()
+			return
+		}
+		msg := s.queue[0]
+		s.queue[0] = nil
+		s.queue = s.queue[1:]
+		s.mu.Unlock()
+
+		select {
+		case s.ch <- msg:
+		case <-s.done:
+			return
+		}
+	}
+}
+
 type ViewerCountUpdate struct {
 	Streamer string
 	Count    int
@@ -21,7 +107,8 @@ type ViewerCountUpdate struct {
 // Bus is a simple pub/sub system for backing websocket connections
 type Bus struct {
 	mu                       sync.Mutex
-	clients                  map[string][]Subscription
+	clients                  map[string][]*subscriber
+	presence                 map[string]int
 	segChans                 map[string][]*SegChan
 	segChansMutex            sync.Mutex
 	segBuf                   map[string][]*Seg
@@ -42,7 +129,8 @@ type Bus struct {
 
 func NewBus() *Bus {
 	return &Bus{
-		clients:                  make(map[string][]Subscription),
+		clients:                  make(map[string][]*subscriber),
+		presence:                 make(map[string]int),
 		segChans:                 make(map[string][]*SegChan),
 		segBuf:                   make(map[string][]*Seg),
 		viewerCounts:             make(map[string]map[string]int),
@@ -53,14 +141,36 @@ func NewBus() *Bus {
 }
 
 func (b *Bus) Subscribe(user string) <-chan Message {
+	return b.subscribeWithOverflow(user, 0, nil, false)
+}
+
+// SubscribeViewer counts a channel connection and bounds its backlog. A slow
+// viewer is disconnected through onOverflow and can reconnect for a snapshot.
+func (b *Bus) SubscribeViewer(user string, onOverflow func()) <-chan Message {
+	return b.subscribeWithOverflow(user, maxQueuedMessages, onOverflow, true)
+}
+
+func (b *Bus) subscribeWithOverflow(user string, limit int, onOverflow func(), viewer bool) <-chan Message {
 	if b == nil {
 		return make(<-chan Message)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	ch := make(chan Message, 100)
-	b.clients[user] = append(b.clients[user], ch)
-	return ch
+	sub := newSubscriber(limit, onOverflow)
+	sub.present = viewer
+	if viewer {
+		b.presence[user]++
+	}
+	b.clients[user] = append(b.clients[user], sub)
+	return sub.ch
+}
+
+// GetPresenceCount counts connections in the channel on this node, including
+// offline channels. Internal subscriptions and closed viewers aren't present.
+func (b *Bus) GetPresenceCount(user string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.presence[user]
 }
 
 func (b *Bus) Unsubscribe(user string, ch <-chan Message) {
@@ -76,11 +186,15 @@ func (b *Bus) Unsubscribe(user string, ch <-chan Message) {
 	}
 
 	for i, sub := range subs {
-		if sub == ch {
+		if sub.ch == ch {
+			if sub.present {
+				b.presence[user]--
+			}
 			// Remove the subscription by replacing it with the last element
 			// and then truncating the slice
 			subs[i] = subs[len(subs)-1]
 			b.clients[user] = subs[:len(subs)-1]
+			sub.close()
 			break
 		}
 	}
@@ -102,9 +216,10 @@ func (b *Bus) Publish(user string, msg Message) {
 		return
 	}
 	for _, sub := range subs {
-		go func(sub Subscription) {
-			sub <- msg
-		}(sub)
+		if !sub.enqueue(msg) && sub.present {
+			b.presence[user]--
+			sub.present = false
+		}
 	}
 }
 

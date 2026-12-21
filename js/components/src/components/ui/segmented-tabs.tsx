@@ -12,6 +12,7 @@ export interface SegmentedTabOption {
   label: string;
   value: string;
   disabled?: boolean;
+  testID?: string;
 }
 
 export type SegmentedTabsSize = "sm" | "md";
@@ -29,6 +30,7 @@ function Segment({
   disabled,
   fullWidth,
   size,
+  testID,
   onPress,
 }: {
   label: string;
@@ -36,6 +38,7 @@ function Segment({
   disabled?: boolean;
   fullWidth?: boolean;
   size: SegmentedTabsSize;
+  testID?: string;
   onPress: () => void;
 }) {
   const { theme } = useTheme();
@@ -43,6 +46,11 @@ function Segment({
   const [hovered, setHovered] = useState(false);
   return (
     <Pressable
+      testID={testID}
+      role="tab"
+      aria-selected={active}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: active, disabled }}
       onPress={onPress}
       disabled={disabled}
       style={fullWidth ? { flex: 1 } : undefined}
@@ -126,6 +134,7 @@ export function SegmentedTabs({
           disabled={opt.disabled}
           fullWidth={fullWidth}
           size={size}
+          testID={opt.testID}
           onPress={() => onChange(opt.value)}
         />
       ))}

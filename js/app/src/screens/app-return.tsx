@@ -1,15 +1,28 @@
 import { Button } from "@streamplace/components";
-import { View } from "react-native";
+import { useEffect } from "react";
+import { Platform, View } from "react-native";
+
+// Reverse-DNS custom URL scheme (e.g. tv.aquareum, tv.aquareum.dev); rejects
+// script/web schemes and any characters outside RFC 3986 scheme syntax.
+const APP_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+-]*(?:\.[a-zA-Z0-9+-]+)+$/;
 
 export default function AppReturnScreen({ route }) {
-  const scheme = route.params?.scheme;
-  // This should work. It does work on iOS. On Android, it causes the token to be
-  // authorized twice? I don't know why. I spent two hours trying to figure out why
-  // without luck. You're welcome to try more if you want! But it only matters for the
-  // login flow on the localhost development case so who cares I guess.
-  // useEffect(() => {
-  //   document.location.href = `${scheme}:/app-return${document.location.search}`;
-  // }, []);
+  const rawScheme = route.params?.scheme;
+  const scheme =
+    typeof rawScheme === "string" && APP_SCHEME_RE.test(rawScheme)
+      ? rawScheme
+      : null;
+
+  useEffect(() => {
+    if (
+      Platform.OS === "web" &&
+      scheme &&
+      typeof window !== "undefined" &&
+      window.location.search
+    ) {
+      window.location.replace(`${scheme}:/${window.location.search}`);
+    }
+  }, [scheme]);
   return (
     <View
       style={[
@@ -21,8 +34,11 @@ export default function AppReturnScreen({ route }) {
       <Button
         size="lg"
         width="min"
+        disabled={!scheme}
         onPress={() => {
-          document.location.href = `${scheme}:/${document.location.search}`;
+          if (scheme) {
+            window.location.href = `${scheme}:/${window.location.search}`;
+          }
         }}
       >
         Complete login

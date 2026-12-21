@@ -1,0 +1,38 @@
+{
+  "lexicon": 1,
+  "id": "place.stream.broadcast.getSyndication",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get whether this node syncs an account. Requires admin authorization.",
+      "parameters": {
+        "type": "params",
+        "required": ["repo"],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "format": "at-identifier",
+            "description": "Handle or DID of the account."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "ref",
+          "ref": "place.stream.broadcast.defs#syndicationState"
+        }
+      },
+      "errors": [
+        {
+          "name": "Unauthorized",
+          "description": "The authenticated DID is not an admin of this node"
+        },
+        {
+          "name": "RepoNotFound",
+          "description": "The account could not be resolved"
+        }
+      ]
+    }
+  }
+}

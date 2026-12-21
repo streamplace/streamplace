@@ -97,11 +97,35 @@ func TestMasterPlaylist(t *testing.T) {
 		"sid should appear once per track URL (audio + video variant)")
 }
 
+func TestMasterPlaylist_SameCodecAudioTracks(t *testing.T) {
+	meta := fixtureMetafile()
+	meta.Tracks["10"] = meta.Tracks["2"]
+	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil, nil)
+	require.Contains(t, pl, `NAME="Track 2 (mp4a.40.2)",DEFAULT=YES`)
+	require.Contains(t, pl, `NAME="Track 10 (mp4a.40.2)",DEFAULT=NO`)
+}
+
 func TestMasterPlaylist_PropagatesTimeRange(t *testing.T) {
 	start, end := int64(1_000), int64(2_000) // milliseconds
 	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, &start, &end, nil)
 	require.Contains(t, pl, "start=1000")
 	require.Contains(t, pl, "end=2000")
+}
+
+// A recording with stems lists only the full mix (the lowest audio group),
+// even when a stem's AAC comes first by track id: HLS has no stem mixing.
+func TestMasterPlaylist_FullMixOnly(t *testing.T) {
+	meta := fixtureMetafile()
+	stem := meta.Tracks["2"]
+	stem.Group = 2
+	meta.Tracks["2"] = stem
+	mix := stem
+	mix.Group = 1
+	meta.Tracks["3"] = mix
+	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil, nil)
+	require.Equal(t, 1, strings.Count(pl, "#EXT-X-MEDIA:TYPE=AUDIO"), pl)
+	require.Contains(t, pl, "track=3")
+	require.NotContains(t, pl, "track=2")
 }
 
 func TestMediaPlaylist_Video(t *testing.T) {

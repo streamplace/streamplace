@@ -1,8 +1,14 @@
-import { Agent } from "@atproto/api";
-import { ProfileViewDetailed } from "@atproto/api/dist/client/types/app/bsky/actor/defs";
-import { OutputSchema } from "@atproto/api/dist/client/types/com/atproto/repo/listRecords";
+import {
+  Agent,
+  AppBskyActorDefs,
+  ComAtprotoRepoListRecords,
+} from "@atproto/api";
 import { OAuthSession } from "@atproto/oauth-client-browser";
-import { getBrowserName } from "@streamplace/core";
+import {
+  getBrowserName,
+  isTerminalAuthError,
+  isTerminalRestoreError,
+} from "@streamplace/core";
 import { StreamplaceAgent, place } from "streamplace";
 import { StateCreator } from "zustand";
 import createOAuthClient from "../../oauth";
@@ -22,8 +28,8 @@ export interface BlueskySlice {
   oauthSession?: null | OAuthSession;
   pdsAgent: null | StreamplaceAgent;
   anonPDSAgent: null | StreamplaceAgent;
-  profiles: { [key: string]: ProfileViewDetailed };
-  profileCache: { [key: string]: ProfileViewDetailed };
+  profiles: { [key: string]: AppBskyActorDefs.ProfileViewDetailed };
+  profileCache: { [key: string]: AppBskyActorDefs.ProfileViewDetailed };
   profileError: string | null;
   client: null | Awaited<ReturnType<typeof createOAuthClient>>;
   loginState: {
@@ -41,7 +47,7 @@ export interface BlueskySlice {
   streamKeysResponse: {
     loading: boolean;
     error: null | string;
-    records: null | OutputSchema;
+    records: null | ComAtprotoRepoListRecords.OutputSchema;
   };
   newLivestream: null | NewLivestream;
   chatProfile: {
@@ -88,8 +94,6 @@ export interface BlueskySlice {
     blue: number,
     selfLabels?: string[],
   ) => Promise<void>;
-  followUser: (subjectDID: string) => Promise<void>;
-  unfollowUser: (subjectDID: string, followUri?: string) => Promise<void>;
   getServerSettingsFromPDS: () => Promise<void>;
   createServerSettingsRecord: (
     patch: Partial<Omit<place.stream.server.settings.Main, "$type">>,
@@ -108,6 +112,57 @@ function clearQueryParams(par: string[] = ["iss", "state", "code"]) {
   u.search = params.toString();
   window.history.replaceState(null, "", u.toString());
 }
+
+let oauthLoginInFlight = 0;
+let oauthSessionGeneration = 0;
+
+const clearStoredOAuthDIDs = async () => {
+  await storage.removeItem(DID_KEY);
+  await storage.removeItem("@@atproto/oauth-client-browser(sub)");
+};
+
+const dropOAuthSession = async (
+  set: (partial: Partial<BlueskySlice>) => void,
+  get: () => AppStore,
+  did?: string,
+  options?: {
+    revokeClient?: boolean;
+    expectedGeneration?: number;
+    expectedClient?: BlueskySlice["client"];
+  },
+) => {
+  const revokeClient = options?.revokeClient ?? true;
+  const gen = options?.expectedGeneration ?? oauthSessionGeneration;
+  if (oauthLoginInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  const state = get() as BlueskySlice;
+  if (
+    options?.expectedClient &&
+    state.client &&
+    state.client !== options.expectedClient
+  ) {
+    return;
+  }
+  const currentDid = state.oauthSession?.did;
+  if (did && currentDid && currentDid !== did) {
+    return;
+  }
+  await clearStoredOAuthDIDs();
+  await storage.removeItem(STORED_KEY_KEY);
+  if (revokeClient && did && state.client) {
+    await state.client.revoke(did).catch(() => {});
+  }
+  if (oauthLoginInFlight > 0 || oauthSessionGeneration !== gen) {
+    return;
+  }
+  set({
+    oauthSession: null,
+    pdsAgent: null,
+    profileError: null,
+    authStatus: "loggedOut",
+  });
+};
 
 export const createBlueskySlice: StateCreator<
   AppStore,
@@ -154,7 +209,7 @@ export const createBlueskySlice: StateCreator<
   notification: null,
 
   clearNotification: () => {
-    clearQueryParams();
+    clearQueryParams(["iss", "state", "code", "error", "error_description"]);
     set({ notification: null });
   },
 
@@ -194,7 +249,15 @@ export const createBlueskySlice: StateCreator<
     set({ authStatus: "start" });
     try {
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
       const anonPDSAgent = new StreamplaceAgent(streamplaceUrl);
       const maybeDIDs = await Promise.all([
         storage.getItem(DID_KEY),
@@ -207,11 +270,16 @@ export const createBlueskySlice: StateCreator<
           session = await client.restore(did);
         } catch (e) {
           console.error("Error restoring session", e);
-          await storage.removeItem(DID_KEY);
-          await storage.removeItem("@@atproto/oauth-client-browser(sub)");
+          if (!isTerminalRestoreError(e)) {
+            // Keep DID_KEY intact on transient network/boot errors so retry succeeds.
+            throw e;
+          }
+          await clearStoredOAuthDIDs();
+          await client.revoke(did).catch(() => {});
         }
       }
       if (session) {
+        oauthSessionGeneration++;
         storage.setItem(DID_KEY, session.did).catch((e) => {
           console.error("Error setting did", e);
         });
@@ -256,6 +324,7 @@ export const createBlueskySlice: StateCreator<
         loading: true,
         error: null,
       },
+      notification: null,
     });
     try {
       const state = get() as BlueskySlice;
@@ -282,13 +351,25 @@ export const createBlueskySlice: StateCreator<
       // popup blockers), writes the OAuth state in sessionStorage, and
       // listens on a BroadcastChannel for the popup's initCallback to
       // send back the result. Resolves with the restored OAuthSession.
-      const session = await updatedState.client.signInPopup(handle);
+      oauthLoginInFlight++;
+      let session: OAuthSession;
+      try {
+        session = await updatedState.client.signInPopup(handle);
+      } finally {
+        oauthLoginInFlight--;
+      }
+      oauthSessionGeneration++;
       await storage.setItem(DID_KEY, session.did);
       set({
         client: updatedState.client,
         oauthSession: session,
         pdsAgent: new StreamplaceAgent(session),
         authStatus: "loggedIn",
+        notification: null,
+        loginState: {
+          loading: false,
+          error: null,
+        },
       });
     } catch (error: any) {
       console.error("login rejected", error, error?.cause);
@@ -319,13 +400,15 @@ export const createBlueskySlice: StateCreator<
   logout: async () => {
     const state = get() as BlueskySlice;
     const session = state.oauthSession;
+    oauthSessionGeneration++;
     // Clear local credentials and in-memory auth unconditionally so
     // the UI reflects logout even if remote revocation fails.
-    await storage.removeItem(DID_KEY);
+    await clearStoredOAuthDIDs();
     await storage.removeItem(STORED_KEY_KEY);
     set({
       oauthSession: null,
       pdsAgent: null,
+      profileError: null,
       authStatus: "loggedOut",
     });
     if (session) {
@@ -340,6 +423,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   getProfile: async (actor: string) => {
+    const gen = oauthSessionGeneration;
     try {
       const state = get() as BlueskySlice;
       if (!state.pdsAgent) {
@@ -347,6 +431,9 @@ export const createBlueskySlice: StateCreator<
       }
       const result = await state.pdsAgent.getProfile({ actor });
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
       set((s) => ({
         authStatus: "loggedIn",
         profileError: null,
@@ -357,6 +444,13 @@ export const createBlueskySlice: StateCreator<
       }));
     } catch (error) {
       clearQueryParams();
+      if (oauthSessionGeneration !== gen) {
+        return;
+      }
+      if (isTerminalAuthError(error)) {
+        await dropOAuthSession(set, get, actor, { expectedGeneration: gen });
+        return;
+      }
       // Don't log the user out on a transient profile fetch failure.
       // The session is still valid; the profile fetch can fail due
       // to network blips, rate limiting, or PDS hiccups. Storing
@@ -396,6 +490,7 @@ export const createBlueskySlice: StateCreator<
   },
 
   oauthCallback: async (url: string) => {
+    oauthLoginInFlight++;
     set({ authStatus: "start" });
     try {
       if (!url.includes("?")) {
@@ -417,7 +512,15 @@ export const createBlueskySlice: StateCreator<
         throw new Error("Missing params, got: " + url);
       }
       const streamplaceUrl = get().url;
-      const client = await createOAuthClient(streamplaceUrl);
+      let client: BlueskySlice["client"] = null;
+      client = await createOAuthClient(streamplaceUrl, {
+        onSessionDeleted: (sub) => {
+          void dropOAuthSession(set, get, sub, {
+            revokeClient: false,
+            expectedClient: client,
+          });
+        },
+      });
       try {
         // initCallback handles the popup handoff via BroadcastChannel:
         // when the state param is POPUP_STATE_PREFIX-prefixed (i.e. this
@@ -429,12 +532,18 @@ export const createBlueskySlice: StateCreator<
         if (!ret) {
           return;
         }
+        oauthSessionGeneration++;
         await storage.setItem(DID_KEY, ret.session.did);
         set({
           client,
           oauthSession: ret.session,
           pdsAgent: new StreamplaceAgent(ret.session),
           authStatus: "loggedIn",
+          notification: null,
+          loginState: {
+            loading: false,
+            error: null,
+          },
         });
       } catch (e: any) {
         // In the popup case, the library's initCallback sends the result
@@ -488,11 +597,11 @@ export const createBlueskySlice: StateCreator<
           type: "error",
         },
       });
+    } finally {
+      oauthLoginInFlight--;
     }
   },
 
-  // TODO: needs @atproto/crypto + viem. The keypair code would also
-  // be shared with createLivestreamRecord (not yet implemented).
   createStreamKeyRecord: async (store: boolean) => {
     const state = get() as BlueskySlice;
     if (!state.pdsAgent) throw new Error("No agent");
@@ -501,17 +610,12 @@ export const createBlueskySlice: StateCreator<
 
     const { Secp256k1Keypair, bytesToMultibase } =
       await import("@atproto/crypto");
-    const { privateKeyToAccount } = await import("viem/accounts");
 
     const keypair = await Secp256k1Keypair.create({ exportable: true });
     const exportedKey = await keypair.export();
     const didBytes = new TextEncoder().encode(did);
     const combinedKey = new Uint8Array([...exportedKey, ...didBytes]);
     const multibaseKey = bytesToMultibase(combinedKey, "base58btc");
-    const hexKey = Array.from(exportedKey)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    const account = privateKeyToAccount(`0x${hexKey}`);
 
     let userAgent = "";
     if (typeof navigator !== "undefined") {
@@ -536,7 +640,6 @@ export const createBlueskySlice: StateCreator<
     const newKey = {
       privateKey: multibaseKey,
       did: keypair.did(),
-      address: account.address.toLowerCase(),
     };
 
     set({ newKey });
@@ -811,48 +914,6 @@ export const createBlueskySlice: StateCreator<
           profile: null,
         },
       });
-    }
-  },
-
-  followUser: async (subjectDID: string) => {
-    const state = get() as BlueskySlice;
-    if (!state.pdsAgent) {
-      throw new Error("No agent");
-    }
-    const did = state.oauthSession?.did;
-    if (!did) {
-      throw new Error("No DID");
-    }
-    await state.pdsAgent.follow(subjectDID);
-  },
-
-  unfollowUser: async (subjectDID: string, followUri?: string) => {
-    const state = get() as BlueskySlice;
-    if (!state.pdsAgent) {
-      throw new Error("No agent");
-    }
-    const did = state.oauthSession?.did;
-    if (!did) {
-      throw new Error("No DID");
-    }
-
-    if (followUri) {
-      await state.pdsAgent.deleteFollow(followUri);
-    } else {
-      const streamplaceUrl = get().url;
-      const res = await fetch(
-        `${streamplaceUrl}/xrpc/place.stream.graph.getFollowingUser?subjectDID=${encodeURIComponent(subjectDID)}&userDID=${encodeURIComponent(did)}`,
-        {
-          credentials: "include",
-        },
-      );
-      const data = await res.json();
-
-      if (!data.follow || !data.follow.uri) {
-        throw new Error("Follow record not found");
-      }
-
-      await state.pdsAgent.deleteFollow(data.follow.uri);
     }
   },
 

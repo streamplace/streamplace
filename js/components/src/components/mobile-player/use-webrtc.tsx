@@ -1,3 +1,8 @@
+import {
+  offerWithoutAV1,
+  useSmoothAV1,
+  type AudioTrackGroup,
+} from "@streamplace/core";
 import { useEffect, useRef, useState } from "react";
 import * as sdpTransform from "sdp-transform";
 import { place, StreamplaceAgent } from "streamplace";
@@ -9,16 +14,68 @@ import {
   usePossiblyUnauthedPDSAgent,
   useStreamKey,
   useStreamplaceStore,
+  type PlayerState,
 } from "../..";
-import { RTCPeerConnection, RTCSessionDescription } from "./webrtc-primitives";
+import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
+import { resolveWebRTCRendition } from "../../player-store/abr";
+import {
+  RTCPeerConnection,
+  RTCRtpReceiver,
+  RTCSessionDescription,
+} from "./webrtc-primitives";
+
+// The group of the audio track the node sends on an audio transceiver, from
+// its answer: stems are "audio-g<group>" (see media.WebRTCPlayback2) and the
+// full mix "audio". Undefined until the answer is set.
+function transceiverGroup(
+  pc: RTCPeerConnection,
+  transceiver: RTCRtpTransceiver,
+): AudioTrackGroup {
+  const sdp = pc.remoteDescription?.sdp;
+  if (!sdp || transceiver.mid === null) {
+    return undefined;
+  }
+  const media = sdpTransform
+    .parse(sdp)
+    .media.find((m) => String(m.mid) === transceiver.mid);
+  const track = media?.msid?.[0]?.appdata;
+  if (track === "audio") {
+    return null;
+  }
+  const stem = track?.match(/^audio-g(\d+)$/);
+  return stem ? Number(stem[1]) : undefined;
+}
 
 export default function useWebRTC(
   streamer: string,
   rendition: string,
-): [MediaStream | null, boolean] {
+): [
+  MediaStream | null,
+  boolean,
+  (MediaStreamTrack | undefined)[],
+  AudioTrackGroup[],
+  boolean,
+] {
   const [mediaStream, setMediaStream] = useState<MediaStream | null>(null);
+  // The received audio tracks by transceiver: the full mix, then each stem.
+  const [audioTracks, setAudioTracks] = useState<
+    (MediaStreamTrack | undefined)[]
+  >([]);
+  // Each audio transceiver's group, from the node's answer: the stems a
+  // connection carries are fixed when it is answered, whatever the stream's
+  // stems become later.
+  const [audioGroups, setAudioGroups] = useState<AudioTrackGroup[]>([]);
   const [stuck, setStuck] = useState<boolean>(false);
+  // Whether this connection has received video frames: playing (above) also
+  // counts audio, which flows without a picture.
+  const [videoFrames, setVideoFrames] = useState<boolean>(false);
   const setStatus = usePlayerStore((x) => x.setStatus);
+  const setElsewhere = usePlayerStore((x) => x.setPlaybackStartedElsewhere);
+  const playbackSession = usePlayerStore((x) => x.playbackSession);
+  // Read when a connection fails; not a reason to reconnect.
+  const sessionActions =
+    useRef<PlayerState["playbackSessionActions"]>(undefined);
+  sessionActions.current = usePlayerStore((x) => x.playbackSessionActions);
   let agent = usePossiblyUnauthedPDSAgent();
   const myDID = useDID();
   const myHandle = useHandle();
@@ -29,28 +86,85 @@ export default function useWebRTC(
     myDID &&
     (streamer === myDID || streamer === myHandle)
   );
-
+  // The streamer's owner session opens their pre-live stream; a new one
+  // means a new connection.
+  const sid = isOwnStream ? playbackSession : undefined;
+  const videos = useLivestreamStoreOptional((x) => x.segment?.video);
+  const liveRenditions = useLivestreamStoreOptional((x) => x.renditions);
+  const allowHighQuality = usePlayerStore((x) => x.allowHighQuality);
+  // The stream's video tracks, the source first: the node sends the source
+  // when the offer lists its codec, else the H.264 fallback. A connection is
+  // made again if this device turns out not to take the AV1 source, or if
+  // auto playback caps a >1080p60 source to a lower/fallback rendition.
+  const smoothAV1 = useSmoothAV1(videos);
+  const { rendition: targetRendition, allowAV1 } = resolveWebRTCRendition({
+    selectedRendition: rendition,
+    allowHighQuality,
+    smoothAV1,
+    videos,
+    liveRenditions,
+  });
   const lastChange = useRef<number>(0);
 
   useEffect(() => {
     if (!agent) {
       return;
     }
+    setVideoFrames(false);
     const peerConnection = new RTCPeerConnection({
       bundlePolicy: "max-bundle",
     });
-    peerConnection.addTransceiver("video", {
+    const videoTransceiver = peerConnection.addTransceiver("video", {
       direction: "recvonly",
     });
-    peerConnection.addTransceiver("audio", {
-      direction: "recvonly",
+    if (!allowAV1) {
+      offerWithoutAV1(videoTransceiver, RTCRtpReceiver);
+    }
+    // The node sends the full mix on the first audio transceiver and up to
+    // two stems on the others.
+    const audioTransceivers = [0, 1, 2].map(() =>
+      peerConnection.addTransceiver("audio", {
+        direction: "recvonly",
+      }),
+    );
+    const received: (MediaStreamTrack | undefined)[] = [];
+    // The first transceiver always carries the full mix; the others' groups
+    // come from the answer, which react-native-webrtc may set only after
+    // firing the track events, so they are read again once it is stable.
+    const syncGroups = () =>
+      setAudioGroups(
+        audioTransceivers.map((t, i) =>
+          i === 0 ? null : transceiverGroup(peerConnection, t),
+        ),
+      );
+    peerConnection.addEventListener("signalingstatechange", () => {
+      if (peerConnection.signalingState === "stable") {
+        syncGroups();
+      }
     });
     peerConnection.addEventListener("track", (event) => {
       const track = event.track;
       if (!track) {
         return;
       }
-      setMediaStream(event.streams[0]);
+      const i = audioTransceivers.findIndex(
+        (t) => t.receiver.track?.id === track.id,
+      );
+      if (i >= 0) {
+        received[i] = track;
+      }
+      // Keep the stream the video and full mix arrive on: a transceiver the
+      // node leaves unused fires a track event too, with no stream (Chrome) or
+      // a stream of its own (Firefox), which has no video.
+      const nodeStream =
+        i === 0 || track.id === videoTransceiver.receiver.track?.id;
+      if (nodeStream && event.streams[0]) {
+        setMediaStream(event.streams[0]);
+      }
+      // A fresh array for every track, so consumers that also read the
+      // stream's tracks catch up with each arrival.
+      setAudioTracks([...received]);
+      syncGroups();
     });
     peerConnection.addEventListener("connectionstatechange", () => {
       console.log("connection state change", peerConnection.connectionState);
@@ -74,34 +188,47 @@ export default function useWebRTC(
         agent,
         isOwnStream,
         playbackWorkerUrl,
-        rendition,
-      );
+        targetRendition,
+        sid,
+      ).catch((e) => {
+        if (peerConnection.connectionState === "closed") return;
+        const name = sessionError(e);
+        if (name === "PlaybackStartedElsewhere") setElsewhere(true);
+        // A rejected (e.g. IP-changed) session: replace it, rate-limited.
+        else if (name === "InvalidSession") sessionActions.current?.remint();
+        else console.error("webrtc negotiation failed", e);
+      });
     });
 
-    let lastFramesReceived = 0;
-    let lastAudioFramesReceived = 0;
+    // The last progress seen on each inbound stream, by stats id: with
+    // several audio tracks, one shared value flips between them forever.
+    const lastProgress = new Map<string, number>();
 
     const handle = setInterval(async () => {
       const stats = await peerConnection.getStats();
       stats.forEach((stat) => {
-        const mediaType = stat.mediaType /* web */ ?? stat.kind; /* native */
-        if (stat.type === "inbound-rtp" && mediaType === "audio") {
-          const audioFramesReceived = stat.lastPacketReceivedTimestamp;
-          if (lastAudioFramesReceived !== audioFramesReceived) {
-            lastAudioFramesReceived = audioFramesReceived;
-            lastChange.current = Date.now();
-            setStatus(PlayerStatus.PLAYING);
-            setStuck(false);
-          }
+        if (stat.type !== "inbound-rtp") {
+          return;
         }
-        if (stat.type === "inbound-rtp" && mediaType === "video") {
-          const framesReceived = stat.framesReceived;
-          if (lastFramesReceived !== framesReceived) {
-            lastFramesReceived = framesReceived;
-            lastChange.current = Date.now();
-            setStatus(PlayerStatus.PLAYING);
-            setStuck(false);
-          }
+        const mediaType = stat.mediaType /* web */ ?? stat.kind; /* native */
+        const progress =
+          mediaType === "audio"
+            ? stat.lastPacketReceivedTimestamp
+            : mediaType === "video"
+              ? stat.framesReceived
+              : undefined;
+        if (
+          progress === undefined ||
+          (lastProgress.get(stat.id) ?? 0) === progress
+        ) {
+          return;
+        }
+        lastProgress.set(stat.id, progress);
+        lastChange.current = Date.now();
+        setStatus(PlayerStatus.PLAYING);
+        setStuck(false);
+        if (mediaType === "video") {
+          setVideoFrames(true);
         }
       });
       if (Date.now() - lastChange.current > 2000) {
@@ -113,8 +240,16 @@ export default function useWebRTC(
       clearInterval(handle);
       peerConnection.close();
     };
-  }, [streamer, agent, isOwnStream, playbackWorkerUrl, rendition]);
-  return [mediaStream, stuck];
+  }, [
+    streamer,
+    agent,
+    isOwnStream,
+    playbackWorkerUrl,
+    targetRendition,
+    allowAV1,
+    sid,
+  ]);
+  return [mediaStream, stuck, audioTracks, audioGroups, videoFrames];
 }
 
 /**
@@ -137,6 +272,7 @@ export async function negotiateConnectionWithClientOffer(
   isOwnStream?: boolean,
   playbackWorkerUrl?: string | null,
   rendition?: string,
+  sid?: string,
 ) {
   /** https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/createOffer */
   const offer = await peerConnection.createOffer({
@@ -177,6 +313,7 @@ export async function negotiateConnectionWithClientOffer(
         isOwnStream,
         playbackWorkerUrl,
         rendition,
+        sid,
       );
       let text = new TextDecoder().decode(response);
       if ((peerConnection.connectionState as string) === "closed") {
@@ -187,12 +324,22 @@ export async function negotiateConnectionWithClientOffer(
       );
       return "https://stream.place/example";
     } catch (e) {
+      // A refused session fails the same way on every retry.
+      if (sessionError(e)) throw e;
       console.error(`posting sdp offer failed: ${e}`);
     }
 
     /** Limit reconnection attempts to at-most once every 5 seconds */
     await new Promise((r) => setTimeout(r, 5000));
   }
+}
+
+// The XRPC error name when the node refused the owner session.
+function sessionError(e: unknown) {
+  const name = (e as { error?: string } | null)?.error;
+  return name === "PlaybackStartedElsewhere" || name === "InvalidSession"
+    ? name
+    : undefined;
 }
 
 export async function negotiateIngestConnectionWithClientOffer(
@@ -290,6 +437,7 @@ async function postSDPOffer(
   isOwnStream?: boolean,
   playbackWorkerUrl?: string | null,
   rendition?: string,
+  sid?: string,
 ) {
   if (!agent) {
     throw new Error("No agent found");
@@ -307,6 +455,7 @@ async function postSDPOffer(
       params: {
         rendition: rendition || "source",
         streamer: streamer,
+        ...(sid ? { sid } : {}),
       },
     },
   );

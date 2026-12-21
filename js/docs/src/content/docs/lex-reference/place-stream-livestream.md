@@ -26,6 +26,7 @@ Record announcing a livestream is happening
 | `createdAt`            | `string`                                                                                                                                                                                                        | ✅    | Client-declared timestamp when this livestream started.                                                                                                                                           | Format: `datetime`                            |
 | `lastSeenAt`           | `string`                                                                                                                                                                                                        | ❌    | Client-declared timestamp when this livestream was last seen by the Streamplace station.                                                                                                          | Format: `datetime`                            |
 | `endedAt`              | `string`                                                                                                                                                                                                        | ❌    | Client-declared timestamp when this livestream ended. Ended livestreams are not supposed to start up again.                                                                                       | Format: `datetime`                            |
+| `endedByTeleport`      | `boolean`                                                                                                                                                                                                       | ❌    | True when a teleport ended this livestream.                                                                                                                                                       |                                               |
 | `idleTimeoutSeconds`   | `integer`                                                                                                                                                                                                       | ❌    | Time in seconds after which this livestream should be automatically ended if idle. Zero means no timeout.                                                                                         |                                               |
 | `post`                 | [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined)                                                                          | ❌    | The post that announced this livestream.                                                                                                                                                          |                                               |
 | `agent`                | `string`                                                                                                                                                                                                        | ❌    | The source of the livestream, if available, in a User Agent format: `<product> / <product-version> <comment>` e.g. Streamplace/0.7.5 iOS                                                          |                                               |
@@ -78,10 +79,11 @@ Record announcing a livestream is happening
 
 **Properties:**
 
-| Name    | Type      | Req'd | Description                                                                                                                               | Constraints |
-| ------- | --------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `count` | `integer` | ✅    | Viewers watching right now.                                                                                                               |             |
-| `total` | `integer` | ❌    | Running number of playback sessions this livestream has had (cumulative, session-based; the X-style 'views' beside the concurrent count). |             |
+| Name       | Type      | Req'd | Description                                                                                                                                           | Constraints |
+| ---------- | --------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `count`    | `integer` | ✅    | Viewers watching right now.                                                                                                                           |             |
+| `presence` | `integer` | ❌    | Current channel WebSocket connections on this node, including while offline. Counts connections, not unique people, separately from playback viewers. | Min: 0      |
+| `total`    | `integer` | ❌    | Running number of playback sessions this livestream has had (cumulative, session-based; the X-style 'views' beside the concurrent count).             |             |
 
 ---
 
@@ -172,6 +174,10 @@ Record announcing a livestream is happening
             "type": "string",
             "format": "datetime",
             "description": "Client-declared timestamp when this livestream ended. Ended livestreams are not supposed to start up again."
+          },
+          "endedByTeleport": {
+            "type": "boolean",
+            "description": "True when a teleport ended this livestream."
           },
           "idleTimeoutSeconds": {
             "type": "integer",
@@ -268,6 +274,11 @@ Record announcing a livestream is happening
         "count": {
           "type": "integer",
           "description": "Viewers watching right now."
+        },
+        "presence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Current channel WebSocket connections on this node, including while offline. Counts connections, not unique people, separately from playback viewers."
         },
         "total": {
           "type": "integer",

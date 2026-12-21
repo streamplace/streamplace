@@ -5,13 +5,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
-	"github.com/pion/webrtc/v4"
-	pionmedia "github.com/pion/webrtc/v4/pkg/media"
+	"github.com/abema/go-mp4"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
+	"github.com/pion/webrtc/v5"
+	pionmedia "github.com/pion/webrtc/v5/pkg/media"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/crypto/spkey"
 	"stream.place/streamplace/pkg/gstinit"
@@ -90,6 +92,7 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	codec := fileVideoCodec(w.File)
 	pipelineSlice := []string{
 		"filesrc name=filesrc ! qtdemux name=demux",
 		"demux.video_0 ! tee name=video_tee",
@@ -99,47 +102,45 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 		// so it plays as a live stream — WriteSample pushes to WebRTC
 		// immediately, so without clock sync the whole file would blast
 		// through in one burst.
-		"video_tee. ! queue ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream ! appsink sync=true name=videoappsink",
+		fmt.Sprintf("video_tee. ! queue ! %s ! %s ! appsink sync=true name=videoappsink", codec.ParserLaunch("", "config-interval=-1"), codec.SampleCaps),
 		"audio_tee. ! queue ! opusparse ! appsink sync=true name=audioappsink",
 		// "matroskamux name=mux ! fakesink name=fakesink sync=true",
 		// "video_tee. ! mux.video_0",
 		// "audio_tee. ! mux.audio_0",
 	}
 
-	pipeline, err := gst.NewPipelineFromString(strings.Join(pipelineSlice, "\n"))
+	element, err := gst.ParseLaunch(strings.Join(pipelineSlice, "\n"))
 	if err != nil {
 		return err
 	}
+	pipeline := element.(gst.Pipeline)
 	defer func() {
 		cancel()
-		if err := pipeline.BlockSetState(gst.StateNull); err != nil && retErr == nil {
-			retErr = err
+		if status := pipeline.BlockSetState(gst.StateNull, gst.ClockTimeNone); status != gst.StateChangeSuccess && retErr == nil {
+			retErr = fmt.Errorf("stop WHIP pipeline: %s", status)
 		}
 	}()
 
-	fileSrc, err := pipeline.GetElementByName("filesrc")
-	if err != nil {
-		return err
+	fileSrc := pipeline.GetByName("filesrc")
+	if fileSrc == nil {
+		return fmt.Errorf("filesrc not found")
+	}
+	fileSrc.SetObjectProperty("location", w.File)
+
+	videoSink := pipeline.GetByName("videoappsink")
+	if videoSink == nil {
+		return fmt.Errorf("video appsink not found")
 	}
 
-	if err := fileSrc.Set("location", w.File); err != nil {
-		return err
-	}
-
-	videoSink, err := pipeline.GetElementByName("videoappsink")
-	if err != nil {
-		return err
-	}
-
-	audioSink, err := pipeline.GetElementByName("audioappsink")
-	if err != nil {
-		return err
+	audioSink := pipeline.GetByName("audioappsink")
+	if audioSink == nil {
+		return fmt.Errorf("audio appsink not found")
 	}
 
 	startTime := time.Now()
-	sinks := []*app.Sink{
-		app.SinkFromElement(videoSink),
-		app.SinkFromElement(audioSink),
+	sinks := []app.AppSink{
+		videoSink.(app.AppSink),
+		audioSink.(app.AppSink),
 	}
 	// Create accumulators for tracking elapsed duration
 	accumulators := make([]time.Duration, len(sinks))
@@ -172,7 +173,7 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 		}
 
 		g.Go(func() error {
-			conn, err := w.StartWHIPConnection(ctx, streamKey, did)
+			conn, err := w.StartWHIPConnection(ctx, streamKey, did, codec)
 			if err != nil {
 				cancel()
 				return err
@@ -236,8 +237,8 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 				trackType = "audio"
 			}
 
-			sink.SetCallbacks(&app.SinkCallbacks{
-				NewSampleFunc: func(sink *app.Sink) gst.FlowReturn {
+			sink.SetCallbacks(&app.AppSinkCallbacks{
+				NewSample: func(sink app.AppSink) gst.FlowReturn {
 
 					sample := sink.PullSample()
 					if sample == nil {
@@ -249,18 +250,24 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 						return gst.FlowError
 					}
 
-					samples := buffer.Map(gst.MapRead).Bytes()
-					defer buffer.Unmap()
+					mapped, ok := buffer.Map(gst.MapRead)
+					if !ok {
+						reportError(fmt.Errorf("%s buffer mapping failed", trackType))
+						return gst.FlowError
+					}
+					defer mapped.Unmap()
+					samples := mapped.Data()
+					if trackType == "video" {
+						// Pion may retain SPS/PPS slices between H264 samples.
+						samples = append([]byte(nil), samples...)
+					}
 
-					durationPtr := buffer.Duration().AsDuration()
-					var duration time.Duration
-					if durationPtr == nil {
+					clockDuration := buffer.Duration()
+					if clockDuration == gst.ClockTimeNone {
 						reportError(fmt.Errorf("%v duration: nil", trackType))
 						return gst.FlowError
-					} else {
-						// fmt.Printf("%v duration: %v\n", trackType, *durationPtr)
-						duration = *durationPtr
 					}
+					duration := time.Duration(clockDuration)
 
 					accumulators[i] += duration
 
@@ -295,8 +302,8 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 		cancel()
 	}()
 
-	if err = pipeline.SetState(gst.StatePlaying); err != nil {
-		return err
+	if pipeline.SetState(gst.StatePlaying) == gst.StateChangeFailure {
+		return fmt.Errorf("failed to start WHIP pipeline")
 	}
 	if w.Viewers > 0 {
 		whepG, ctx := errgroup.WithContext(ctx)
@@ -330,13 +337,16 @@ func (w *WHIPClient) WHIP(ctx context.Context) (retErr error) {
 	return ctx.Err()
 }
 
-func (w *WHIPClient) StartWHIPConnection(ctx context.Context, streamKey string, did string) (*WHIPConnection, error) {
+func (w *WHIPClient) StartWHIPConnection(ctx context.Context, streamKey string, did string, codec media.VideoCodec) (*WHIPConnection, error) {
 
-	// Prepare the configuration
-	config := webrtc.Configuration{}
+	config, err := media.NewWebRTCConfig(webrtc.Configuration{})
+	if err != nil {
+		return nil, err
+	}
 
 	// Create a new RTCPeerConnection
-	peerConnection, err := webrtc.NewPeerConnection(config)
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(media.NewWebRTCSettingEngine()))
+	peerConnection, err := api.NewPeerConnection(config)
 	if err != nil {
 		return nil, err
 	}
@@ -357,13 +367,17 @@ func (w *WHIPClient) StartWHIPConnection(ctx context.Context, streamKey string, 
 		return nil, err
 	}
 
-	// Create a video track
-	videoTrack, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: "video/h264"}, "video", "pion2")
+	// Create a video track, offered in its codec only: the server answers
+	// H.264 whenever an offer has it.
+	videoTrack, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: codec.MimeType}, "video", "pion2")
 	if err != nil {
 		return nil, err
 	}
-	_, err = peerConnection.AddTrack(videoTrack)
+	videoSender, err := peerConnection.AddTrack(videoTrack)
 	if err != nil {
+		return nil, err
+	}
+	if err := offerOnly(peerConnection, videoSender, codec.MimeType); err != nil {
 		return nil, err
 	}
 
@@ -434,4 +448,38 @@ func (w *WHIPClient) StartWHIPConnection(ctx context.Context, streamKey string, 
 
 	connected = true
 	return conn, nil
+}
+
+// offerOnly narrows the offer for sender's track to the codecs of mimeType.
+func offerOnly(pc *webrtc.PeerConnection, sender *webrtc.RTPSender, mimeType string) error {
+	var keep []webrtc.RTPCodecParameters
+	for _, c := range sender.GetParameters().Codecs {
+		if strings.EqualFold(c.MimeType, mimeType) {
+			keep = append(keep, c)
+		}
+	}
+	for _, t := range pc.GetTransceivers() {
+		if t.Sender() == sender {
+			return t.SetCodecPreferences(keep)
+		}
+	}
+	return fmt.Errorf("no transceiver for the %s track", mimeType)
+}
+
+// fileVideoCodec is the codec of an MP4 file's first video track: its first
+// sample entry in a codec Streamplace knows. H.264 when it can't tell; a file
+// that can't be read fails in the pipeline, which says why.
+func fileVideoCodec(path string) media.VideoCodec {
+	f, err := os.Open(path)
+	if err != nil {
+		return media.VideoH264
+	}
+	defer f.Close()
+	entries, _ := mp4.ExtractBox(f, nil, mp4.BoxPath{mp4.BoxTypeMoov(), mp4.BoxTypeTrak(), mp4.BoxTypeMdia(), mp4.BoxTypeMinf(), mp4.BoxTypeStbl(), mp4.BoxTypeStsd(), mp4.BoxTypeAny()})
+	for _, e := range entries {
+		if c, ok := media.VideoCodecForCatalog(e.Type.String()); ok {
+			return c
+		}
+	}
+	return media.VideoH264
 }

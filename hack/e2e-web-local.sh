@@ -3,7 +3,7 @@
 # Run the headless-web e2e suite (Playwright) against a self-contained
 # `streamplace e2e` harness — the web counterpart to hack/e2e-local.sh.
 #
-#   hack/e2e-web-local.sh [-- <extra playwright args>]
+#   hack/e2e-web-local.sh [--upstream-station] [-- <extra playwright args>]
 #
 # Prerequisites:
 #   * A streamplace binary with the embedded web bundle (`make dev`).
@@ -24,9 +24,40 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 REPO="$PWD"
 
+if [ "${1:-}" = "--upstream-station" ]; then
+  export SP_E2E_UPSTREAM_STATION=true
+  shift
+fi
+[ "${1:-}" != "--" ] || shift
+# When explicit spec files are selected, omit MoQ peer/push nodes and/or the
+# pre-live encoder unless one of the selected specs actually uses them.
+if [ $# -gt 0 ] && [ "${SP_E2E_UPSTREAM_STATION:-false}" != true ] &&
+  [ -z "${SP_E2E_SINGLE_STATION:-}" ] && [ -z "${SP_E2E_NO_PEERS:-}" ]; then
+  spec_files=()
+  all_specs=true
+  for arg in "$@"; do
+    case "$arg" in
+      -*) all_specs=false; break ;;
+      js/e2e-web/*) [ -f "$arg" ] && spec_files+=("$arg") || all_specs=false ;;
+      *) [ -f "js/e2e-web/$arg" ] && spec_files+=("js/e2e-web/$arg") || { [ -f "js/e2e-web/flows/$arg" ] && spec_files+=("js/e2e-web/flows/$arg") || all_specs=false; } ;;
+    esac
+  done
+  if [ "$all_specs" = true ] && [ "${#spec_files[@]}" -gt 0 ]; then
+    if ! grep -Eq 'SERVER[23]_(INTERNAL_)?URL' "${spec_files[@]}"; then
+      if ! grep -Eq 'PRELIVE_ACCOUNT' "${spec_files[@]}"; then
+        export SP_E2E_SINGLE_STATION=true
+      else
+        export SP_E2E_NO_PEERS=true
+      fi
+    fi
+  fi
+fi
 # shellcheck source=hack/lib/e2e-harness.sh
 . hack/lib/e2e-harness.sh
 e2e_harness_start
+if [ "${E2E_UPSTREAM_STATION:-}" = true ] && [ $# -eq 0 ]; then
+  set -- upstream-station.spec.ts
+fi
 
 # --- run the flows ---------------------------------------------------------
 # No `exec` here: that would replace this shell and discard the EXIT trap,

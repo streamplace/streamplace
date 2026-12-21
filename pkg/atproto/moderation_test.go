@@ -141,9 +141,8 @@ func TestDelegatedModeration(t *testing.T) {
 	t.Logf("✓ Block record created: %s", blockRec.Uri)
 
 	// Wait for firehose to process block
-	blockRkey := strings.TrimPrefix(blockRec.Uri, fmt.Sprintf("at://%s/%s/", streamer.DID, constants.APP_BSKY_GRAPH_BLOCK))
 	err = untilNoErrors(t, func() error {
-		block, err := mod.GetBlock(ctx, blockRkey)
+		block, err := mod.GetBlock(ctx, blockRec.Uri)
 		if err != nil {
 			return err
 		}
@@ -189,7 +188,7 @@ func TestDelegatedModeration(t *testing.T) {
 	// Wait for firehose to process gate
 	gateRkey := strings.TrimPrefix(gateRec.Uri, fmt.Sprintf("at://%s/%s/", streamer.DID, constants.PLACE_STREAM_CHAT_GATE))
 	err = untilNoErrors(t, func() error {
-		gate, err := mod.GetGate(ctx, gateRkey)
+		gate, err := mod.GetGate(ctx, gateRec.Uri)
 		if err != nil {
 			return err
 		}
@@ -213,7 +212,7 @@ func TestDelegatedModeration(t *testing.T) {
 
 	// Wait for firehose to process deletion
 	err = untilNoErrors(t, func() error {
-		gate, err := mod.GetGate(ctx, gateRkey)
+		gate, err := mod.GetGate(ctx, gateRec.Uri)
 		if err != nil {
 			return err
 		}

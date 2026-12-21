@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/cdn"
 	"stream.place/streamplace/pkg/psession"
 	"strings"
@@ -73,7 +75,14 @@ func (s *Server) HandleGetLivePlaylist(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusForbidden, "StreamUnavailable")
 	}
 
-	w := s.mm.GetLiveWindow(did)
+	w, published := s.mm.LiveWindowState(did)
+	if !published && c.QueryParam("sid") != "" {
+		q := c.QueryParams()
+		q.Set("streamer", did)
+		if done, err := s.forwardPrelive(c, did, "place.stream.playback.getLivePlaylist", q); done {
+			return err
+		}
+	}
 	if w == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
 	}
@@ -97,16 +106,16 @@ func (s *Server) HandleGetLivePlaylist(c echo.Context) error {
 	// playlist is re-fetched every few seconds, so one that arrives without
 	// a session is redirected to carry one rather than counted afresh on
 	// every poll. A pre-live (unpublished) window is the streamer's own
-	// preview: only their own session (from getPlaybackSession) opens it,
-	// and it reads as not live to everyone else; its URLs stay self-hosted,
-	// a CDN must not see or cache a preview.
-	ps, err := s.resolveSession(ctx, c.QueryParam("sid"), did, track != "" || captionTrack != "" || rendition == "audio")
+	// preview: one session of theirs at a time (see preliveAccess), and it
+	// reads as not live to everyone else; its URLs stay self-hosted, a CDN
+	// must not see or cache a preview.
+	ps, err := s.resolveSession(ctx, c.QueryParam("sid"), did, requestClient(c), track != "" || captionTrack != "" || rendition == "audio")
 	if err != nil {
 		return err
 	}
-	if !s.mm.LiveWindowPublished(did) {
-		if !s.cli.WideOpen && ps.Scope != psession.ScopeOwner {
-			return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
+	if !published {
+		if err := s.preliveAccess(c, did, ps.Session); err != nil {
+			return err
 		}
 		live = liveCDN{}
 	}
@@ -157,7 +166,11 @@ func (s *Server) HandleGetLivePlaylist(c echo.Context) error {
 	h := c.Response().Header()
 	h.Set("Content-Type", "application/vnd.apple.mpegurl")
 	// The live media playlist changes as the window slides; never cache it.
-	h.Set("Cache-Control", "no-cache")
+	if published {
+		h.Set("Cache-Control", "no-cache")
+	} else {
+		h.Set("Cache-Control", previewCacheControl)
+	}
 	c.Response().WriteHeader(http.StatusOK)
 	_, err = c.Response().Writer.Write([]byte(body))
 	return err
@@ -211,7 +224,12 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 		return echo.NewHTTPError(http.StatusBadRequest, "seg is required")
 	}
 
-	w := s.mm.GetLiveWindow(did)
+	w, published := s.mm.LiveWindowState(did)
+	if !published && sid != "" {
+		if done, err := s.forwardPrelive(c, did, "place.stream.playback.getLiveSegment", url.Values{"streamer": {did}, "track": {track}, "seg": {segParam}, "sid": {sid}}); done {
+			return err
+		}
+	}
 	if w == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
 	}
@@ -220,12 +238,14 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	// segments open only to the streamer's own session.
 	var sess psession.Session
 	if sid != "" || requireSession {
-		if sess, err = s.verifySession(ctx, sid, did); err != nil {
+		if sess, err = s.verifySession(ctx, sid, did, requestClient(c)); err != nil {
 			return err
 		}
 	}
-	if !s.mm.LiveWindowPublished(did) && !s.cli.WideOpen && sess.Scope != psession.ScopeOwner {
-		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
+	if !published {
+		if err := s.preliveAccess(c, did, sess); err != nil {
+			return err
+		}
 	}
 
 	// Segment fetches keep the playback session alive in the viewer count
@@ -251,11 +271,14 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 
 	h := c.Response().Header()
 	h.Set("Content-Type", "video/mp4")
-	if isInit {
+	switch {
+	case !published:
+		h.Set("Cache-Control", previewCacheControl)
+	case isInit:
 		// The init can change mid-stream (e.g. a resolution change mints a new
 		// catalog), so don't let it be cached long.
 		h.Set("Cache-Control", "no-cache")
-	} else {
+	default:
 		// A numbered segment's bytes are fixed once minted (signed), so it's
 		// safely immutable for as long as it stays in the window.
 		h.Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -264,6 +287,120 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	// keeps the Content-Type we set above.
 	http.ServeContent(c.Response().Writer, c.Request(), "segment.m4s", time.Time{}, bytes.NewReader(data))
 	return nil
+}
+
+// previewCacheControl is the caching of a pre-live preview, the streamer's
+// own and nobody else's: kept out of shared caches and off disk.
+const previewCacheControl = "private, no-store"
+
+// requestClient is the client address a playback session is checked
+// against: the request's own, or, for a peer node's authenticated forward,
+// the one the peer vouches for in its signed service token.
+func requestClient(c echo.Context) string {
+	if svc := GetServiceAuth(c.Request().Context()); svc != nil && svc.Client != "" {
+		return svc.Client
+	}
+	return sessionClient(c)
+}
+
+// forwardPrelive answers a request for the streamer's pre-live preview that
+// this node has no public window for, by asking the station's latest
+// origin of the stream, and reports whether it did. Only the streamer's own
+// valid owner session, from the client it is bound to and not fetched by a
+// foreign page, is forwarded; the origin verifies it again and claims the
+// preview. A peer's forwarded request is never forwarded again, so a stale
+// origin can't make a loop. The origin's status, body and range headers pass
+// through untouched: 409 PlaybackStartedElsewhere, 206, relative URLs.
+func (s *Server) forwardPrelive(c echo.Context, did, xrpcMethod string, query url.Values) (bool, error) {
+	r := c.Request()
+	ctx := r.Context()
+	sid := query.Get("sid")
+	if !psession.WellFormed(sid) || GetServiceAuth(ctx) != nil || s.foreignPage(r) {
+		return false, nil
+	}
+	client := sessionClient(c)
+	if sess, err := s.verifySession(ctx, sid, did, client); err != nil || sess.Scope != psession.ScopeOwner {
+		return false, nil
+	}
+	origin, err := s.statefulDB.GetLatestBroadcastOriginForStreamer(did)
+	if err != nil {
+		return true, echo.NewHTTPError(http.StatusInternalServerError, "error getting broadcast origin", err)
+	}
+	if origin == nil || origin.ServerDID == s.cli.ServerDID() {
+		return false, nil
+	}
+	req, err := s.serviceRequest(ctx, origin.ServerDID, http.MethodGet, xrpcMethod, query, nil, client)
+	if err != nil {
+		return true, err
+	}
+	for _, name := range []string{"Range", "If-Range"} {
+		if v := r.Header.Get(name); v != "" {
+			req.Header.Set(name, v)
+		}
+	}
+	// The service token and client claim go to the origin only: a redirect
+	// is never followed, whatever the client's policy, and is not an answer.
+	peer := aqhttp.Client
+	peer.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := peer.Do(req)
+	if err != nil {
+		return true, echo.NewHTTPError(http.StatusBadGateway, "error proxying to peer: "+err.Error())
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return true, echo.NewHTTPError(http.StatusBadGateway, "peer redirected a preview request")
+	}
+	h := c.Response().Header()
+	for _, name := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
+		if v := resp.Header.Get(name); v != "" {
+			h.Set(name, v)
+		}
+	}
+	h.Set("Cache-Control", previewCacheControl)
+	c.Response().WriteHeader(resp.StatusCode)
+	_, err = io.Copy(c.Response(), resp.Body)
+	return true, err
+}
+
+// preliveAccess is why a request with sess may not see an unpublished window,
+// or nil: it must be the owner's session, not fetched by another site's page,
+// and the streamer's newest pre-live playback.
+func (s *Server) preliveAccess(c echo.Context, did string, sess psession.Session) error {
+	if s.cli.WideOpen {
+		return nil
+	}
+	if sess.Scope != psession.ScopeOwner || s.foreignPage(c.Request()) {
+		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
+	}
+	if !s.mm.ClaimPrelivePlayback(did, sess.ID, "") {
+		return errPlaybackElsewhere
+	}
+	return nil
+}
+
+// foreignPage reports whether a browser made r on behalf of a page outside
+// this node and loopback (Origin, else Referer). Native players send neither.
+func (s *Server) foreignPage(r *http.Request) bool {
+	page := r.Header.Get("Origin")
+	if page == "" {
+		page = r.Header.Get("Referer")
+	}
+	if page == "" {
+		return false
+	}
+	u, err := url.Parse(page)
+	if err != nil || u.Host == "" {
+		return true
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+		return false
+	}
+	for _, host := range []string{r.Host, s.cli.BroadcasterHost, s.cli.ServerHost} {
+		if host != "" && strings.EqualFold(u.Host, host) {
+			return false
+		}
+	}
+	return true
 }
 
 // --- url builders -------------------------------------------------------

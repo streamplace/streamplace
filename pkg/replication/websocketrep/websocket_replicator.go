@@ -3,6 +3,7 @@ package websocketrep
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,17 +13,21 @@ import (
 	"github.com/gorilla/websocket"
 	glex "github.com/streamplace/glex/runtime"
 	"golang.org/x/sync/errgroup"
+	official "moq.dev/moq"
 	"stream.place/streamplace/pkg/appbsky"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/model"
-	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/moq"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
+	"stream.place/streamplace/pkg/viewlog"
+	"stream.place/streamplace/pkg/vod"
 )
 
 type WebsocketReplicator struct {
@@ -40,17 +45,45 @@ type WebsocketReplicator struct {
 	latestMutex sync.RWMutex
 	group       *errgroup.Group
 	mm          *media.MediaManager
+	// moqCert is the self-signed certificate this node's MoQ listener
+	// serves, whose hash goes into the advertised URL for peers to pin;
+	// nil when the listener has a trusted certificate (or is off).
+	moqCert *moq.SelfSignedCert
+	// MoqTLS is the certificate the MoQ listener serves, as files: set
+	// before Start when --moq-addr is on (see serveMoQ).
+	MoqTLS *moq.TLSFiles
+	// What the MoQ listener serves videos from (see serveVOD): set before
+	// Start, and VOD is refused without the first two. ViewLog may be nil.
+	VODResolver vod.VideoResolver
+	VODStore    blob.Store
+	ViewLog     *viewlog.Writer
+	// pushOrigin is what this node's sessions to --peers publish: the
+	// streams it is ingesting, each announced while in live.
+	pushOrigin *official.OriginProducer
+	liveMu     sync.Mutex
+	live       map[string]*liveStream
+	pushMu     sync.Mutex
+	pushPeers  map[string]PushPeerStatus
+	// pushed counts the sessions currently pushing each streamer here.
+	pushedMu sync.Mutex
+	pushed   map[string]int
 }
 
-func NewWebsocketReplicator(bus *bus.Bus, mod model.Model, mm *media.MediaManager, state *statedb.StatefulDB) *WebsocketReplicator {
+func NewWebsocketReplicator(cli *config.CLI, bus *bus.Bus, mod model.Model, mm *media.MediaManager, state *statedb.StatefulDB, moqCert *moq.SelfSignedCert) *WebsocketReplicator {
 	return &WebsocketReplicator{
 		bus:        bus,
+		cli:        cli,
 		mod:        mod,
 		state:      state,
 		conns:      make(map[string]bool),
 		connsMutex: sync.RWMutex{},
 		latest:     make(map[string]latestOrigin),
 		mm:         mm,
+		moqCert:    moqCert,
+		pushOrigin: official.NewOriginProducer(),
+		live:       map[string]*liveStream{},
+		pushPeers:  map[string]PushPeerStatus{},
+		pushed:     map[string]int{},
 	}
 }
 
@@ -96,8 +129,8 @@ func (r *WebsocketReplicator) latestFor(streamer string) (latestOrigin, bool) {
 }
 
 func (r *WebsocketReplicator) Start(ctx context.Context, cli *config.CLI) error {
-	r.cli = cli
 	_ = r.getMyWebsocketURL() // panic check
+	_ = r.getMyMoqURL()       // panic check
 	r.group, ctx = errgroup.WithContext(ctx)
 	if r.state != nil {
 		r.group.Go(func() error {
@@ -105,7 +138,43 @@ func (r *WebsocketReplicator) Start(ctx context.Context, cli *config.CLI) error 
 			return nil
 		})
 	}
-	return r.startBusSubscribe(ctx)
+	if cli.MoqAddr != "" {
+		r.group.Go(func() error {
+			return r.serveMoQ(ctx)
+		})
+	}
+	if len(cli.Peers) > 0 {
+		// What this node is ingesting, for the peers it pushes to: every
+		// validated segment, like the director sees them.
+		r.group.Go(func() error {
+			segments := r.mm.NewSegment()
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case not := <-segments:
+					_ = r.SendSegment(ctx, not)
+				case <-ticker.C:
+					r.expireLive()
+				}
+			}
+		})
+		for _, peer := range cli.Peers {
+			r.group.Go(func() error {
+				r.push(ctx, peer)
+				return nil
+			})
+		}
+	}
+	// Wait on the group rather than returning startBusSubscribe's error: a
+	// failed listener cancels ctx, and its error, not that cancellation,
+	// is why the replicator stopped.
+	r.group.Go(func() error {
+		return r.startBusSubscribe(ctx)
+	})
+	return r.group.Wait()
 }
 
 // pollOrigins learns about origins from the station's shared statedb rather
@@ -152,20 +221,25 @@ func (r *WebsocketReplicator) originViewForRow(row statedb.BroadcastOrigin) *pla
 	}
 	u.RawQuery = url.Values{"streamer": []string{row.StreamerRepoDID}}.Encode()
 	wsURL := u.String()
+	origin := &placestream.BroadcastOrigin{
+		Streamer:     row.StreamerRepoDID,
+		Server:       row.ServerDID,
+		WebsocketURL: &wsURL,
+		UpdatedAt:    row.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+	if row.MoqURL != "" {
+		origin.MoqURL = &row.MoqURL
+	}
 	return &placestream.BroadcastDefs_BroadcastOriginView{
 		Author: appbsky.ActorDefs_ProfileViewBasic{Did: row.StreamerRepoDID},
-		Record: &glex.LexiconTypeDecoder{Val: &placestream.BroadcastOrigin{
-			Streamer:     row.StreamerRepoDID,
-			Server:       row.ServerDID,
-			WebsocketURL: &wsURL,
-			UpdatedAt:    row.UpdatedAt.UTC().Format(time.RFC3339),
-		}},
+		Record: &glex.LexiconTypeDecoder{Val: origin},
 	}
 }
 
 func (r *WebsocketReplicator) startBusSubscribe(ctx context.Context) error {
 	// start subscription first so we're buffering new origins
 	busCh := r.bus.Subscribe("")
+	defer r.bus.Unsubscribe("", busCh)
 	originViews, err := r.mod.GetRecentBroadcastOrigins(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get recent broadcast origins: %w", err)
@@ -260,7 +334,7 @@ func (r *WebsocketReplicator) pull(ctx context.Context, streamer string) {
 		}
 		attempts++
 		started := time.Now()
-		err := r.openWebsocket(ctx, latest.view)
+		err := r.open(ctx, latest.view)
 		if ctx.Err() != nil {
 			return
 		}
@@ -290,13 +364,81 @@ func (r *WebsocketReplicator) pull(ctx context.Context, streamer string) {
 	}
 }
 
-// openWebsocket dials the origin and feeds its segments through validation
-// until the connection ends; it always returns an error saying why.
-func (r *WebsocketReplicator) openWebsocket(ctx context.Context, view *placestream.BroadcastDefs_BroadcastOriginView) error {
+// open pulls from the origin over MoQ when it advertises a MoQ URL, else
+// over its websocket, until the connection ends or no source segment has
+// arrived for the stream session timeout; it always returns an error saying
+// why. An origin whose MoQ listener cannot be reached, its UDP port blocked
+// where its HTTP ports are not, is pulled over its websocket as before MoQ.
+func (r *WebsocketReplicator) open(ctx context.Context, view *placestream.BroadcastDefs_BroadcastOriginView) error {
 	origin, ok := view.Record.Val.(*placestream.BroadcastOrigin)
 	if !ok {
 		return fmt.Errorf("record is not a BroadcastOrigin")
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(r.cli.StreamSessionTimeout, func() { cancel(errPullStalled) })
+	defer stall.Stop()
+	progress := func() { stall.Reset(r.cli.StreamSessionTimeout) }
+	var err error
+	if origin.MoqURL != nil {
+		err = r.openMoq(ctx, origin, progress)
+		if errors.Is(err, errMoqUnreachable) {
+			log.Warn(ctx, "syndication: origin's moq listener is unreachable, pulling over websocket", "error", err)
+		}
+	}
+	if origin.MoqURL == nil || errors.Is(err, errMoqUnreachable) {
+		err = r.openWebsocket(ctx, origin, progress)
+	}
+	if errors.Is(context.Cause(ctx), errPullStalled) {
+		return fmt.Errorf("%w: %w", errPullStalled, err)
+	}
+	return err
+}
+
+// errPullStalled ends a pull that is connected but delivering nothing, so it redials.
+var errPullStalled = errors.New("no source segment for the stream session timeout")
+
+// openMoq requests the streamer's broadcast from the origin over Media over
+// QUIC and feeds it through the same validation as openWebsocket, calling
+// progress after each source segment.
+func (r *WebsocketReplicator) openMoq(ctx context.Context, origin *placestream.BroadcastOrigin, progress func()) error {
+	client, err := r.dialMoq(ctx, *origin.MoqURL, nil)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	broadcast, err := requestMoqBroadcast(ctx, client, origin.Streamer)
+	if err != nil {
+		spmetrics.ReplicationConnectErrorsTotal.Inc()
+		return fmt.Errorf("could not request broadcast: %w", err)
+	}
+	log.Log(ctx, "syndication: connected to origin (moq)", "origin", *origin.MoqURL)
+	return r.consume(ctx, broadcast, origin.Streamer, progress)
+}
+
+// feedRenditions folds a rendition addendum the origin minted into this
+// node's live window and playback bus, once its signatures check out.
+func (r *WebsocketReplicator) feedRenditions(ctx context.Context, streamer string, addendum []byte) error {
+	// Renditions are taken only when every track is signed by a trusted
+	// transcoder; an untrusted one is dropped, an invalid signature ends the pull.
+	if err := r.mm.ValidateReplicatedRenditions(ctx, addendum, streamer); err != nil {
+		if errors.Is(err, media.ErrUntrustedTranscoder) {
+			log.Debug(ctx, "dropping renditions from an untrusted transcoder", "streamer", streamer, "error", err)
+			return nil
+		}
+		return fmt.Errorf("rendition addendum failed verification: %w", err)
+	}
+	// Only public streams are syndicated, so the ordering check that
+	// wants the start time does not apply here.
+	r.mm.FeedLiveRenditions(context.WithoutCancel(ctx), streamer, addendum, time.Time{}, true)
+	// And onto this node's bus for WebRTC viewers who pick a rendition here.
+	return r.mm.PublishRenditionsForPlayback(context.WithoutCancel(ctx), streamer, addendum, true)
+}
+
+// openWebsocket dials the origin and feeds its segments through validation,
+// calling progress after each source segment, until the connection ends; it
+// always returns an error saying why.
+func (r *WebsocketReplicator) openWebsocket(ctx context.Context, origin *placestream.BroadcastOrigin, progress func()) error {
 	if origin.WebsocketURL == nil {
 		return fmt.Errorf("origin has no websocket URL")
 	}
@@ -347,26 +489,16 @@ func (r *WebsocketReplicator) openWebsocket(ctx context.Context, view *placestre
 		}
 		log.Debug(ctx, "received message", "type", typ, "length", len(msg))
 		if addendum, ok := media.UnframeRenditions(msg); ok {
-			// Rendition tracks the origin minted for this stream: checked
-			// (every track is a signed transcoded asset) and folded into
-			// our live window as HLS variants. Not a segment, so not
-			// validated or archived as one.
-			if _, err := muxl.RunMuxlVerify(context.Background(), bytes.NewReader(addendum)); err != nil {
-				log.Warn(ctx, "syndication: rendition addendum failed verification, dropped", "error", err)
-				continue
+			if err := r.feedRenditions(ctx, origin.Streamer, addendum); err != nil {
+				log.Warn(ctx, "syndication: rendition addendum dropped", "error", err)
 			}
-			// Only public streams are syndicated, so the ordering check that
-			// wants the start time does not apply here.
-			r.mm.FeedLiveRenditions(context.WithoutCancel(ctx), origin.Streamer, addendum, time.Time{}, true)
-			// And onto this node's bus for WebRTC viewers who pick a
-			// rendition here.
-			r.mm.PublishRenditionsForPlayback(context.WithoutCancel(ctx), origin.Streamer, addendum, true)
 			continue
 		}
 		err = r.mm.ValidateMP4(context.Background(), bytes.NewReader(msg), false)
 		if err != nil {
 			return fmt.Errorf("could not validate segment: %w", err)
 		}
+		progress()
 	}
 }
 
@@ -392,8 +524,15 @@ func (r *WebsocketReplicator) removeConnection(origin string) {
 	delete(r.conns, origin)
 }
 
-// we're pull-based, nothing to do here
+// SendSegment notes a stream this node is ingesting, for the peers it
+// pushes to; replication itself is pull-based. The stream is announced on
+// its first segment: the tracks a peer then asks for are fed from the bus,
+// which hands a subscriber that arrives before the director publishes the
+// segment everything from then on.
 func (r *WebsocketReplicator) SendSegment(ctx context.Context, seg *media.NewSegmentNotification) error {
+	if seg.Local {
+		r.touchLive(ctx, seg.Segment.RepoDID)
+	}
 	return nil
 }
 
@@ -406,7 +545,16 @@ func (r *WebsocketReplicator) BuildOriginRecord(origin *placestream.BroadcastOri
 
 	urlStr := u.String()
 	origin.WebsocketURL = &urlStr
+	if moqURL := r.getMyMoqURL(); moqURL != "" {
+		origin.MoqURL = &moqURL
+	}
 	return nil
+}
+
+// getMyMoqURL is the moqt:// URL peers reach this node's MoQ listener at;
+// "" with no listener.
+func (r *WebsocketReplicator) getMyMoqURL() string {
+	return AdvertisedMoqURL(r.cli, r.moqCert)
 }
 
 func (r *WebsocketReplicator) getMyWebsocketURL() *url.URL {

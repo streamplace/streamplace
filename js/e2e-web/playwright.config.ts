@@ -16,6 +16,7 @@ const SERVER_URL = process.env.SERVER_URL;
 // SPKI hash.
 const E2E_PROXY_URL = process.env.E2E_PROXY_URL;
 const E2E_TLS_SPKI = process.env.E2E_TLS_SPKI;
+const pollStartMs = Number(process.env.E2E_POLL_START_MS ?? 100);
 
 export default defineConfig({
   testDir: "./flows",
@@ -33,7 +34,14 @@ export default defineConfig({
     ? [["list"], ["html", { open: "never" }]]
     : [["list"]],
   timeout: 90_000,
-  expect: { timeout: 30_000 },
+  expect: {
+    timeout: 30_000,
+    toPass: {
+      intervals: Array.from({ length: 7 }, (_, i) =>
+        Math.min(1000, pollStartMs * 2 ** i),
+      ),
+    },
+  },
   use: {
     baseURL: SERVER_URL,
     storageState: STORAGE_STATE,
@@ -63,11 +71,12 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
     },
-    // Firefox runs only the flows that cover a Firefox-specific bug, and none
-    // that log in: the harness's certificate pinning above is a Chromium flag.
+    // Firefox covers browser-specific behavior and the bare web bootstrap, and
+    // WebRTC playback over AV1: its Playwright build has no H.264.
+    // No login flows: the harness's certificate pinning above is a Chromium flag.
     {
       name: "firefox",
-      testMatch: /chat-wheel-scroll\.spec\.ts$/,
+      testMatch: /(?:chat-wheel-scroll|bootstrap|av1)\.spec\.ts$/,
       use: {
         ...devices["Desktop Firefox"],
         // the launch flags above are Chromium's

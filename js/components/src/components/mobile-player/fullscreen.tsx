@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { View as RNView } from "react-native";
+import type { ViewInstance } from "react-native";
 import {
   DanmuOverlay,
   getFirstPlayerID,
@@ -12,8 +12,12 @@ import {
 } from "../..";
 import { View } from "../../components/ui";
 import { CaptionOverlay } from "../captions/caption-overlay";
+import { usePlaybackSession } from "./playback-session";
 import { AudioOnlyOverlay } from "./ui/audio-only-overlay";
+import { PlaybackElsewhereOverlay } from "./ui/playback-elsewhere";
+import { PlayerContextMenu } from "./ui/player-context-menu";
 import Video from "./video";
+import { HostedVideo } from "./video-host";
 import VideoRetry from "./video-retry";
 
 export function Fullscreen(props: {
@@ -26,8 +30,6 @@ export function Fullscreen(props: {
   const protocol = usePlayerStore((x) => x.protocol, playerId);
   const fullscreen = usePlayerStore((x) => x.fullscreen, playerId);
   const setFullscreen = usePlayerStore((x) => x.setFullscreen, playerId);
-  const setSrc = usePlayerStore((x) => x.setSrc);
-  const setAutoplayFailed = usePlayerStore((x) => x.setAutoplayFailed);
 
   const danmuEnabled = useDanmuEnabled();
   const danmuOpacity = useDanmuOpacity();
@@ -35,7 +37,7 @@ export function Fullscreen(props: {
   const danmuLaneCount = useDanmuLaneCount();
   const danmuMaxMessages = useDanmuMaxMessages();
 
-  const divRef = useRef<RNView>(null);
+  const divRef = useRef<ViewInstance>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   // iPhone Safari has no Element.requestFullscreen, only the video
   // element's own webkitEnterFullscreen; the store holds that element.
@@ -47,11 +49,6 @@ export function Fullscreen(props: {
     }
     return null;
   };
-
-  useEffect(() => {
-    setSrc(props.src);
-    setAutoplayFailed(false);
-  }, [props.src]);
 
   useEffect(() => {
     if (!divRef.current) {
@@ -116,7 +113,6 @@ export function Fullscreen(props: {
       v.removeEventListener("webkitbeginfullscreen", began);
       v.removeEventListener("webkitendfullscreen", ended);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeVideoRef, props.src]);
 
   return (
@@ -124,12 +120,15 @@ export function Fullscreen(props: {
       ref={divRef}
       style={{ width: "100%", height: "100%", overflow: "hidden" }}
     >
-      <VideoRetry>
-        <Video
-          objectFit={props.objectFit}
-          pictureInPictureEnabled={props.pictureInPictureEnabled}
-        />
-      </VideoRetry>
+      <HostedVideo>
+        <VideoSource src={props.src} />
+        <VideoRetry>
+          <Video
+            objectFit={props.objectFit}
+            pictureInPictureEnabled={props.pictureInPictureEnabled}
+          />
+        </VideoRetry>
+      </HostedVideo>
       <AudioOnlyOverlay />
       <DanmuOverlay
         enabled={danmuEnabled}
@@ -140,6 +139,23 @@ export function Fullscreen(props: {
       />
       <CaptionOverlay />
       {props.children}
+      <PlaybackElsewhereOverlay />
+      <PlayerContextMenu containerRef={divRef} />
     </View>
   );
+}
+
+// Hosted with the video, so a layout change that remounts this Fullscreen
+// doesn't reset the video's state: its source (the streamer's playback
+// session is part of the URL), or a failed autoplay, which the surviving
+// video doesn't retry and only the play button can recover from.
+function VideoSource(props: { src: string }) {
+  const setSrc = usePlayerStore((x) => x.setSrc);
+  const setAutoplayFailed = usePlayerStore((x) => x.setAutoplayFailed);
+  useEffect(() => {
+    setSrc(props.src);
+    setAutoplayFailed(false);
+  }, [props.src]);
+  usePlaybackSession(props.src);
+  return null;
 }

@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
-	"github.com/go-gst/go-gst/gst"
-	"github.com/go-gst/go-gst/gst/app"
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"github.com/gorilla/websocket"
 	"github.com/julienschmidt/httprouter"
 	"github.com/mr-tron/base58"
@@ -84,7 +84,7 @@ func (e *captionEngine) Transcribe(ctx context.Context, _ []float32, _ stt.Optio
 
 func newCaptionNode(t *testing.T, ctx context.Context, name string) *captionNode {
 	t.Helper()
-	cli := &config.CLI{WideOpen: true, Captions: true, CaptionsMasterDelay: time.Second, DataDir: t.TempDir(), BroadcasterHost: name + ".example", ServerHost: name + ".example", Syndicate: []string{"*"}}
+	cli := &config.CLI{WideOpen: true, Captions: true, CaptionsMasterDelay: time.Second, StreamSessionTimeout: time.Minute, DataDir: t.TempDir(), BroadcasterHost: name + ".example", ServerHost: name + ".example", Syndicate: []string{"*"}}
 	mod, err := model.MakeDB(":memory:")
 	require.NoError(t, err)
 	ldb, err := localdb.MakeDB(":memory:")
@@ -114,16 +114,15 @@ func newCaptionNode(t *testing.T, ctx context.Context, name string) *captionNode
 func captionMedia(t *testing.T, ctx context.Context) []byte {
 	t.Helper()
 	gstinit.InitGST()
-	pipeline, err := gst.NewPipelineFromString("videotestsrc num-buffers=180 ! video/x-raw,width=160,height=120,framerate=30/1 ! x264enc key-int-max=30 tune=zerolatency speed-preset=ultrafast ! h264parse ! mp4mux name=mux fragment-duration=100 ! appsink name=sink sync=false audiotestsrc num-buffers=300 samplesperbuffer=960 ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! opusenc ! opusparse ! mux.")
+	launched, err := gst.ParseLaunch("videotestsrc num-buffers=180 ! video/x-raw,width=160,height=120,framerate=30/1 ! x264enc key-int-max=30 tune=zerolatency speed-preset=ultrafast ! h264parse ! mp4mux name=mux fragment-duration=100 ! appsink name=sink sync=false audiotestsrc num-buffers=300 samplesperbuffer=960 ! audio/x-raw,rate=48000,channels=1 ! audioconvert ! opusenc ! opusparse ! mux.")
 	require.NoError(t, err)
-	sink, err := pipeline.GetElementByName("sink")
-	require.NoError(t, err)
+	pipeline := launched.(gst.Pipeline)
 	var data bytes.Buffer
-	app.SinkFromElement(sink).SetCallbacks(&app.SinkCallbacks{NewSampleFunc: media.WriterNewSample(ctx, &data)})
+	pipeline.GetByName("sink").(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{NewSample: media.WriterNewSample(ctx, &data)})
 	done := make(chan error, 1)
 	go func() { done <- media.HandleBusMessages(ctx, pipeline) }()
-	require.NoError(t, pipeline.SetState(gst.StatePlaying))
-	defer func() { _ = pipeline.SetState(gst.StateNull) }()
+	require.NotEqual(t, gst.StateChangeFailure, pipeline.SetState(gst.StatePlaying))
+	defer pipeline.BlockSetState(gst.StateNull, gst.ClockTimeNone)
 	select {
 	case err := <-done:
 		require.NoError(t, err)
@@ -138,7 +137,7 @@ func captionSigner(t *testing.T, ctx context.Context, origin *captionNode, canon
 	priv, pub, err := spkey.GenerateStreamKey()
 	require.NoError(t, err)
 	did := pub.DIDKey()
-	require.NoError(t, origin.mod.UpdateSigningKey(&model.SigningKey{DID: did, RepoDID: did, RKey: "captions"}))
+	require.NoError(t, origin.mod.UpdateSigningKey(&model.SigningKey{URI: "at://" + did + "/place.stream.key/captions", DID: did, RepoDID: did, CreatedAt: time.Now()}))
 	signer, err := spkey.KeyToSigner(priv)
 	require.NoError(t, err)
 	ms, err := media.MakeMediaSigner(ctx, origin.cli, did, signer, origin.mod)
@@ -205,7 +204,7 @@ func syndicateCaptionStream(t *testing.T, ctx context.Context, relay, origin *ca
 	record := placestream.BroadcastOrigin{Streamer: did, Server: origin.cli.ServerDID(), WebsocketURL: &wsURL, UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 	uri := syntax.ATURI(fmt.Sprintf("at://%s/place.stream.broadcast.origin/%s::%s", did, did, record.Server))
 	require.NoError(t, relay.mod.UpdateBroadcastOrigin(ctx, record, uri))
-	r := websocketrep.NewWebsocketReplicator(relay.bus, relay.mod, relay.mm, nil)
+	r := websocketrep.NewWebsocketReplicator(relay.cli, relay.bus, relay.mod, relay.mm, nil, nil)
 	done := make(chan error, 1)
 	go func() { done <- r.Start(ctx, relay.cli) }()
 	t.Cleanup(func() { relay.mm.EndCaptionSession(did) })

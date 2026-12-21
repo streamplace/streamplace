@@ -1,15 +1,15 @@
+import {
+  createTeleportCommands,
+  formatHandle,
+  handleSlashCommand,
+} from "@streamplace/core";
 import Graphemer from "graphemer";
 import { AtSignIcon, ExternalLink, X } from "lucide-react-native";
 import { env } from "process";
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, Pressable, TextInput } from "react-native";
+import { Platform, Pressable, TextInputInstance } from "react-native";
 import { ChatMessageViewHydrated } from "streamplace";
 import { Button, Loader, Text, toast, useTheme, View } from "../../";
-import { handleSlashCommand } from "../../lib/slash-commands";
-import {
-  createTeleport,
-  registerTeleportCommand,
-} from "../../lib/slash-commands/teleport";
 import { StreamNotifications } from "../../lib/stream-notifications";
 import { SystemMessages } from "../../lib/system-messages";
 import {
@@ -19,6 +19,8 @@ import {
   h,
   layout,
   mb,
+  opacity,
+  p,
   pl,
   pr,
   py,
@@ -110,24 +112,33 @@ export function ChatBox({
   const addSystemMessage = useAddSystemMessage();
   const replyTo = useReplyToMessage();
   const setReplyToMessage = useSetReplyToMessage();
-  const textAreaRef = useRef<TextInput>(null);
+  const textAreaRef = useRef<TextInputInstance>(null);
+  const autocorrectFocusRef = useRef<TextInputInstance>(null);
+  const submitAfterEditing = useRef(false);
 
   const pdsAgent = usePDSAgent();
   const userDID = useDID();
+  const canSend = !submitting && !!pdsAgent && !!userDID && !!profile;
   const setActiveTeleportUri = useLivestreamStore(
     (state) => state.setActiveTeleportUri,
   );
 
-  useEffect(() => {
-    if (pdsAgent && userDID) {
-      registerTeleportCommand(
-        pdsAgent,
-        userDID,
-        () => (linfo ? { uri: linfo.uri, cid: linfo.cid } : null),
-        setActiveTeleportUri,
-        () => setShowTeleportModal(true),
-      );
-    }
+  const commands = useMemo(() => {
+    if (!pdsAgent || !userDID) return [];
+    return createTeleportCommands(
+      pdsAgent,
+      userDID,
+      () =>
+        linfo && !linfo.record.endedAt
+          ? {
+              uri: linfo.uri,
+              cid: linfo.cid,
+              streamerDid: linfo.author.did,
+            }
+          : null,
+      setActiveTeleportUri,
+      () => setShowTeleportModal(true),
+    );
   }, [pdsAgent, userDID, linfo, setActiveTeleportUri]);
 
   const authors = useMemo(() => {
@@ -135,23 +146,14 @@ export function ChatBox({
     return chat.reduce((acc, msg) => {
       // our fake system user "did"
       if (msg.author.did === "did:sys:system") return acc;
-      if (acc.has(msg.author.handle)) return acc;
-      acc.set(msg.author.handle, msg.chatProfile);
+      // without a verified handle (formatHandle falls back to the DID) an
+      // author can't be @-mentioned
+      const handle = formatHandle(msg.author);
+      if (handle === msg.author.did || acc.has(handle)) return acc;
+      acc.set(handle, msg.chatProfile);
       return acc;
     }, new Map<string, ChatMessageViewHydrated["chatProfile"]>());
   }, [chat]);
-
-  useEffect(() => {
-    if (pdsAgent && linfo?.author?.did && pdsAgent.did === linfo.author.did) {
-      registerTeleportCommand(
-        pdsAgent,
-        pdsAgent.did,
-        () => (linfo ? { uri: linfo.uri, cid: linfo.cid } : null),
-        setActiveTeleportUri,
-        () => setShowTeleportModal(true),
-      );
-    }
-  }, [pdsAgent, linfo, setActiveTeleportUri]);
 
   const handleMentionSelect = (handle: string) => {
     const beforeAt = message.slice(0, message.lastIndexOf("@"));
@@ -170,26 +172,6 @@ export function ChatBox({
       setMessage(message + `:${emoji.name}: `);
     }
     setShowEmojiSuggestions(false);
-  };
-
-  const handleTeleportSubmit = async (
-    targetHandle: string,
-    countdownSeconds: number,
-  ) => {
-    if (!pdsAgent || !userDID) return;
-
-    const result = await createTeleport(
-      pdsAgent,
-      userDID,
-      targetHandle,
-      countdownSeconds,
-      linfo ? { uri: linfo.uri, cid: linfo.cid } : undefined,
-      setActiveTeleportUri,
-    );
-
-    if (!result.success && result.error) {
-      SystemMessages.commandError(result.error);
-    }
   };
 
   const updateSuggestions = (text: string) => {
@@ -328,9 +310,9 @@ export function ChatBox({
     }
   };
 
-  const submit = async () => {
-    if (!message.trim()) return;
-    if (graphemer.countGraphemes(message) > 300) {
+  const submit = async (messageText = message) => {
+    if (!canSend || !messageText.trim()) return;
+    if (graphemer.countGraphemes(messageText) > 300) {
       toast.show(
         "Message too long",
         "Please limit your message to 300 characters.",
@@ -342,12 +324,12 @@ export function ChatBox({
       return;
     }
 
-    const messageText = message;
+    textAreaRef.current?.clear();
     setMessage("");
     setReplyToMessage(null);
 
     if (messageText.startsWith("/")) {
-      const result = await handleSlashCommand(messageText);
+      const result = await handleSlashCommand(messageText, commands);
       if (result.handled) {
         if (result.error) {
           console.error("Slash command error:", result.error);
@@ -359,7 +341,7 @@ export function ChatBox({
     setSubmitting(true);
 
     try {
-      const result = await handleSlashCommand(messageText);
+      const result = await handleSlashCommand(messageText, commands);
 
       if (result.handled) {
         if (result.error) {
@@ -388,6 +370,24 @@ export function ChatBox({
       });
     }
   };
+
+  const requestSubmit = () => {
+    if (submitAfterEditing.current) return;
+    if (
+      Platform.OS === "ios" &&
+      textAreaRef.current?.isFocused() &&
+      autocorrectFocusRef.current
+    ) {
+      // Transfer the responder instead of blurring into a no-input state.
+      // UIKit commits the correction, while another text input keeps its
+      // keyboard active. The final text still comes from onEndEditing.
+      submitAfterEditing.current = true;
+      autocorrectFocusRef.current.focus();
+      textAreaRef.current.focus();
+      return;
+    }
+    submit();
+  };
   useEffect(() => {
     if (replyTo && textAreaRef.current) {
       textAreaRef.current.focus();
@@ -396,11 +396,22 @@ export function ChatBox({
 
   return (
     <View style={[layout.flex.column, flex.shrink[1], gap.all[2]]}>
-      <TeleportModal
-        open={showTeleportModal}
-        onOpenChange={setShowTeleportModal}
-        onSubmit={handleTeleportSubmit}
-      />
+      {showTeleportModal && (
+        <TeleportModal onClose={() => setShowTeleportModal(false)} />
+      )}
+      {Platform.OS === "ios" && (
+        <Textarea
+          ref={autocorrectFocusRef}
+          testID="chat-autocorrect-focus"
+          accessible={false}
+          accessibilityElementsHidden
+          multiline={false}
+          numberOfLines={1}
+          enterKeyHint="send"
+          submitBehavior="submit"
+          style={[layout.position.absolute, w[0], h[0], p[0], opacity[0]]}
+        />
+      )}
       {replyTo && (
         <View
           testID="chat-reply-preview"
@@ -484,7 +495,16 @@ export function ChatBox({
             enterKeyHint="send"
             onSubmitEditing={(e) => {
               e.preventDefault();
-              submit();
+              if (Platform.OS === "ios") {
+                requestSubmit();
+              } else {
+                submit(e.nativeEvent.text);
+              }
+            }}
+            onEndEditing={(e) => {
+              if (!submitAfterEditing.current) return;
+              submitAfterEditing.current = false;
+              submit(e.nativeEvent.text);
             }}
             multiline={false}
             onChangeText={(text) => {
@@ -492,6 +512,9 @@ export function ChatBox({
               updateSuggestions(text);
             }}
             onKeyPress={(k) => {
+              // Native Return is handled only by onSubmitEditing.
+              // Web needs these shortcuts.
+              if (Platform.OS !== "web") return;
               if (k.nativeEvent.key === "Enter") {
                 if (showSuggestions) {
                   k.preventDefault();
@@ -573,18 +596,19 @@ export function ChatBox({
                     },
                   ]
             }
-            // "submit" won't blur on enter
+            // iOS explicitly ends editing to commit autocorrection before send.
             submitBehavior="submit"
             placeholder="Type a message..."
           />
         </View>
         <View>
           <Button
-            disabled={submitting}
+            testID="chat-send"
+            disabled={!canSend}
             variant="secondary"
             width="min"
             style={{ borderRadius: theme.borderRadius.md, height: 43 }}
-            onPress={submit}
+            onPress={requestSubmit}
           >
             {submitting ? <Loader /> : "Send"}
           </Button>
@@ -628,7 +652,7 @@ export function ChatBox({
                 StreamNotifications.teleport({
                   targetHandle: "test.bsky.social",
                   targetDID: "did:plc:test",
-                  countdown: 30,
+                  startsAt: Date.now() + 30_000,
                   canCancel: true,
                   onDismiss: (reason) =>
                     console.log("teleport dismissed:", reason),

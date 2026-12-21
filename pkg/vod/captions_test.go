@@ -78,7 +78,7 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 	ch = make(chan *upstream.Event, 32)
 	go func() { errs <- eng.UnwrapEvents(ctx, bytes.NewReader(joined), ch); close(ch) }()
 	for ev := range ch {
-		require.NoError(t, mb.Observe(ev))
+		require.NoError(t, mb.Observe(ev, sortedTrackIDs(ev)))
 	}
 	require.NoError(t, <-errs)
 	meta := mb.Finalize(cid, int64(len(joined)))

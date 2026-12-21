@@ -174,10 +174,9 @@ The proof cue lasts four seconds and is pushed again after track selection,
 so the overlay assertion exercises its actual media-timed interval. Readiness
 retries wait in the open track menu for the mastered human track to appear
 before selecting it; unexpected API errors still fail immediately.
-The player's controls normally fade three seconds after a tap, and on an
-emulator Maestro takes longer than that to find and tap a control after
-revealing it, so e2e builds (`make android-e2e`) keep them up and the flow taps
-them directly.
+The player's controls fade after a few seconds, so the flow reaches them
+through `setup/tap-player-control.yaml`, which taps the video to reveal them
+first when they're hidden.
 `logged-out/profile-pronouns.yaml` is shared by iOS and Android. It writes padded
 pronouns to the harness account's real Bluesky profile and checks trimmed
 streamer metadata before and after expanding stream info. Its completion hook

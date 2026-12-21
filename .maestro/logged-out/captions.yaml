@@ -11,13 +11,16 @@ appId: ${APP_ID}
     visible:
       text: ".*e2e test stream.*"
     timeout: 30000
-# e2e builds keep the player's controls up, so they are tapped directly.
-- tapOn:
-    id: "player-cc-menu-button"
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-menu-button"
 - tapOn:
     id: "player-cc-track-off"
-- tapOn:
-    id: "player-cc-menu-button"
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-menu-button"
 - retry:
     maxRetries: 3
     commands:
@@ -52,8 +55,10 @@ appId: ${APP_ID}
 - assertVisible:
     id: "caption-overlay-text"
 - takeScreenshot: caption-visible
-- tapOn:
-    id: "player-cc-button"
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-button"
 - assertVisible:
     id: "player-cc-button"
     checked: false

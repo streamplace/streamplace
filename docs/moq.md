@@ -78,7 +78,11 @@ or anything that is not MUXL, ends the session. So does a catalog listing
 more than `--moq-max-tracks` tracks (default 32) or a group over
 `--moq-max-group-mb` (default 16 MiB): a subscriber buffers a whole group
 before it can verify it, so these bound what one peer's stream can make a
-node hold. Either is off at 0.
+node hold. Either is off at 0. Every origin a node feeds (the broadcasts
+it serves, its pushes, and each peer session's) caches at most
+`--moq-cache-mb` (default 256 MiB), dropping the oldest groups past it: a
+broadcast cache keeps every group until the broadcast ends otherwise, so a
+stream served for days grows without bound.
 
 A node's listener advertises one route covering every path and serves a
 broadcast when a peer requests it: a request for a stream that is not live

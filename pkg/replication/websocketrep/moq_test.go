@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,6 +230,53 @@ func TestMoqServesAV1(t *testing.T) {
 	cmaf, ok := video.Container.(official.ContainerCmaf)
 	require.True(t, ok, "AV1 is a CMAF track")
 	require.Contains(t, string(cmaf.Init), "av1C")
+}
+
+// A broadcast the listener serves keeps at most --moq-cache-mb of groups,
+// however long the stream runs and whether or not anyone reads it.
+func TestMoqServedCacheIsBounded(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	segments := signedSegments(t, ctx, "h264-opus-frag.mp4")
+	b := bus.NewBus()
+	r := &WebsocketReplicator{bus: b, cli: &config.CLI{MoqCacheMB: 8}}
+	client, _ := listenMoq(t, ctx, r)
+	const streamer = "did:plc:live"
+	b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: segments[0], Published: true})
+	broadcast, err := requestMoqBroadcast(ctx, client, streamer)
+	require.NoError(t, err)
+	_, err = broadcast.Catalog(ctx)
+	require.NoError(t, err)
+
+	before := residentBytes(t)
+	written := 0
+	for i := range 1500 {
+		seg := segments[1+i%(len(segments)-1)]
+		b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: seg, Published: true})
+		written += len(seg)
+		time.Sleep(5 * time.Millisecond) // the bus drops what the serve hasn't taken
+	}
+	grew := residentBytes(t) - before
+	require.Less(t, grew, written/2, "served %d MiB, resident grew %d MiB", written>>20, grew>>20)
+}
+
+// residentBytes is this process's resident memory once Go has returned what
+// it can, so what remains growing is native: the MoQ cache.
+func residentBytes(t *testing.T) int {
+	t.Helper()
+	runtime.GC()
+	debug.FreeOSMemory()
+	status, err := os.ReadFile("/proc/self/status")
+	require.NoError(t, err)
+	for line := range strings.Lines(string(status)) {
+		if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "VmRSS:" {
+			kb, err := strconv.Atoi(fields[1])
+			require.NoError(t, err)
+			return kb << 10
+		}
+	}
+	t.Fatal("no VmRSS in /proc/self/status")
+	return 0
 }
 
 // A peer's group is refused once it grows past --moq-max-group-mb, before

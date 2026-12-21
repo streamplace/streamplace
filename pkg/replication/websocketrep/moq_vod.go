@@ -3,6 +3,7 @@ package websocketrep
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,7 +20,7 @@ var vodIdleTimeout = 5 * time.Minute
 // serveVOD serves one viewer's video at vod/<did>/<rkey>/<sid> (see
 // docs/vod-instant-start.md): a track per MUXL track, requested by name,
 // whose group i is segment i's bytes, read from the blob store when fetched.
-func (r *WebsocketReplicator) serveVOD(ctx context.Context, req *official.BroadcastRequest, parts []string) {
+func (r *WebsocketReplicator) serveVOD(ctx context.Context, req *official.BroadcastRequest, parts []string, served *official.OriginProducer) {
 	if len(parts) != 4 || r.VODResolver == nil || r.VODStore == nil {
 		_ = req.Reject(404)
 		return
@@ -29,7 +30,7 @@ func (r *WebsocketReplicator) serveVOD(ctx context.Context, req *official.Broadc
 		_ = req.Reject(404)
 		return
 	}
-	broadcast, err := official.NewBroadcastProducer()
+	broadcast, err := served.CreateBroadcast(strings.Join(parts, "/"))
 	if err != nil {
 		_ = req.Reject(500)
 		return

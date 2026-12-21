@@ -19,6 +19,10 @@ import (
 // dropped (a main outage longer than this loses the oldest tail, loudly).
 const workerFrameBuffer = 600
 
+// Leave time for the worker to buffer instead of tripping its no-output watchdog
+// when main is stuck validating a previous segment.
+const workerWriteTimeout = 5 * time.Second
+
 // workerDrainGrace bounds how long a worker lingers after its stream ends waiting
 // for main to drain the buffer. Generous enough for a main restart/upgrade; an
 // orphaned worker (main never returns) exits after it.
@@ -71,10 +75,12 @@ func (s *frameServer) push(typ ingestframe.Type, payload []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.w != nil {
+		_ = s.conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
 		if err := s.w.WriteFrame(typ, payload); err == nil {
 			return
 		}
-		// Client gone; drop it and buffer this frame instead.
+		// A partial frame cannot be resumed on the same connection.
+		s.conn.Close()
 		s.conn, s.w = nil, nil
 	}
 	s.pending = append(s.pending, bufferedFrame{typ, bytes.Clone(payload)})
@@ -97,21 +103,29 @@ func (s *frameServer) droppedCount() int {
 	return s.dropped
 }
 
-// attach binds a freshly-connected client, replaying buffered frames in order
-// before going live. On a replay error the client is dropped and the buffer kept
-// intact for the next reconnect.
+// The accept loop serializes attaches. Keep buffering during replay so a slow
+// but progressing reader never blocks the producer's watchdog.
 func (s *frameServer) attach(conn net.Conn) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	w := ingestframe.NewWriter(conn)
-	for _, f := range s.pending {
+	s.mu.Lock()
+	// The buffer's first frame can advance while we're writing.
+	for next := s.dropped; next < s.dropped+len(s.pending); next++ {
+		next = max(next, s.dropped)
+		f := s.pending[next-s.dropped]
+		s.mu.Unlock()
+
+		_ = conn.SetWriteDeadline(time.Now().Add(workerWriteTimeout))
 		if err := w.WriteFrame(f.typ, f.payload); err != nil {
+			// A write isn't an acknowledgement. Replay everything; main deduplicates.
+			conn.Close()
 			return
 		}
+		s.mu.Lock()
 	}
 	s.pending = nil
 	s.conn, s.w = conn, w
 	s.everAttached = true
+	s.mu.Unlock()
 }
 
 // waitDrained blocks until a client has attached and the buffer is fully written
@@ -126,7 +140,8 @@ func (s *frameServer) waitDrained(ctx context.Context, grace time.Duration) {
 	defer tick.Stop()
 	for {
 		s.mu.Lock()
-		drained := s.everAttached && len(s.pending) == 0
+		pending := len(s.pending)
+		drained := s.everAttached && pending == 0
 		s.mu.Unlock()
 		if drained {
 			return
@@ -135,7 +150,7 @@ func (s *frameServer) waitDrained(ctx context.Context, grace time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-deadline.C:
-			log.Warn(ctx, "ingest worker: main never drained the frame buffer; exiting", "pending", len(s.pending))
+			log.Warn(ctx, "ingest worker: main never drained the frame buffer; exiting", "pending", pending)
 			return
 		case <-tick.C:
 		}

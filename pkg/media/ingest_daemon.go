@@ -165,12 +165,14 @@ func (mm *MediaManager) ConsumeWorkerSocket(ctx context.Context, socketPath, str
 		// Push manifest refreshes to the worker over this connection (re-armed per
 		// connect); stop the pusher when the connection ends.
 		connCtx, connCancel := context.WithCancel(ctx)
+		stopClose := context.AfterFunc(ctx, func() { conn.Close() })
 		if manifestSource != nil {
 			go pushManifestUpdates(connCtx, conn, manifestSource)
 		}
 		// Fresh Reader per connection: a reconnect is a new stream where the worker
 		// replays its buffer from the start.
 		sawEnd, _ := mm.consumeWorkerFrames(ctx, ingestframe.NewReader(conn), streamer, onSegment, nil)
+		stopClose()
 		connCancel()
 		conn.Close()
 		if sawEnd {
@@ -258,13 +260,32 @@ func (mm *MediaManager) ingestWorkerSocketDir() (string, error) {
 // and the restarted main rediscovers the socket (DiscoverWorkerSockets) and
 // drains it.
 func (mm *MediaManager) MP4IngestDetached(ctx context.Context, conn net.Conn, prebuf []byte, chunked bool, ms MediaSigner, transport string) error {
+	ctx, cancel := mm.watchDetachedMP4(ctx, ms)
+	defer cancel()
+	return mm.mp4IngestDetached(ctx, conn, prebuf, chunked, ms, transport)
+}
+
+var errWorkerLost = errors.New("detached ingest worker lost")
+var errIngestRevoked = errors.New("ingest revoked")
+
+func (mm *MediaManager) watchDetachedMP4(ctx context.Context, ms MediaSigner) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	go mm.watchKeyRevocation(ctx, ms.Streamer(), ms.DID(), func(reason string) {
+		log.Warn(ctx, "detached ingest worker: ending stream", "reason", reason, "streamer", ms.Streamer())
+		cancel(fmt.Errorf("%w: %s", errIngestRevoked, reason))
+	})
+	return ctx, func() { cancel(nil) }
+}
+
+func (mm *MediaManager) spawnMP4Worker(ctx context.Context, conn net.Conn, prebuf []byte, chunked bool, ms MediaSigner, transport string) (*os.Process, string, error) {
+	defer conn.Close()
 	cfg, err := mm.buildWorkerConfig(ctx, ms)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	dir, err := mm.ingestWorkerSocketDir()
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	cfg.SocketPath = filepath.Join(dir, uuid.NewString()+".sock")
 	cfg.InputFD = 4
@@ -274,44 +295,59 @@ func (mm *MediaManager) MP4IngestDetached(ctx context.Context, conn net.Conn, pr
 
 	tcp, ok := conn.(*net.TCPConn)
 	if !ok {
-		return fmt.Errorf("isolated ingest requires a TCP connection, got %T", conn)
+		return nil, "", fmt.Errorf("isolated ingest requires a TCP connection, got %T", conn)
 	}
-	connFile, err := tcp.File() // dup the fd to hand to the worker
+	connFile, err := tcp.File()
 	if err != nil {
-		return fmt.Errorf("dup ingest connection: %w", err)
+		return nil, "", fmt.Errorf("dup ingest connection: %w", err)
 	}
-
+	defer connFile.Close()
+	if ctx.Err() != nil {
+		return nil, "", context.Cause(ctx)
+	}
 	proc, err := SpawnIngestWorkerDetached(cfg, connFile)
-	connFile.Close() // the worker holds its own dup
-	conn.Close()     // main is out of the media path now
 	if err != nil {
-		return fmt.Errorf("spawn detached worker: %w", err)
+		return nil, "", fmt.Errorf("spawn detached worker: %w", err)
+	}
+	return proc, cfg.SocketPath, nil
+}
+
+func (mm *MediaManager) mp4IngestDetached(ctx context.Context, conn net.Conn, prebuf []byte, chunked bool, ms MediaSigner, transport string) error {
+	proc, socketPath, err := mm.spawnMP4Worker(ctx, conn, prebuf, chunked, ms, transport)
+	if err != nil {
+		return err
 	}
 	spmetrics.IngestWorkerStarts.WithLabelValues("mp4").Inc()
 
-	// Ban / key revocation: the detached worker can't notice it itself (no
-	// bus/model), so main watches and kills it. proc.Kill (not ctx cancel) so the
-	// reap below still fires — a ctx cancel means "main shutting down, leave it
-	// running", which is the opposite of what a ban wants.
-	go mm.watchKeyRevocation(ctx, ms.Streamer(), ms.DID(), func(reason string) {
-		log.Warn(ctx, "detached ingest worker: ending stream", "reason", reason, "streamer", ms.Streamer())
-		_ = proc.Kill()
+	// Enforce a kick even if the consumer is blocked validating a segment.
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(context.Cause(ctx), errIngestRevoked) {
+			_ = proc.Kill()
+		}
 	})
+	defer stop()
 
 	// Refresh the worker's manifest from live model state (pre-live → live), since
 	// it signs with a frozen one otherwise. Fixed start for stable change detection.
 	start := time.Now().UnixMilli()
 	manifestSource := func() ([]byte, error) { return mm.streamerManifest(ctx, ms.Streamer(), start) }
-	err = mm.ConsumeWorkerSocket(ctx, cfg.SocketPath, ms.Streamer(), mm.validateSegment(ctx), manifestSource)
+	err = mm.ConsumeWorkerSocket(ctx, socketPath, ms.Streamer(), mm.validateSegment(ctx), manifestSource)
 	recordWorkerExit("mp4", err, ctx.Err())
-	// Reap the worker unless we're deliberately leaving it running across a main
-	// restart (ctx cancel). On a clean end OR a crash the worker has exited, so
-	// Wait() clears the zombie; only on main shutdown do we let it stay detached
-	// for a restarting main to rediscover via DiscoverWorkerSockets.
-	if ctx.Err() == nil {
-		go func() { _, _ = proc.Wait() }()
+	// Only a node shutdown leaves the worker running for the next main.
+	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errIngestRevoked) {
+		return context.Cause(ctx)
 	}
-	return err
+	if err != nil || ctx.Err() != nil {
+		_ = proc.Kill()
+		_, _ = proc.Wait()
+		removeWorkerFiles(socketPath)
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return fmt.Errorf("%w: %w", errWorkerLost, err)
+	}
+	go func() { _, _ = proc.Wait() }()
+	return nil
 }
 
 // whipAnswerTimeout bounds how long main waits for the worker to produce the SDP

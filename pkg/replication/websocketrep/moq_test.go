@@ -235,6 +235,9 @@ func TestMoqServesAV1(t *testing.T) {
 // A broadcast the listener serves keeps at most --moq-cache-mb of groups,
 // however long the stream runs and whether or not anyone reads it.
 func TestMoqServedCacheIsBounded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads resident memory from /proc")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	segments := signedSegments(t, ctx, "h264-opus-frag.mp4")
@@ -249,14 +252,30 @@ func TestMoqServedCacheIsBounded(t *testing.T) {
 	require.NoError(t, err)
 
 	before := residentBytes(t)
-	written := 0
-	for i := range 1500 {
-		seg := segments[1+i%(len(segments)-1)]
-		b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: seg, Published: true})
-		written += len(seg)
+	const published = 1500
+	for range published {
+		b.PublishSegment(ctx, streamer, moqSourceChannel, &bus.Seg{Muxl: segments[1], Published: true})
 		time.Sleep(5 * time.Millisecond) // the bus drops what the serve hasn't taken
 	}
 	grew := residentBytes(t) - before
+
+	// The newest group's sequence counts the segments that actually reached the cache.
+	track, err := subscribeMoqTrack(ctx, broadcast, "video1", 0)
+	require.NoError(t, err)
+	defer track.Cancel()
+	served := 0
+	for {
+		wait, stop := context.WithTimeout(ctx, 2*time.Second)
+		group, err := track.NextGroup(wait)
+		stop()
+		if err != nil || group == nil {
+			break
+		}
+		served = max(served, int(group.Sequence()))
+		group.Cancel()
+	}
+	require.Greater(t, served, published*2/3, "too few segments reached the cache to measure it")
+	written := served * len(segments[1])
 	require.Less(t, grew, written/2, "served %d MiB, resident grew %d MiB", written>>20, grew>>20)
 }
 

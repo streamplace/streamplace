@@ -433,7 +433,8 @@ the station. `logged-in/upstream-station.yaml` then:
 2. opens the live dashboard and waits for `player-video`, the owner's private
    preview on the app's node;
 3. starts the livestream from the dashboard's standalone form without touching
-   the encoder, then requires the public live list, an anonymous HLS master
+   the encoder, then checks the station lists the new account in the moderation
+   feed only, the opted-out local node lists it on Home, and viewers get an HLS master
    playlist and the account's Bluesky live status pointing at the station
    (step `public`, via its plain-HTTP `STATION_HTTP_URL` and `PDS_HTTP_URL`);
 4. opens the now-public stream, waits for playback, then verifies chat and

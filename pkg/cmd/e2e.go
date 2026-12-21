@@ -461,6 +461,10 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		// JIT indexing, like the dev launcher: flows exercise the Syndicate button.
 		"SP_INDEX_DEPTH=1",
 	}
+	if !upstream {
+		// Exercise the account age check on fixture accounts without waiting a day.
+		nodeEnv = append(nodeEnv, "SP_FRONT_PAGE_MIN_AGE=1s")
+	}
 	if pushAddr != "" {
 		nodeEnv = append(nodeEnv, "SP_PEERS=http://"+pushAddr)
 	}
@@ -517,6 +521,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		}
 		defer os.RemoveAll(peerDataDir) //nolint:errcheck
 		peerEnv := []string{
+			"SP_FRONT_PAGE_MIN_AGE=0",
 			fmt.Sprintf("SP_HTTP_ADDR=%s", peerAddr),
 			fmt.Sprintf("SP_HTTP_INTERNAL_ADDR=127.0.0.1:%d", peerInternalPort),
 			fmt.Sprintf("SP_RTMP_ADDR=127.0.0.1:%d", peerRTMPPort),
@@ -544,6 +549,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		}
 		defer os.RemoveAll(pushDataDir) //nolint:errcheck
 		pushEnv := []string{
+			"SP_FRONT_PAGE_MIN_AGE=0",
 			fmt.Sprintf("SP_HTTP_ADDR=%s", pushAddr),
 			fmt.Sprintf("SP_HTTP_INTERNAL_ADDR=127.0.0.1:%d", pushInternalPort),
 			fmt.Sprintf("SP_RTMP_ADDR=127.0.0.1:%d", pushRTMPPort),
@@ -745,7 +751,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 			vars += fmt.Sprintf("E2E_UPSTREAM_STATION=true\nUPSTREAM_STATION_URL=%s\nSTATION_HTTP_URL=http://%s\nATMOQ_RELAY_URL=%s\nE2E_ATMOQ_LOG=%s\nE2E_LOCAL_DATA_DIR=%s\nE2E_STATION_DATA_DIR=%s\nE2E_LOCAL_PDS_AUDIT=%s\nUNRELATED_ACCOUNT_DID=%s\nUNRELATED_ACCOUNT_HANDLE=%s\nUNRELATED_ACCESS_JWT=%s\nE2E_PDS_INTERNAL_URL=%s\nE2E_PLC_URL=%s\n",
 				tlsEnv.StationURL(), httpAddr, bridgeURL, filepath.Join(tlsEnv.dir, "atmoq.log"), local.dataDir, dataDir, tlsEnv.auditPath, unrelated.did, unrelated.handle, unrelated.accessJWT, env.PDSURL, env.PLCURL)
 		} else {
-			vars += fmt.Sprintf("SERVER_HTTPS_URL=%s\n", tlsEnv.StationURL())
+			vars += fmt.Sprintf("SERVER_HTTPS_URL=%s\nE2E_STATION_DATA_DIR=%s\n", tlsEnv.StationURL(), dataDir)
 		}
 	}
 	if preliveOut != nil {

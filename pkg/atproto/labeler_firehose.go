@@ -136,6 +136,10 @@ func (atsync *ATProtoSynchronizer) StartLabelerFirehoseRetry(ctx context.Context
 			}
 			for _, labelLex := range evt.Labels {
 				l := labeling.FromLexicon(labelLex)
+				if l.SourceDID != did {
+					log.Warn(ctx, "label source does not match signer", "src", l.SourceDID)
+					continue
+				}
 				err = l.VerifySignature(pub)
 				if err != nil {
 					log.Error(ctx, "failed to verify label signature", "err", err)

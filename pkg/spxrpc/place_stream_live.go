@@ -257,6 +257,12 @@ func (s *Server) getLiveUsersRanked(ctx context.Context, limit int, userDID stri
 	for did := range scores {
 		dids = append(dids, did)
 	}
+	if minAge := s.cli.FrontPageMinAge; minAge > 0 && len(dids) > 0 {
+		dids, err = s.frontPageDIDs(ctx, dids, time.Now().UTC().Add(-minAge))
+		if err != nil {
+			return nil, fmt.Errorf("filter front page: %w", err)
+		}
+	}
 	slices.SortStableFunc(dids, func(a, dids_b string) int {
 		sa, sb := scores[a], scores[dids_b]
 		if sa > sb {

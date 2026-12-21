@@ -143,6 +143,7 @@ type CLI struct {
 	AppleTeamID                 string
 	AndroidCertFingerprint      string
 	Labelers                    []string
+	FrontPageMinAge             time.Duration
 	AtprotoDID                  string
 	LivepeerHelp                bool
 	PLCURL                      string
@@ -846,6 +847,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Usage:       "android cert fingerprint for deep linking",
 				Destination: &cli.AndroidCertFingerprint,
 				Sources:     urfavecli.EnvVars("SP_ANDROID_CERT_FINGERPRINT"),
+			},
+			&urfavecli.DurationFlag{
+				Name:        "front-page-min-age",
+				Usage:       "minimum account age for ranked live streams without a verified account label from --labelers (0 disables)",
+				Sources:     urfavecli.EnvVars("SP_FRONT_PAGE_MIN_AGE"),
+				Value:       24 * time.Hour,
+				Destination: &cli.FrontPageMinAge,
 			},
 			&urfavecli.StringFlag{
 				Name:  "labelers",
@@ -1591,6 +1599,9 @@ func (cli *CLI) Validate(cmd *urfavecli.Command) error {
 // restart does.
 func (cli *CLI) CheckConfig() error {
 	var errs []error
+	if cli.FrontPageMinAge < 0 {
+		errs = append(errs, fmt.Errorf("front-page-min-age cannot be negative"))
+	}
 	if cli.DataDir == "" {
 		errs = append(errs, fmt.Errorf("could not determine default data dir (no $HOME) and none provided, please set --data-dir"))
 	}

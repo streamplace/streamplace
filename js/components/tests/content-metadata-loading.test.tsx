@@ -50,6 +50,9 @@ vi.mock("../src/components/ui/input", () => ({ Input: () => null }));
 vi.mock("../src/components/ui/select", () => ({ Select: () => null }));
 vi.mock("../src/components/ui/textarea", () => ({ Textarea: () => null }));
 vi.mock("../src/storage", () => ({ default: {} }));
+vi.mock("../src/components/content-metadata/caption-policy-fields", () => ({
+  CaptionPolicyFields: () => null,
+}));
 
 const did = "did:plc:creator";
 const warning = "place.stream.metadata.contentWarnings#death";

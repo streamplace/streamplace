@@ -6,6 +6,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/lexicon"
 	"stream.place/streamplace/lexicons"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/spaces"
 )
 
@@ -52,6 +53,10 @@ func oauthScope(lexs []*lexicon.SchemaFile) (string, error) {
 		"rpc:app.bsky.actor.getProfiles?aud=did:web:api.bsky.app%23bsky_appview",
 		"include:" + lexicons.AuthFullID,
 		"rpc:com.atproto.moderation.createReport?aud=*",
+		// TAML transcripts of streams and videos. ing.dasl.taml.authWrite is
+		// the intended grant, but nobody publishes it yet.
+		"repo?collection=" + constants.TAML_TRANSCRIPT,
+		"repo?collection=" + constants.TAML_CHUNK,
 	}
 	for _, perm := range authFull.Permissions {
 		if perm.Resource != "repo" {

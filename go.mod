@@ -81,7 +81,7 @@ require (
 	github.com/streamplace/atmoq/go v0.2.1
 	github.com/streamplace/atproto-oauth-golang v0.0.0-20260908211910-e9bac3356167
 	github.com/streamplace/glex v0.0.0-20261110173921-131d6139e2d5
-	github.com/streamplace/muxl/go v0.3.7-0.20261208194043-2037eeb93c36
+	github.com/streamplace/muxl/go v0.3.7-0.20261221042459-863889b801e5
 	github.com/streamplace/oatproxy v0.0.0-20261012003324-43c7ac5473f7
 	github.com/stretchr/testify v1.12.1
 	github.com/tdewolff/canvas v0.0.0-20260923214215-09804640d00c
@@ -100,6 +100,7 @@ require (
 	golang.org/x/net v0.62.0
 	golang.org/x/sync v0.24.0
 	golang.org/x/term v0.47.0
+	golang.org/x/text v0.43.0
 	golang.org/x/time v0.16.0
 	golang.org/x/tools v0.52.0
 	google.golang.org/api v0.311.0
@@ -575,7 +576,6 @@ require (
 	golang.org/x/oauth2 v0.37.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261009151841-97e8ea77aa2a // indirect
-	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/xerrors v0.0.0-20240903120638-7835f813f4da // indirect
 	gonum.org/v1/plot v0.17.0 // indirect
 	google.golang.org/appengine/v2 v2.0.6 // indirect

@@ -9,6 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { useTranslation } from "react-i18next";
+import { startBrowserCaptioner } from "streamplace";
 import {
   IngestMediaSource,
   PlayerProtocol,
@@ -22,7 +24,13 @@ import {
   useVolume,
 } from "../..";
 import { borderRadius, mt } from "../../lib/theme/atoms";
-import { statusColors, surfaces } from "../../lib/theme/tokens";
+import {
+  spacing,
+  statusColors,
+  surfaces,
+  textAlphas,
+  typeScale,
+} from "../../lib/theme/tokens";
 import { useLivestreamStoreOptional } from "../../livestream-store/use-store";
 import {
   allowedHlsAutoLevels,
@@ -31,6 +39,8 @@ import {
   hlsLevelFrameRate,
   levelDisplayName,
 } from "../../player-store/abr";
+import { usePossiblyUnauthedPDSAgent } from "../../streamplace-store/xrpc";
+import { useTextTrackCaptions } from "../captions/use-text-track-captions";
 import { Text, View } from "../ui/index";
 import { Loader } from "../ui/loader";
 import { srcToUrl } from "./shared";
@@ -222,7 +232,6 @@ function useVideoBehavior(
   const muted = useMuted();
   const setMuted = useSetMuted();
   const setStatus = usePlayerStore((x) => x.setStatus);
-  const setUserInteraction = usePlayerStore((x) => x.setUserInteraction);
   const setVideoRef = usePlayerStore((x) => x.setVideoRef);
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
   const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
@@ -353,9 +362,11 @@ function useVideoBehavior(
     return () => setObservePlayhead(undefined);
   }, [localVideoRef, mode, setObservePlayhead]);
 
+  // HLS subtitle renditions and Safari's native HLS text tracks feed the
+  // caption overlay.
+  useTextTrackCaptions(localVideoRef);
+
   const handlers = {
-    mousemove: setUserInteraction,
-    click: setUserInteraction,
     abort: event("abort"),
     canplay: canPlay,
     canplaythrough: canPlayThrough,
@@ -430,8 +441,6 @@ const VideoElement = forwardRef<
       src={ingest ? undefined : props.url}
       muted={muted}
       crossOrigin="anonymous"
-      onMouseMove={on.mousemove}
-      onClick={on.click}
       onAbort={on.abort}
       onCanPlay={on.canplay}
       onCanPlayThrough={on.canplaythrough}
@@ -602,6 +611,9 @@ export function HLSPlayer(props: VideoProps) {
         // past the end onto the last fragment.
         ...(startPos !== undefined ? { startPosition: startPos } : {}),
       });
+      // Load the subtitle group's cues, but let CaptionOverlay draw them
+      // (useTextTrackCaptions keeps the chosen track "hidden").
+      hls.subtitleDisplay = false;
       hlsRef.current = hls;
       hls.loadSource(props.url);
       try {
@@ -1226,8 +1238,16 @@ export function WebcamIngestPlayer(props: VideoProps) {
   const ingestMediaSource = usePlayerStore((x) => x.ingestMediaSource);
   const ingestAutoStart = usePlayerStore((x) => x.ingestAutoStart);
   const setIngestLive = usePlayerStore((x) => x.setIngestLive);
+  const { t } = useTranslation();
 
   const [error, setError] = useState<Error | null>(null);
+  const captionAgent = usePossiblyUnauthedPDSAgent();
+  const oauthSession = useStreamplaceStore((state) => state.oauthSession);
+  const [deviceCaptions, setDeviceCaptions] = useState(
+    () =>
+      new URLSearchParams(window.location.search).get("deviceCaptions") === "1",
+  );
+  const [captionStatus, setCaptionStatus] = useState("");
 
   let streamKey = null;
 
@@ -1310,6 +1330,40 @@ export function WebcamIngestPlayer(props: VideoProps) {
     videoElement.srcObject = localMediaStream;
   }, [videoElement, localMediaStream]);
 
+  useEffect(() => {
+    if (!deviceCaptions || !localMediaStream || !captionAgent || !oauthSession)
+      return;
+    let cancelled = false;
+    let stop: (() => Promise<void>) | undefined;
+    const controller = new AbortController();
+    setCaptionStatus(t("device-captions-loading"));
+    void startBrowserCaptioner({
+      signal: controller.signal,
+      nodeURL: url,
+      agent: captionAgent,
+      stream: localMediaStream,
+      model: "tiny",
+      language: "",
+      onCue: (cue) => setCaptionStatus(cue.text),
+      onError: (captionError) => setCaptionStatus(captionError.message),
+      onSpeed: (rtf) => {
+        if (rtf >= 1) setCaptionStatus(t("device-captions-slow"));
+      },
+    })
+      .then(async (session) => {
+        if (cancelled) await session.stop();
+        else stop = session.stop;
+      })
+      .catch((captionError: Error) => {
+        if (!cancelled) setCaptionStatus(captionError.message);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+      void stop?.().catch(console.error);
+    };
+  }, [deviceCaptions, localMediaStream, captionAgent, oauthSession, url, t]);
+
   if (error) {
     return (
       <View
@@ -1340,5 +1394,49 @@ export function WebcamIngestPlayer(props: VideoProps) {
     );
   }
 
-  return <VideoElement {...props} ref={handleRef} />;
+  return (
+    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+      <VideoElement {...props} ref={handleRef} />
+      <div
+        style={{
+          position: "absolute",
+          bottom: spacing[4],
+          left: spacing[4],
+          right: spacing[4],
+          padding: spacing[3],
+          borderRadius: borderRadius.md,
+          background: surfaces.dark[0],
+          color: textAlphas.dark[1],
+          fontSize: typeScale.sm.fontSize,
+        }}
+      >
+        <label
+          style={{
+            display: "flex",
+            gap: spacing[2],
+            alignItems: "center",
+          }}
+        >
+          <input
+            type="checkbox"
+            data-testid="device-captions-toggle"
+            checked={deviceCaptions}
+            disabled={!oauthSession}
+            onChange={(event) => {
+              if (event.target.checked && !window.crossOriginIsolated) {
+                const next = new URL(window.location.href);
+                next.searchParams.set("deviceCaptions", "1");
+                window.location.assign(next.href);
+                return;
+              }
+              setDeviceCaptions(event.target.checked);
+            }}
+          />
+          {t("device-captions-toggle")}
+        </label>
+        <p>{t("device-captions-description")}</p>
+        {captionStatus && <p role="status">{captionStatus}</p>}
+      </div>
+    </div>
+  );
 }

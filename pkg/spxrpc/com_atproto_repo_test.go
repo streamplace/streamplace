@@ -67,6 +67,41 @@ func TestRepoProxyLoop(t *testing.T) {
 	}
 }
 
+// A record the user's PDS doesn't have is RecordNotFound to the client too,
+// not a server error: forms tell a new account from a failed read by it.
+func TestRepoProxyPassesRecordNotFound(t *testing.T) {
+	dir := identity.NewMockDirectory()
+	s := &Server{
+		cli:               &config.CLI{ServerHost: "node.example", BroadcasterHost: "node.example"},
+		identityDirectory: func() identity.Directory { return dir },
+	}
+	e := echo.New()
+	e.Use(s.ContextPreservingMiddleware(), s.ErrorHandlingMiddleware())
+	require.NoError(t, s.RegisterHandlersComatproto(e))
+	pds := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"RecordNotFound","message":"Could not locate record"}`))
+	}))
+	defer pds.Close()
+	const did = "did:plc:ho26ynsdw2ey7l56xx4owjzd"
+	dir.Insert(identity.Identity{
+		DID: syntax.DID(did), Handle: syntax.HandleInvalid,
+		Services: map[string]identity.ServiceEndpoint{"atproto_pds": {Type: "AtprotoPersonalDataServer", URL: pds.URL}},
+	})
+	repoTestClients(t, pds)
+	node := httptest.NewServer(e)
+	defer node.Close()
+	params := url.Values{"repo": {did}, "collection": {"place.stream.metadata.configuration"}, "rkey": {"self"}}
+	resp, err := http.Get(node.URL + "/xrpc/com.atproto.repo.getRecord?" + params.Encode())
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	var body struct{ Error string }
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.Equal(t, "RecordNotFound", body.Error)
+}
+
 // A proxied read of a node's actual repo must still be served locally. Rejecting
 // every marked request at ingress would break reads between Streamplace nodes.
 func TestRepoProxyLocalRecord(t *testing.T) {

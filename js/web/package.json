@@ -24,6 +24,7 @@
   "dependencies": {
     "@atproto/api": "^0.30.0",
     "@atproto/crypto": "^0.5.7",
+    "@atproto/syntax": "^0.7.7",
     "@atproto/oauth-client-browser": "^0.5.11",
     "@base-ui/react": "^1.9.0",
     "@dnd-kit/helpers": "^0.5.3",

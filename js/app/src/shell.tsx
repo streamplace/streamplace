@@ -108,6 +108,11 @@ const BrandingAdmin = lazyScreen(() =>
     default: m.BrandingAdmin,
   })),
 );
+const CaptionsCategorySettings = lazyScreen(() =>
+  import("components/settings/captions-category-settings").then((m) => ({
+    default: m.CaptionsCategorySettings,
+  })),
+);
 const DanmuCategorySettings = lazyScreen(() =>
   import("components/settings/danmu-category-settings").then((m) => ({
     default: m.DanmuCategorySettings,
@@ -541,6 +546,11 @@ function SettingsNavigator() {
         name="DanmuCategory"
         component={DanmuCategorySettings}
         options={{ title: "Danmu" }}
+      />
+      <SettingsStack.Screen
+        name="CaptionsCategory"
+        component={CaptionsCategorySettings}
+        options={{ title: "Captions" }}
       />
       <SettingsStack.Screen
         name="AdvancedCategory"

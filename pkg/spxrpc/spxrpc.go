@@ -23,6 +23,7 @@ import (
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
+	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/cdn/providers"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/localdb"
@@ -71,6 +72,9 @@ type Server struct {
 	aliases           map[string]string
 	identityDirectory func() identity.Directory
 	identityRefreshes *cache.Cache
+	// VideoCaptions supplies the caption tracks of videos for playlists,
+	// listTracks, and getCaptions. nil means videos have no caption tracks.
+	VideoCaptions captions.VideoCaptions
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
 	MoqURL   func() string
@@ -129,6 +133,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	}
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
+	e.Use(captionPushBodyLimitMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))
 	s.useAuthMiddleware(e)
 	err = s.RegisterHandlersPlacestream(e)
@@ -174,6 +179,9 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	// The same segments under a path-shaped URL, for a CDN pulling from
 	// this node (see liveCDN): one cacheable, signable path per segment.
 	e.GET(liveSegmentPathRoute, s.HandleGetLiveSegmentPath)
+	// getCaptions sets its own Content-Type and Content-Disposition, which the
+	// generated stub's fixed octet-stream response cannot.
+	e.GET("/xrpc/place.stream.caption.getCaptions", s.HandleGetCaptions)
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
 	// glex code-generated these but we want them just passed upstream
@@ -252,6 +260,17 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 
 	if resp.StatusCode == http.StatusLoopDetected {
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		// Pass an XRPC error such as RecordNotFound through, so clients can
+		// tell a missing record from a failure.
+		var xe struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&xe) == nil && xe.Error != "" {
+			return echo.NewHTTPError(resp.StatusCode, map[string]string{"error": xe.Error, "message": xe.Message})
+		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)

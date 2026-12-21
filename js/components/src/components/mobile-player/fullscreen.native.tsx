@@ -23,6 +23,7 @@ import {
   VideoRetry,
 } from "../..";
 import { colors, surfaces } from "../../lib/theme/tokens";
+import { CaptionOverlay } from "../captions/caption-overlay";
 import { usePlaybackSession } from "./playback-session";
 import { AudioOnlyOverlay } from "./ui/audio-only-overlay";
 import { PlaybackElsewhereOverlay } from "./ui/playback-elsewhere";
@@ -145,6 +146,7 @@ export function Fullscreen(props: {
             laneCount={danmuLaneCount}
             maxMessages={danmuMaxMessages}
           />
+          <CaptionOverlay />
           {props.children}
           <PlaybackElsewhereOverlay />
         </View>
@@ -169,6 +171,7 @@ export function Fullscreen(props: {
         laneCount={danmuLaneCount}
         maxMessages={danmuMaxMessages}
       />
+      <CaptionOverlay />
       {props.children}
       <PlaybackElsewhereOverlay />
     </>

@@ -60,6 +60,8 @@ SP_TLS_CERT=/tls/tls.crt
 SP_TLS_KEY=/tls/tls.key
 ```
 
+For speech-recognition resources, caption relaying, and origin latency settings,
+see [Operating a node with captions](/docs/guides/installing/captions/).
 Set `SP_ATPROTO_DID=did:plc:...` (or `--atproto-did`) to override the DID returned
 by `/.well-known/atproto-did` on all node hosts, including the broadcaster host
 in a multi-node cluster. Without an override, discovery returns the host-specific

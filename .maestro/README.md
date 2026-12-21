@@ -160,6 +160,23 @@ These focused tests use native presentation adapters; the Maestro flow exercises
 the actual native sheet and portal. The component tests also run in
 `pnpm run check`.
 
+`logged-out/captions.yaml` needs no app session. It selects Off through
+`player-cc-menu-button`, pushes known live text with `push-caption.js`, selects
+its track (which turns captions on), verifies `caption-overlay-text`, then turns
+captions off with `player-cc-button`. The default low-latency player renders
+websocket cues through the overlay; native HLS subtitle renditions are
+rendered by expo-video with the OS caption style. The harness supplies
+`SERVER_HTTP_URL`, `ACCOUNT_DID` and `STREAM_KEY`; the stream key authenticates the
+caption procedure, not a PDS JWT.
+The host-side `runScript` HTTP calls use `SERVER_HTTP_URL`, the harness's plain
+loopback API, while the installed app continues to use HTTPS `SERVER_URL`.
+The proof cue lasts four seconds and is pushed again after track selection,
+so the overlay assertion exercises its actual media-timed interval. Readiness
+retries wait in the open track menu for the mastered human track to appear
+before selecting it; unexpected API errors still fail immediately.
+The player's controls fade after a few seconds, so the flow reaches them
+through `setup/tap-player-control.yaml`, which taps the video to reveal them
+first when they're hidden.
 `logged-out/profile-pronouns.yaml` is shared by iOS and Android. It writes padded
 pronouns to the harness account's real Bluesky profile and checks trimmed
 streamer metadata before and after expanding stream info. Its completion hook

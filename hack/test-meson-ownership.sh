@@ -16,6 +16,8 @@ ln -s "$repo/hack" hack
 ln -s "$repo/Makefile" Makefile
 mkdir -p lexicons js/{app,web}/dist vendor/fixture subprojects/packagecache
 touch js/{app,web}/dist/index.html
+whisper="js/app/assets/whisper/$(sed -n 's/^REV=//p' hack/whisper-wasm/build.sh)"
+mkdir -p "$whisper" && touch "$whisper/caption-whisper.wasm"
 printf "project('ownership-test')\nsubproject('fixture')\n" >meson.build
 printf "project('fixture')\ninstall_data('payload', install_dir: 'share')\n" >vendor/fixture/meson.build
 printf 'test payload\n' >vendor/fixture/payload

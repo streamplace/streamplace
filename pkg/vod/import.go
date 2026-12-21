@@ -42,7 +42,7 @@ func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResu
 // PublishImportTracks publishes the place.stream.media.track records for an
 // imported file into did's repo and returns them as a video record's source.
 func PublishImportTracks(ctx context.Context, client XRPCClient, did string, res *ImportResult) (*placestream.MediaDefs_SourceTracks, error) {
-	source, err := publishSourceTracks(ctx, client, did, res.CID, res.BlobSize, res.SigningKey, res.Probe)
+	source, err := publishSourceTracks(ctx, client, did, res.CID, res.BlobSize, res.SigningKey, res.Probe, nil)
 	if err != nil {
 		return nil, err
 	}

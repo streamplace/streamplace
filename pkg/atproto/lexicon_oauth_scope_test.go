@@ -8,6 +8,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/lexicon"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/lexicons"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/spaces"
 )
 
@@ -36,6 +37,8 @@ func TestPublishedLexiconsOAuthScope(t *testing.T) {
 		require.Contains(t, scopes, "repo?collection="+record)
 	}
 	require.NotContains(t, scopes, "repo?collection="+lexicons.AuthFullID)
+	require.Contains(t, scopes, "repo?collection="+constants.TAML_TRANSCRIPT)
+	require.Contains(t, scopes, "repo?collection="+constants.TAML_CHUNK)
 	space, err := spaces.OAuthScope()
 	require.NoError(t, err)
 	require.Contains(t, scopes, space)

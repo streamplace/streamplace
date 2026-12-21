@@ -1,4 +1,16 @@
-import { forwardRef, useCallback, useEffect, useState } from "react";
+import {
+  buildCaptionPolicy,
+  CaptionPolicySettings,
+  readCaptionPolicy,
+} from "@streamplace/core";
+import {
+  forwardRef,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Linking, Pressable, ScrollView, View } from "react-native";
 import {
   CONTENT_WARNINGS,
@@ -7,9 +19,9 @@ import {
 
 import {
   ALL_BROADCASTERS,
+  allowsEveryoneToDistribute,
   DEFAULT_CONTENT_METADATA,
   INDEFINITE_ARCHIVAL,
-  allowsEveryoneToDistribute,
 } from "@streamplace/core";
 import { ExternalLink } from "lucide-react-native";
 import { place } from "streamplace";
@@ -33,6 +45,7 @@ import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
 import { useToast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
+import { CaptionPolicyFields } from "./caption-policy-fields";
 
 const { p, r, bg, borders, w, text, layout, gap, flex } = zero;
 
@@ -43,11 +56,37 @@ export interface ContentMetadataFormProps {
   ) => void;
   initialMetadata?: place.stream.metadata.configuration.Main;
   style?: any;
+  /** The host app's language picker, for the captions spoken-language hint. */
+  renderLanguagePicker?: (
+    language: string | null,
+    onLanguageChange: (language: string | null) => void,
+  ) => ReactNode;
+}
+
+type MetadataConfiguration = place.stream.metadata.configuration.Main;
+
+// Fields of the stored record this form doesn't edit, kept as-is on save.
+function otherFields(record: MetadataConfiguration | undefined | null) {
+  if (!record) return {};
+  const {
+    contentWarnings: _warnings,
+    contentRights: _rights,
+    distributionPolicy: _distribution,
+    captionPolicy: _captions,
+    ...rest
+  } = record;
+  return rest;
 }
 
 export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
   (
-    { showUpdateButton = false, onMetadataChange, initialMetadata, style },
+    {
+      showUpdateButton = false,
+      onMetadataChange,
+      initialMetadata,
+      style,
+      renderLanguagePicker,
+    },
     ref,
   ) => {
     const pdsAgent = usePDSAgent();
@@ -71,6 +110,10 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
     const [customLicenseText, setCustomLicenseText] = useState<string>("");
     const [loading, setLoading] = useState(false);
     const [hasMetadata, setHasMetadata] = useState(false);
+    const [captionPolicy, setCaptionPolicy] = useState<CaptionPolicySettings>(
+      () => readCaptionPolicy(undefined),
+    );
+    const storedFields = useRef<Partial<MetadataConfiguration>>({});
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [metadataLoad, setMetadataLoad] = useState<{
       did: string | undefined;
@@ -110,6 +153,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             DEFAULT_CONTENT_METADATA.contentRights,
         );
         setSelectedLicense(initialMetadata.contentRights?.license || "");
+        setCaptionPolicy(readCaptionPolicy(initialMetadata.captionPolicy));
+        storedFields.current = otherFields(initialMetadata);
         setMetadataLoad({ did, initialMetadata, status: "ready" });
         return;
       }
@@ -132,6 +177,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             record?.contentRights ?? DEFAULT_CONTENT_METADATA.contentRights,
           );
           setSelectedLicense(record?.contentRights?.license || "");
+          setCaptionPolicy(readCaptionPolicy(record?.captionPolicy));
+          storedFields.current = otherFields(record);
           setMetadataLoad({ did, initialMetadata, status: "ready" });
         } catch (error) {
           if (!cancelled)
@@ -152,17 +199,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
           : contentWarnings.filter((w) => w !== warning);
 
         setContentWarnings(newWarnings);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: newWarnings },
-            distributionPolicy,
-            contentRights,
-          });
-        }
       },
-      [contentWarnings, distributionPolicy, contentRights, onMetadataChange],
+      [contentWarnings],
     );
 
     // Notify parent component when metadata changes
@@ -173,12 +211,14 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
           contentWarnings: { warnings: contentWarnings },
           distributionPolicy,
           contentRights,
+          captionPolicy: buildCaptionPolicy(captionPolicy),
         });
       }
     }, [
       contentWarnings,
       distributionPolicy,
       contentRights,
+      captionPolicy,
       onMetadataChange,
       metadataReady,
     ]);
@@ -218,23 +258,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             allowedBroadcasters.split("\n");
         }
         setDistributionPolicy(newDistributionPolicy);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: contentWarnings },
-            distributionPolicy: newDistributionPolicy,
-            contentRights,
-          });
-        }
       },
-      [
-        contentWarnings,
-        contentRights,
-        onMetadataChange,
-        distributionPolicy,
-        setDistributionPolicy,
-      ],
+      [distributionPolicy],
     );
 
     // Handle content rights changes
@@ -242,17 +267,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       (field: string, value: any) => {
         const newRights = { ...contentRights, [field]: value };
         setContentRights(newRights);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: contentWarnings },
-            distributionPolicy,
-            contentRights: newRights,
-          });
-        }
       },
-      [contentWarnings, distributionPolicy, contentRights, onMetadataChange],
+      [contentRights],
     );
 
     const handleSave = useCallback(async () => {
@@ -271,7 +287,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       try {
         // Build the metadata object, only including non-empty fields
         const metadata: place.stream.metadata.configuration.Main = {
+          ...storedFields.current,
           $type: "place.stream.metadata.configuration",
+          captionPolicy: buildCaptionPolicy(captionPolicy),
         };
 
         // Only include contentWarnings if it has values
@@ -346,6 +364,7 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       metadataReady,
       contentRights,
       distributionPolicy,
+      captionPolicy,
       selectedLicense,
       customLicenseText,
       hasMetadata,
@@ -898,10 +917,17 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
               </View>
             )}
 
+            <CaptionPolicyFields
+              value={captionPolicy}
+              onChange={setCaptionPolicy}
+              renderLanguagePicker={renderLanguagePicker}
+            />
+
             {/* Save Button - Always visible */}
             <View style={[layout.flex.center, w.percent[100]]}>
               <Button
                 onPress={handleSave}
+                testID="dashboard-metadata-save"
                 loading={loading}
                 disabled={loading}
                 style={[

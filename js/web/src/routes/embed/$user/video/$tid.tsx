@@ -1,4 +1,5 @@
 import { Player } from "@/components/player/player";
+import { FullscreenProvider } from "@/contexts/fullscreen-context";
 import { useVideoRecord } from "@/hooks/use-video-record";
 import { captureError } from "@/lib/log";
 import { getStreamplaceUrl } from "@/lib/streamplace-url";
@@ -30,21 +31,24 @@ function EmbedVideo() {
   }, [user, tid]);
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-black">
-      <Player
-        src={playlistUrl}
-        poster={thumbnailUrl}
-        active
-        mode="vod"
-        contentWarnings={
-          (video?.record as place.stream.video.Main | undefined)
-            ?.contentWarnings?.warnings ?? []
-        }
-        startTime={startTime}
-        onError={(message) =>
-          captureError(message, { user, tid, source: "embed-vod" })
-        }
-      />
-    </div>
+    <FullscreenProvider>
+      <div className="flex h-screen w-screen items-center justify-center bg-black">
+        <Player
+          src={playlistUrl}
+          captionSource={{ video: `at://${user}/place.stream.video/${tid}` }}
+          poster={thumbnailUrl}
+          active
+          mode="vod"
+          contentWarnings={
+            (video?.record as place.stream.video.Main | undefined)
+              ?.contentWarnings?.warnings ?? []
+          }
+          startTime={startTime}
+          onError={(message) =>
+            captureError(message, { user, tid, source: "embed-vod" })
+          }
+        />
+      </div>
+    </FullscreenProvider>
   );
 }

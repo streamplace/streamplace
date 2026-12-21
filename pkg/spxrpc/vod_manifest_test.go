@@ -65,7 +65,7 @@ func TestMasterPlaylistBandwidthOrder(t *testing.T) {
 	low := meta.Tracks["1"]
 	low.Segments = []vod.MetafileSegment{{Size: 10, DurationTicks: 6000}}
 	meta.Tracks["9"] = low
-	playlist := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil)
+	playlist := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil, nil)
 	require.Less(t, strings.Index(playlist, "track=9"), strings.Index(playlist, "track=1"))
 }
 

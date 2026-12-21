@@ -71,13 +71,26 @@ version:
 install:
 	pnpm install
 
+# whisper-wasm runs once install is done: under make -j, its own pnpm install
+# on a fresh checkout would run beside install's, and both fail.
 .PHONY: app
 app: install
+	$(MAKE) whisper-wasm
 	pnpm run build
+
+# The pinned browser captioner make whisper-wasm builds into the app's assets.
+WHISPER_WASM := js/app/assets/whisper/$(shell sed -n 's/^REV=//p' hack/whisper-wasm/build.sh)/caption-whisper.wasm
 
 .PHONY: app-cached
 app-cached:
-	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; else echo "frontends already built, run make app to rebuild"; fi
+	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; elif [ ! -f $(WHISPER_WASM) ]; then $(MAKE) whisper-wasm; else echo "frontends already built, run make app to rebuild"; fi
+
+# Worker generation uses the workspace TypeScript compiler, which a fresh
+# checkout may not have installed yet.
+.PHONY: whisper-wasm
+whisper-wasm:
+	test -f node_modules/typescript/package.json || pnpm install
+	bash hack/whisper-wasm/build.sh
 
 .PHONY: ci-ios
 ci-ios: version install app
@@ -134,13 +147,14 @@ android-release: .build/bundletool.jar android-keystore
 	&& unzip -o streamplace-$(VERSION)-android-release.apks && mv universal.apk streamplace-$(VERSION)-android-release.apk && rm toc.pb
 
 # The release build for the Maestro suite (hack/e2e-local.sh): it trusts
-# user-installed CAs and never takes OTA updates (SP_E2E_BUILD in
-# js/app/app.config.ts). For testing only; never ship it.
+# user-installed CAs, never takes OTA updates and keeps the player's controls
+# up (SP_E2E_BUILD in js/app/app.config.ts, which both prebuild and the
+# Gradle build read). For testing only; never ship it.
 ANDROID_E2E_ARCHS?=$(if $(filter arm64,$(BUILDARCH)),arm64-v8a,x86_64)
 .PHONY: android-e2e
 android-e2e: .build/bundletool.jar android-keystore
 	cd js/app && SP_E2E_BUILD=true pnpm run prebuild
-	export NODE_ENV=production \
+	export NODE_ENV=production SP_E2E_BUILD=true \
 	&& cd ./js/app/android \
 	&& ./gradlew :app:bundleRelease -PreactNativeArchitectures=$(ANDROID_E2E_ARCHS) -x lintVitalRelease \
 	&& cd - \
@@ -432,7 +446,7 @@ dev-setup:
 	$(MAKE) -j16 app-cached dev-setup-meson
 
 .PHONY: dev
-dev: app-cached $(LEXICON_STAMP)
+dev: app-cached $(LEXICON_STAMP) captions-assets
 	if [ ! -d $(BUILDDIR) ]; then $(MAKE) dev-setup; fi
 	cp ./util/streamplace-dev.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust
@@ -448,6 +462,10 @@ dev-web: app-cached $(LEXICON_STAMP)
 	PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
 	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
 	LD_LIBRARY_PATH=$(BUILDDIR)/lib $(NATIVE_ENV) go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
+
+.PHONY: captions-assets
+captions-assets:
+	CGO_ENABLED=0 go run ./hack/captions-assets
 
 .PHONY: dev-setup-meson
 dev-setup-meson:
@@ -806,7 +824,7 @@ linux-arm64:
 .PHONY: windows-amd64
 windows-amd64:
 	rustup target add x86_64-pc-windows-gnu \
-	&& CC=x86_64-w64-mingw32-gcc \
+	&& CC=x86_64-w64-mingw32-gcc-posix \
 	LD=x86_64-w64-mingw32-ld \
 	CROSS_COMPILE=1 \
 	CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \

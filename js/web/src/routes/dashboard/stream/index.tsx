@@ -1,3 +1,4 @@
+import { CaptionPolicyFields } from "@/components/captions/caption-policy-fields";
 import { useDashboardStore } from "@/components/dashboard/dashboard-store-context";
 import { ModeratorsManager } from "@/components/dashboard/moderators";
 import { Admonition } from "@/components/ui/admonition";
@@ -25,6 +26,8 @@ import {
   DEFAULT_CONTENT_METADATA,
   INDEFINITE_ARCHIVAL,
   allowsEveryoneToDistribute,
+  buildCaptionPolicy,
+  readCaptionPolicy,
 } from "@streamplace/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { Clipboard, Key, Loader2, Shield, Tags, Trash2, X } from "lucide-react";
@@ -157,6 +160,9 @@ function MetadataSection() {
     String(DEFAULT_CONTENT_METADATA.distributionPolicy.deleteAfter ?? ""),
   );
   const [saving, setSaving] = useState(false);
+  const [captionPolicy, setCaptionPolicy] = useState(() =>
+    readCaptionPolicy(undefined),
+  );
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [metadataLoad, setMetadataLoad] = useState<{
     did: string | null;
@@ -188,6 +194,7 @@ function MetadataSection() {
         !!license &&
         !LICENSE_OPTIONS.some((option) => option.value === license);
       setLicenseSelect(isCustomLicense ? CUSTOM_LICENSE : license);
+      setCaptionPolicy(readCaptionPolicy(record?.captionPolicy));
       setCustomLicense(isCustomLicense ? license : "");
 
       const policy = record?.distributionPolicy;
@@ -297,6 +304,7 @@ function MetadataSection() {
         contentWarnings: Array.from(selectedWarnings),
         contentRights: filteredRights,
         distributionPolicy: distPolicy,
+        captionPolicy: buildCaptionPolicy(captionPolicy),
       };
 
       if (livestreamRef || metadataLoad.hasRecord) {
@@ -328,6 +336,7 @@ function MetadataSection() {
     allowedBroadcasters,
     archiveIndefinite,
     deleteAfter,
+    captionPolicy,
     createContentMetadata,
     updateContentMetadata,
     t,
@@ -362,6 +371,10 @@ function MetadataSection() {
         </div>
       ) : (
         <>
+          <CaptionPolicyFields
+            value={captionPolicy}
+            onChange={setCaptionPolicy}
+          />
           <SubSection
             title={t("content-warnings", {
               defaultValue: "Content Warnings",
@@ -580,6 +593,7 @@ function MetadataSection() {
           <button
             type="button"
             onClick={handleSave}
+            data-testid="dashboard-metadata-save"
             disabled={saving}
             className="flex h-9 items-center gap-2 rounded-md bg-(--color-accent) px-4 font-medium text-(--color-accent-fg) transition-colors hover:bg-(--color-accent-hover) disabled:cursor-not-allowed disabled:opacity-50"
           >

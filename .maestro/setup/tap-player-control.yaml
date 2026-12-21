@@ -1,0 +1,16 @@
+appId: ${APP_ID}
+---
+# Taps the player control CONTROL_ID, first revealing the controls with a tap
+# on the video if they have faded.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: ${CONTROL_ID}
+          commands:
+            - tapOn:
+                point: 50%,20%
+      - tapOn:
+          id: ${CONTROL_ID}

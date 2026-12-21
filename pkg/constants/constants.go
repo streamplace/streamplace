@@ -41,6 +41,8 @@ var PLACE_STREAM_BETA_REQUEST = "place.stream.beta.request"                   //
 var PLACE_STREAM_VOD_COMMENT = "place.stream.vod.comment"                     //nolint:all
 var PLACE_STREAM_LIKE = "place.stream.like"                                   //nolint:all
 var PLACE_STREAM_VOD_GATE = "place.stream.vod.gate"                           //nolint:all
+var TAML_TRANSCRIPT = "ing.dasl.taml.transcript"                              //nolint:all
+var TAML_CHUNK = "ing.dasl.taml.chunk"                                        //nolint:all
 
 // Streamplace badge types
 const (

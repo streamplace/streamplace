@@ -1,0 +1,43 @@
+{
+  "lexicon": 1,
+  "id": "ing.dasl.taml.facet",
+  "description": "TAML 0.20 (draft release candidate, 18 December 2026). Provisional copy until DASL publishes the lexicons.",
+  "defs": {
+    "main": {
+      "type": "object",
+      "description": "A marked range of a chunk's text.",
+      "required": ["index", "features"],
+      "properties": {
+        "index": { "type": "ref", "ref": "#byteSlice" },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "union",
+            "refs": ["#paragraph", "#sentence", "#speaker"]
+          }
+        }
+      }
+    },
+    "byteSlice": {
+      "type": "object",
+      "description": "Byte offsets into the UTF-8 text: byteStart inclusive, byteEnd exclusive.",
+      "required": ["byteStart", "byteEnd"],
+      "properties": {
+        "byteStart": { "type": "integer", "minimum": 0 },
+        "byteEnd": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "paragraph": { "type": "object", "properties": {} },
+    "sentence": { "type": "object", "properties": {} },
+    "speaker": {
+      "type": "object",
+      "required": ["speaker"],
+      "properties": {
+        "speaker": {
+          "type": "string",
+          "description": "The id of an entry in the transcript record's speakers list."
+        }
+      }
+    }
+  }
+}

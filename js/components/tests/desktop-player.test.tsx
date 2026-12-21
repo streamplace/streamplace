@@ -97,6 +97,7 @@ vi.mock("@streamplace/components", async () => ({
   zero: await import("../src/lib/theme/atoms"),
   View,
   useOffline: () => false,
+  useToggleCaptions: () => () => {},
   usePlayerDimensions: () => ({ width: 1280, height: 720 }),
   useLivestreamInfo: () => ({ ingest: input.ingest }),
   PortalHost: () => null,

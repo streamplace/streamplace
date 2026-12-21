@@ -114,7 +114,10 @@ export function TeleportNotification({
   }));
 
   return (
-    <View style={[{ overflow: "hidden" }, zero.r.lg, zero.bg.neutral[900]]}>
+    <View
+      testID="teleport-notification"
+      style={[{ overflow: "hidden" }, zero.r.lg, zero.bg.neutral[900]]}
+    >
       <View
         style={[
           zero.layout.flex.row,

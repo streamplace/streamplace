@@ -836,10 +836,6 @@ darwin-amd64:
 	&& export CXX_X86_64_APPLE_DARWIN=x86_64-apple-darwin25.1-clang++ \
 	&& export AR_X86_64_APPLE_DARWIN=x86_64-apple-darwin25.1-ar \
 	&& export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-darwin25.1-clang \
-	&& export MACOSX_DEPLOYMENT_TARGET=10.15 \
-	&& export CGO_CFLAGS="-mmacosx-version-min=10.15" \
-	&& export CGO_CXXFLAGS="-mmacosx-version-min=10.15" \
-	&& export CGO_LDFLAGS="-mmacosx-version-min=10.15" \
 	&& export LD=x86_64-apple-darwin25.1-ld \
 	&& export CROSS_COMPILE=1 \
 	&& export MACOSX_DEPLOYMENT_TARGET=12.3 \

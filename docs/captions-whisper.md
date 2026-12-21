@@ -19,11 +19,9 @@ dot-product, i8mm, SVE, Metal, CUDA, Accelerate, BLAS, or OpenMP dependencies.
 
 The source list and system definitions support the existing linux amd64/arm64,
 darwin amd64/arm64, and Windows amd64 GNU cross files. Linux uses pthreads,
-libm, libdl and libstdc++; Darwin uses pthreads, libm and libc++. The
-darwin-amd64 release now requires macOS 10.15 or newer because ggml uses
-`std::filesystem`. The osxcross profile sets that deployment target for C,
-C++, Objective-C and their linkers; `make darwin-amd64` also applies it to
-cgo and exports `MACOSX_DEPLOYMENT_TARGET` for the other native toolchains.
+libm, libdl and libstdc++; Darwin uses pthreads, libm and libc++. ggml
+uses `std::filesystem`, which needs macOS 10.15; the darwin builds' 12.3
+deployment target (`MACOSX_DEPLOYMENT_TARGET` in the Makefile) covers it.
 Windows uses the MinGW POSIX-thread compiler variants so `std::mutex` and
 `std::thread` work, and links libstdc++, libgcc and winpthread statically;
 no additional runtime DLLs are required. Whisper sets the Windows 8 API level

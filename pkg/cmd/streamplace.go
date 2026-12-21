@@ -333,11 +333,14 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if mm.STT != nil {
 		defer mm.STT.Close()
 	}
-	stopSpeechProxy, err := mm.StartCaptionEngineProxy(ctx)
-	if err != nil {
-		return err
+	// Only isolated ingest workers use the node's speech engine over a socket.
+	if cli.IsolatedIngest && mm.STT != nil {
+		if stopSpeechProxy, err := mm.StartCaptionEngineProxy(ctx); err != nil {
+			log.Warn(ctx, "speech engine proxy unavailable; isolated ingest workers run without automatic captions", "error", err)
+		} else {
+			defer stopSpeechProxy()
+		}
 	}
-	defer stopSpeechProxy()
 	defer mm.ShutdownCaptions()
 	if err := mm.ConfigureCaptionRecords(ctx, state); err != nil {
 		return err

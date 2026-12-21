@@ -758,14 +758,16 @@ desktop-linux-amd64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch x64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage
+	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& mv "js/desktop/out/make/deb/x64/streamplace-desktop_$(VERSION_ELECTRON)_amd64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 
 .PHONY: desktop-linux-arm64
 desktop-linux-arm64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch arm64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage
+	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& mv "js/desktop/out/make/deb/arm64/streamplace-desktop_$(VERSION_ELECTRON)_arm64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.deb
 
 .PHONY: desktop-windows-amd64
 desktop-windows-amd64:
@@ -1100,10 +1102,12 @@ deb-release:
 	aptly repo create -distribution=all -component=main streamplace-releases
 	aptly mirror create old-version $$S3_PUBLIC_URL/debian all
 	aptly mirror update old-version
-	aptly repo import old-version streamplace-releases streamplace
+	aptly repo import old-version streamplace-releases 'Name (streamplace) | Name (streamplace-desktop)'
 	aptly repo add streamplace-releases \
 		bin/streamplace-$(VERSION)-linux-arm64.deb \
-		bin/streamplace-$(VERSION)-linux-amd64.deb
+		bin/streamplace-$(VERSION)-linux-amd64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-arm64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 	aptly snapshot create streamplace-$(VERSION) from repo streamplace-releases
 	aptly publish snapshot -distribution=all streamplace-$(VERSION) s3:streamplace-releases:
 
@@ -1111,6 +1115,8 @@ deb-release:
 ci-deb-release:
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-amd64.deb
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-arm64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-amd64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-arm64.deb
 	echo $$CI_SIGNING_KEY_BASE64 | base64 -d | gpg --import
 	gpg --armor --export | gpg --no-default-keyring --keyring trustedkeys.gpg --import
 	echo '{"S3PublishEndpoints":{"streamplace-releases":{"region":"'$$S3_REGION'","bucket":"'$$S3_BUCKET_NAME'","endpoint":"'$$S3_ENDPOINT'","acl":"public-read","prefix":"debian"}}}' > ~/.aptly.conf
@@ -1139,12 +1145,14 @@ $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)): ci-upload-release-no
 ci-upload-node-linux-amd64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.deb
 
 .PHONY: ci-upload-node-linux-arm64
 ci-upload-node-linux-arm64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.deb
 
 .PHONY: ci-upload-node-darwin-arm64

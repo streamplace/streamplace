@@ -1,16 +1,15 @@
+import { MakerDeb } from "@electron-forge/maker-deb";
 import { MakerDMG } from "@electron-forge/maker-dmg";
 import { MakerSquirrel } from "@electron-forge/maker-squirrel";
 import { MakerZIP } from "@electron-forge/maker-zip";
-import type {
-  ForgeConfig,
-  ForgePackagerOptions,
-} from "@electron-forge/shared-types";
-// import { MakerDeb } from "@electron-forge/maker-deb";
-// import { MakerRpm } from "@electron-forge/maker-rpm";
 import { AutoUnpackNativesPlugin } from "@electron-forge/plugin-auto-unpack-natives";
 import { FusesPlugin } from "@electron-forge/plugin-fuses";
 import { WebpackPlugin } from "@electron-forge/plugin-webpack";
 import { PublisherS3 } from "@electron-forge/publisher-s3";
+import type {
+  ForgeConfig,
+  ForgePackagerOptions,
+} from "@electron-forge/shared-types";
 import { FuseV1Options, FuseVersion } from "@electron/fuses";
 import { MakerAppImage } from "@reforged/maker-appimage";
 import child_process from "child_process";
@@ -163,7 +162,20 @@ export default async function () {
           ]
         : []),
       new MakerZIP({}, ["darwin"]),
-      // new MakerRpm({}),
+      // The .deb installs chrome-sandbox setuid root, which AppImages can't do on
+      // Ubuntu 24.04+ (unprivileged user namespaces are restricted there).
+      new MakerDeb({
+        options: {
+          name: "streamplace-desktop",
+          productName: "Streamplace",
+          genericName: "Live Streaming",
+          bin: "Streamplace",
+          icon: "./assets/images/streamplace-logo.png",
+          section: "video",
+          categories: ["AudioVideo", "Video", "Network"],
+          homepage: "https://stream.place",
+        },
+      }),
       new MakerAppImage({
         options: {
           bin: "Streamplace",

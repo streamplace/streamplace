@@ -45,7 +45,9 @@ const DESKTOP = [
   "darwin-arm64.dmg",
   "darwin-arm64.zip",
   "linux-amd64.AppImage",
+  "linux-amd64.deb",
   "linux-arm64.AppImage",
+  "linux-arm64.deb",
   "windows-amd64.exe",
   `windows-amd64.${"a".repeat(40)}.nupkg`,
 ];

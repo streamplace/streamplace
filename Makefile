@@ -78,9 +78,12 @@ app: install
 	$(MAKE) whisper-wasm
 	pnpm run build
 
+# The pinned browser captioner make whisper-wasm builds into the app's assets.
+WHISPER_WASM := js/app/assets/whisper/$(shell sed -n 's/^REV=//p' hack/whisper-wasm/build.sh)/caption-whisper.wasm
+
 .PHONY: app-cached
 app-cached:
-	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; else echo "frontends already built, run make app to rebuild"; fi
+	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; elif [ ! -f $(WHISPER_WASM) ]; then $(MAKE) whisper-wasm; else echo "frontends already built, run make app to rebuild"; fi
 
 # Worker generation uses the workspace TypeScript compiler, which a fresh
 # checkout may not have installed yet.

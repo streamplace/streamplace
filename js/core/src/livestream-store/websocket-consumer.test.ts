@@ -549,3 +549,89 @@ describe("handleWebSocketMessages ingest problems", () => {
     expect(result.ingestProblems).toEqual([]);
   });
 });
+
+describe("handleWebSocketMessages pinned comments", () => {
+  const livestreamView = (uri: string, endedAt?: string) => ({
+    $type: "place.stream.livestream#livestreamView",
+    uri,
+    cid: "bafyls",
+    author: { did: "did:plc:streamer", handle: "streamer.example" },
+    indexedAt: "2026-09-30T00:00:00.000Z",
+    record: {
+      $type: "place.stream.livestream",
+      title: "stream",
+      createdAt: "2026-09-30T00:00:00.000Z",
+      ...(endedAt ? { endedAt } : {}),
+    },
+  });
+
+  const pinnedView = (record: Record<string, unknown> = {}) =>
+    ({
+      $type: "place.stream.chat.defs#pinnedRecordView",
+      uri: "at://did:plc:streamer/place.stream.chat.pinnedRecord/p1",
+      cid: "bafypin",
+      indexedAt: "2026-09-30T00:01:00.000Z",
+      record: {
+        $type: "place.stream.chat.pinnedRecord",
+        pinnedMessage: "at://did:plc:user/place.stream.chat.message/m1",
+        createdAt: "2026-09-30T00:01:00.000Z",
+        ...record,
+      },
+    }) as any;
+
+  it("clears a livestream-scoped pin when an ended livestream arrives", () => {
+    const lsURI = "at://did:plc:streamer/place.stream.livestream/ls1";
+    const initial = makeState({
+      livestream: livestreamView(lsURI) as any,
+      pinnedComment: pinnedView({ livestream: lsURI }),
+    });
+
+    const next = handleWebSocketMessages(initial, [
+      livestreamView(lsURI, "2026-09-30T01:00:00.000Z"),
+    ]);
+
+    expect(next.pinnedComment).toBeNull();
+  });
+
+  it("keeps a livestream-scoped pin across active title-change livestreams and clears when the new one ends", () => {
+    const ls1 = "at://did:plc:streamer/place.stream.livestream/ls1";
+    const ls2 = "at://did:plc:streamer/place.stream.livestream/ls2";
+    const initial = makeState({
+      livestream: livestreamView(ls1) as any,
+      pinnedComment: pinnedView({ livestream: ls1 }),
+    });
+
+    const afterTitleChange = handleWebSocketMessages(initial, [
+      livestreamView(ls2),
+    ]);
+    expect(afterTitleChange.pinnedComment).not.toBeNull();
+
+    const afterStreamEnd = handleWebSocketMessages(afterTitleChange, [
+      livestreamView(ls2, "2026-09-30T02:00:00.000Z"),
+    ]);
+    expect(afterStreamEnd.pinnedComment).toBeNull();
+  });
+
+  it("keeps permanent and timed pins when the livestream ends", () => {
+    const lsURI = "at://did:plc:streamer/place.stream.livestream/ls1";
+    const permanent = makeState({
+      livestream: livestreamView(lsURI) as any,
+      pinnedComment: pinnedView(),
+    });
+    expect(
+      handleWebSocketMessages(permanent, [
+        livestreamView(lsURI, "2026-09-30T01:00:00.000Z"),
+      ]).pinnedComment,
+    ).not.toBeNull();
+
+    const timed = makeState({
+      livestream: livestreamView(lsURI) as any,
+      pinnedComment: pinnedView({ expiresAt: "2099-01-01T00:00:00.000Z" }),
+    });
+    expect(
+      handleWebSocketMessages(timed, [
+        livestreamView(lsURI, "2026-09-30T01:00:00.000Z"),
+      ]).pinnedComment,
+    ).not.toBeNull();
+  });
+});

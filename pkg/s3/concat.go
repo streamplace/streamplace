@@ -144,7 +144,7 @@ func concatWithHeader(ctx context.Context, client concatAPI, bucket string, head
 						Key:             aws.String(dstKey),
 						UploadId:        aws.String(uploadID),
 						PartNumber:      aws.Int32(partNum),
-						CopySource:      aws.String(bucket + "/" + srcKeys[i]),
+						CopySource:      aws.String(copySourceFor(bucket, srcKeys[i])),
 						CopySourceRange: aws.String(fmt.Sprintf("bytes=%d-%d", wStart-offsets[i], wEnd-1-offsets[i])),
 					})
 					if err != nil {

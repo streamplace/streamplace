@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -33,6 +34,7 @@ func TestImportFileSplitsTracks(t *testing.T) {
 	require.Equal(t, "video", res.Tracks[0].Type)
 	require.Equal(t, "audio", res.Tracks[1].Type)
 	require.NotZero(t, res.Tracks[0].FPSNum)
+	require.Zero(t, res.Tracks[1].Source, "an upload's tracks are all originals")
 
 	metas := make([]*Metafile, len(res.Tracks))
 	for i, track := range res.Tracks {
@@ -144,7 +146,9 @@ func (f *fakePDS) Do(_ context.Context, _, _, _ string, _ map[string]any, body, 
 
 func TestPublishTracks(t *testing.T) {
 	pds := &fakePDS{}
-	source, err := publishTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", recordedTracks)
+	tracks := slices.Clone(recordedTracks)
+	markRenditions(tracks)
+	source, err := publishTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", tracks)
 	require.NoError(t, err)
 	require.Len(t, source.Tracks, 6)
 
@@ -171,7 +175,7 @@ func TestPublishTracks(t *testing.T) {
 		}
 		from := rec["derivedFrom"].([]any)[0].(map[string]any)
 		require.Equal(t, w.from, fmt.Sprintf("%s %s", from["cid"], from["uri"].(string)[len("at://did:plc:alice/"+constants.MUXL_TRACK+"/"):]))
-		require.NotContains(t, rec, "signers", "the streamer's key didn't sign the node's tracks")
+		require.NotContains(t, rec, "signers", "the node signs its renditions with its own key")
 	}
 	require.Equal(t, "caption", pds.records[5]["role"])
 }

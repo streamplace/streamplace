@@ -41,6 +41,7 @@ type TrackBlob struct {
 	Channels   uint32 `json:"channels,omitempty"`
 	Group      uint32 `json:"group,omitempty"` // audio tracks sharing a nonzero group carry the same sound
 	Language   string `json:"language,omitempty"`
+	Source     uint32 `json:"source,omitempty"` // ID of the track this one was made from, if any
 }
 
 // trackSplitter writes each track of a MUXL event stream to a blob of its own.
@@ -166,25 +167,30 @@ func tracksDurationMS(tracks []TrackBlob) int64 {
 	return out
 }
 
-// derivedFrom is the track t was made from, or nil for one the streamer sent.
-// Renditions of the source video follow it in track ID order; audio tracks in
-// the same group with another codec are re-encodes of the group's first track;
-// text is captions of the main audio.
-func derivedFrom(t TrackBlob, tracks []TrackBlob) *TrackBlob {
-	want := t.Type
-	if want == "text" {
-		want = "audio"
-	}
-	for i, s := range tracks {
-		if s.Type != want || (want == "audio" && t.Type == "audio" && s.Group != t.Group) {
-			continue
+// markRenditions sets Source on the tracks of a recording that were made from
+// another. Renditions of the source video follow it in track ID order; audio
+// tracks in the same group with another codec are re-encodes of the group's
+// first track; text is captions of the main audio.
+func markRenditions(tracks []TrackBlob) {
+	for i := range tracks {
+		t := &tracks[i]
+		for _, s := range tracks {
+			switch {
+			case t.Type == "text" && s.Type == "audio":
+			case t.Type == "video" && s.Type == "video":
+			case t.Type == "audio" && s.Type == "audio" && s.Group == t.Group:
+				if s.Codec == t.Codec && s.ID != t.ID {
+					continue
+				}
+			default:
+				continue
+			}
+			if s.ID != t.ID {
+				t.Source = s.ID
+			}
+			break
 		}
-		if s.ID == t.ID || (t.Type == "audio" && s.Codec == t.Codec) {
-			return nil
-		}
-		return &tracks[i]
 	}
-	return nil
 }
 
 // publishTracks publishes one ing.dasl.muxl.track record per track, sources
@@ -198,13 +204,12 @@ func publishTracks(ctx context.Context, client XRPCClient, did, signingKey strin
 	})
 	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	refs := make([]comatproto.RepoStrongRef, 0, len(ordered))
-	uris := map[uint32]string{}
+	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}
 	for _, t := range ordered {
 		rec := trackRecord(t, signingKey, createdAt)
-		if src := derivedFrom(t, tracks); src != nil {
-			uri := uris[src.ID]
-			rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: &ingdasl.MuxlTrack_TrackSource{Cid: src.CID, Uri: &uri}}}
-			// The node made it, so the streamer's key didn't sign it.
+		if src := sources[t.Source]; src != nil {
+			rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
+			// Renditions the node made are signed with its key, not the streamer's.
 			rec.Signers = nil
 		}
 		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)
@@ -217,7 +222,7 @@ func publishTracks(ctx context.Context, client XRPCClient, did, signingKey strin
 		if err != nil {
 			return nil, fmt.Errorf("putRecord %s track %d: %w", t.Type, t.ID, err)
 		}
-		uris[t.ID] = ref.Uri
+		sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
 		refs = append(refs, *ref)
 		log.Log(ctx, "published muxl.track", "type", t.Type, "trackId", t.ID, "cid", t.CID, "uri", ref.Uri)
 	}

@@ -3,11 +3,13 @@ package model
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/atdata"
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	glex "github.com/streamplace/glex/runtime"
 	"gorm.io/gorm"
@@ -41,6 +43,20 @@ func (t *MediaTrack) ToRecord() (glex.Record, error) {
 		return nil, fmt.Errorf("decode media track record: %w", err)
 	}
 	return rec, nil
+}
+
+// JSON is the record as it was signed, for a response. The typed structs can't
+// write JSON for a union variant they decoded from CBOR without knowing it.
+func (t *MediaTrack) JSON() (*glex.RawRecord, error) {
+	rec, err := atdata.UnmarshalCBOR(t.Record)
+	if err != nil {
+		return nil, fmt.Errorf("decode media track record: %w", err)
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return nil, fmt.Errorf("encode media track record: %w", err)
+	}
+	return &glex.RawRecord{Encoding: "json", Bytes: data}, nil
 }
 
 // TrackInfo is what a track record of either type says about where its media is.

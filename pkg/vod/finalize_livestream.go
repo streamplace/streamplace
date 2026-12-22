@@ -134,7 +134,12 @@ func splitRecordings(ctx context.Context, store blob.Store, staging string, keys
 	if err != nil {
 		return nil, fmt.Errorf("muxl unwrap: %w", err)
 	}
-	return split.Finish(ctx)
+	tracks, err := split.Finish(ctx)
+	if err != nil {
+		return nil, err
+	}
+	markRenditions(tracks)
+	return tracks, nil
 }
 
 // metafileTrackDurationMS sums a track's segment durations (in its timescale)

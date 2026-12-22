@@ -2,6 +2,7 @@ package atproto
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/bluesky-social/indigo/atproto/atdata"
@@ -10,6 +11,7 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/model"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 )
 
@@ -49,6 +51,19 @@ func TestHandleCreateUpdateIndexesMuxlTracks(t *testing.T) {
 	info, err := row.Info()
 	require.NoError(t, err)
 	require.Equal(t, model.TrackInfo{MediaType: "audio"}, info)
+
+	// A video using it still has a view, with the record as it was signed.
+	const video = "at://" + repo + "/place.stream.video/3mvvideo2222a"
+	require.NoError(t, mod.UpsertVideo(ctx, placestream.Video{
+		Source: placestream.Video_Source{MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: []comatproto.RepoStrongRef{{Uri: uri, Cid: cid}}}},
+	}, video))
+	view, err := mod.GetVideoView(ctx, video)
+	require.NoError(t, err)
+	body, err := json.Marshal(view.Tracks)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"tracks":["bafkr4ia","bafkr4ib"]`)
+	require.Contains(t, string(body), `"futureField":"x"`)
+	require.Contains(t, string(body), `"cid":"`+cid+`"`)
 
 	// Content this node can't fetch is a track without a blob, not an error.
 	unknown, _ := index("3mvtrack2222b", map[string]any{

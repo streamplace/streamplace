@@ -129,7 +129,7 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 			if t == nil {
 				continue
 			}
-			trackRec, err := t.ToRecord()
+			trackRec, err := t.JSON()
 			if err != nil {
 				return nil, err
 			}

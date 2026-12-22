@@ -200,7 +200,7 @@ func TestGetVideoList_HostedFilter(t *testing.T) {
 }
 
 // A video with a blob per track is only playable from a node holding all of
-// them, and its view carries the track records as they were signed.
+// them, and its view names each record.
 func TestGetVideoList_BlobPerTrack(t *testing.T) {
 	m, err := MakeDB(":memory:")
 	require.NoError(t, err)
@@ -235,7 +235,6 @@ func TestGetVideoList_BlobPerTrack(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, view.Tracks, 2)
 	require.Equal(t, "cid-audio", view.Tracks[1].Cid)
-	require.IsType(t, &ingdasl.MuxlTrack{}, view.Tracks[1].Record.Val)
 
 	var visited []string
 	require.NoError(t, m.WalkVideoContentBlobs(ctx, func(cid string) error {

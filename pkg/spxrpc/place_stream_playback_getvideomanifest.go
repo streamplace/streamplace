@@ -103,7 +103,7 @@ func (s *Server) videoManifest(c echo.Context) (*videoPlayback, *vodParts, *plac
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobCID)
+	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobs)
 	if err != nil {
 		return nil, nil, nil, err
 	}

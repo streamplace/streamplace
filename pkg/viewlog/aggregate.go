@@ -25,9 +25,10 @@ import (
 // segment_request events; tests can substitute a fake.
 type MetafileFetcher func(ctx context.Context, cid string) (*vod.Metafile, error)
 
-// TrackRefFetcher resolves a blob CID to the strongRefs of the
-// place.stream.media.track records whose muxlTrack lives in that
-// blob, keyed by the muxlTrack's in-container trackId. The aggregator
+// TrackRefFetcher resolves a blob CID to the strongRefs of the track
+// records whose media is in that blob: keyed by in-container trackId for
+// place.stream.media.track, by "" for an ing.dasl.muxl.track, whose blob
+// is one track. The aggregator
 // looks each in-container tid up to attribute bytes/duration to the
 // owning track record — user-contributed tracks (transcripts,
 // transcodes) attribute to their own record, the original tracks
@@ -60,9 +61,8 @@ type AggregateInput struct {
 	// segment_request is counted toward the sid view but contributes
 	// zero bytes / duration.
 	FetchMetafile MetafileFetcher
-	// FetchTrackRefs resolves a CID to the strongRefs of the
-	// place.stream.media.track records whose muxlTrack lives in that
-	// blob, keyed by in-container trackId. Required for per-track
+	// FetchTrackRefs resolves a CID to the strongRefs of the track
+	// records in that blob (see TrackRefFetcher). Required for per-track
 	// usage rows; when nil or returning no entry for a given tid the
 	// bytes/duration credit for that track is dropped (the sid view
 	// still counts).
@@ -80,7 +80,7 @@ type VideoCount struct {
 
 // TrackUsage is the objective half of the aggregator's output: how
 // many bytes + how much playback duration were served from one
-// place.stream.media.track record inside the window. The strongRef
+// track record inside the window. The strongRef
 // points at the track record whose bytes were transferred.
 type TrackUsage struct {
 	Track      comatproto.RepoStrongRef
@@ -225,7 +225,7 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 				// Per-track byte/duration accounting needs (a) the
 				// metafile that maps blob offsets to per-track
 				// segments and (b) the strongRef for each track's
-				// place.stream.media.track record. Both cached per
+				// record. Both cached per
 				// CID; nil cache entries mean "tried + missing" so
 				// we don't refetch.
 				if ev.CID == "" || ev.RangeEnd < ev.RangeStart {
@@ -276,7 +276,10 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 					if bytes == 0 {
 						continue
 					}
-					ref := refs[tid]
+					ref, ok := refs[tid]
+					if !ok {
+						ref = refs[""]
+					}
 					if ref.Uri == "" {
 						// No track record found for this in-container
 						// tid. Drop the credit — a TrackUsage row

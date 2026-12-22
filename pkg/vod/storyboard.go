@@ -162,6 +162,15 @@ func GenerateStoryboard(ctx context.Context, store blob.Store, cid string) error
 	return nil
 }
 
+// StoryboardCID is the blob a video's storyboard is generated from and keyed
+// by; "" for a video without a video track.
+func StoryboardCID(meta *Metafile) string {
+	if t := storyboardTrack(meta); t != nil {
+		return t.BlobCID
+	}
+	return ""
+}
+
 // storyboardTrack picks the cheapest video track to decode: H.264 over other
 // codecs, then the smallest.
 func storyboardTrack(meta *Metafile) *MetafileTrack {

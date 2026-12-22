@@ -1005,6 +1005,12 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return fmt.Errorf("failed to upsert taml chunk: %w", err)
 		}
 
+	case *ingdasl.MuxlTrack:
+		if err := atsync.Model.UpsertMuxlTrack(ctx, *rec, aturi, cid, *recCBOR); err != nil {
+			return fmt.Errorf("failed to upsert muxl track: %w", err)
+		}
+		log.Debug(ctx, "indexed muxl track", "uri", aturi.String())
+
 	case *placestream.MediaOrigin:
 		// Origin records are published by streamplace nodes (not users)
 		// against their own server-repo DID. The aturi's authority is

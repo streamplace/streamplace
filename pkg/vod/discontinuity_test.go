@@ -1,11 +1,8 @@
 package vod
 
 import (
-	"bytes"
 	"context"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/bdasl"
@@ -30,41 +27,18 @@ func TestMetafileFlagsReconnectDiscontinuity(t *testing.T) {
 	defer cancel()
 	ctx = log.WithLogValues(ctx, "test", "TestMetafileFlagsReconnectDiscontinuity")
 
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
+	scratch, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
-
-	buildSession := func() (b []byte, initLen int64) {
-		out := &bytes.Buffer{}
-		hasher := bdasl.NewWriter()
-		dst := teeWriter{hasher, out}
-		st, err := blob.NewFileStore(t.TempDir())
-		require.NoError(t, err)
-		mb := newMetafileBuilder(ctx, st)
-		_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), dst, mb, signer.SignerInput)
-		require.NoError(t, err)
-		blob := out.Bytes()
-		meta := mb.Finalize(hasher.CID(), int64(len(blob)))
-		return blob, minFirstOffset(t, meta)
-	}
-
-	s1, _ := buildSession()
-	s2, s2InitLen := buildSession()
-	reconnect := append(append([]byte(nil), s1...), s2[s2InitLen:]...)
+	s1, _ := initBlob(t, ctx, scratch)
+	_, s2, _ := signedFragments(t, ctx, scratch)
+	reconnect := append(append([]byte(nil), s1...), s2...)
 
 	// Regenerate the sidecars from the concatenated blob, exactly as finalize
 	// (and VOD transfer) do.
 	store, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	h := bdasl.NewWriter()
-	_, _ = h.Write(reconnect)
-	cid := h.CID()
-	w, err := store.NewWriter(ctx, BlobsPrefix+cid+".mp4", "video/mp4")
-	require.NoError(t, err)
-	_, err = w.Write(reconnect)
-	require.NoError(t, err)
-	require.NoError(t, w.Complete())
+	cid := bdasl.CID(reconnect)
+	require.NoError(t, writeBlob(ctx, store, BlobsPrefix+cid+".mp4", reconnect))
 
 	meta, _, err := regenerateSidecars(ctx, store, cid, int64(len(reconnect)))
 	require.NoError(t, err)

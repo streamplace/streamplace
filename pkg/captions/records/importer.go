@@ -38,7 +38,7 @@ const maxWritesPerCommit = 200
 // it.
 type ImportStore interface {
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
-	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
+	GetMediaTrackByURI(ctx context.Context, uri string) (*model.MediaTrack, error)
 	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*model.TamlTranscript, error)
 	Indexer
 }
@@ -182,10 +182,11 @@ func (im *Importer) Import(ctx context.Context, client XRPCClient, caller string
 	return &ImportResult{Transcript: ref, URIs: uris}, nil
 }
 
-// videoMedia names the video as the hosted media and pins its audio track by
-// that track record's CID: TAML has no pin kind yet for a track CID a host
-// publishes, so it is a host pin. A video without an indexed audio track
-// record (a clip) is pinned by its own record's CID.
+// videoMedia names the video as the hosted media and pins its audio track.
+// TAML has no pin kind yet for a track CID a host publishes, so it is a host
+// pin holding that CID, or the track record's CID where the track shares its
+// blob. A video without an indexed audio track record (a clip) is pinned by
+// its own record's CID.
 func (im *Importer) videoMedia(ctx context.Context, videoURI string, video *placestream.Video) (ingdasl.TamlTranscript_Media, error) {
 	if src := video.Source.MediaDefs_SourceTracks; src != nil {
 		for _, ref := range src.Tracks {
@@ -193,10 +194,22 @@ func (im *Importer) videoMedia(ctx context.Context, videoURI string, video *plac
 			if err != nil {
 				return ingdasl.TamlTranscript_Media{}, fmt.Errorf("get media track: %w", err)
 			}
-			if track != nil && track.Track.MediaDefs_MuxlTrack != nil && track.Track.MediaDefs_MuxlTrack.MediaType == "audio" {
-				audio := ref.Uri
-				return hostedMedia(videoURI, &audio, hostPin(ref.Cid)), nil
+			if track == nil {
+				continue
 			}
+			info, err := track.Info()
+			if err != nil {
+				return ingdasl.TamlTranscript_Media{}, err
+			}
+			if info.MediaType != "audio" {
+				continue
+			}
+			pin := track.Blob
+			if info.TrackID != "" {
+				pin = ref.Cid
+			}
+			audio := ref.Uri
+			return hostedMedia(videoURI, &audio, hostPin(pin)), nil
 		}
 	}
 	c, err := spid.GetCID(video)

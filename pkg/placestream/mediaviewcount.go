@@ -24,7 +24,7 @@ type MediaViewCount struct {
 	Count int64 `json:"count"`
 	// indexedAt: When the reporting node ran this aggregation. Useful for ordering successive reports.
 	IndexedAt string `json:"indexedAt"`
-	// tracks: Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the place.stream.media.track record whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records.
+	// tracks: Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the track record (ing.dasl.muxl.track or place.stream.media.track) whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records.
 	Tracks []MediaViewCount_TrackUsage `json:"tracks,omitempty"`
 	// video: AT-URI of the place.stream.video this count is for.
 	Video string `json:"video"`
@@ -63,14 +63,14 @@ func (t *MediaViewCount) UnmarshalCBOR(r io.Reader) error {
 
 // MediaViewCount_TrackUsage is a "trackUsage" in the place.stream.media.viewCount schema.
 //
-// One row of the tracks array: bytes + duration transferred for a single place.stream.media.track record over the window.
+// One row of the tracks array: bytes + duration transferred for a single track record over the window.
 type MediaViewCount_TrackUsage struct {
 	LexiconTypeID string `json:"$type,omitempty"`
 	// bytes: Total bytes served from this track over the window. Sum across attributed segment_requests' Range intersections with the track's segment offsets in the metafile.
 	Bytes int64 `json:"bytes"`
 	// durationMs: Total playback duration served from this track, in milliseconds. Per HLS segment in the range: (overlap bytes / segment bytes) * segment duration, so partial-segment fetches credit a proportional share of duration.
 	DurationMs int64 `json:"durationMs"`
-	// track: Strong reference to the place.stream.media.track record whose bytes were transferred.
+	// track: Strong reference to the track record whose bytes were transferred.
 	Track comatproto.RepoStrongRef `json:"track"`
 }
 

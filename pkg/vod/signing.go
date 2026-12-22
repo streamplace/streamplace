@@ -19,7 +19,7 @@ type uploadSigner struct {
 	// muxl-sign's sign-segment subcommand.
 	SignerInput muxl.SignerInput
 	// DIDKey is the did:key derived from the public half. It's recorded
-	// on every place.stream.media.track for this upload so verifiers can
+	// on every track record for this upload so verifiers can
 	// match the embedded C2PA signatures back to a key.
 	DIDKey string
 }

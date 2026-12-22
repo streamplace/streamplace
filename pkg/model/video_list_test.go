@@ -1,12 +1,14 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/ingdasl"
 
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -195,6 +197,52 @@ func TestGetVideoList_HostedFilter(t *testing.T) {
 		"at://did:plc:alice/place.stream.video/have1": true,
 		"at://did:plc:bob/place.stream.video/have2":   true,
 	}, got)
+}
+
+// A video with a blob per track is only playable from a node holding all of
+// them, and its view carries the track records as they were signed.
+func TestGetVideoList_BlobPerTrack(t *testing.T) {
+	m, err := MakeDB(":memory:")
+	require.NoError(t, err)
+	ctx := context.Background()
+	const videoURI = "at://did:plc:alice/place.stream.video/v"
+	tracks := []comatproto.RepoStrongRef{}
+	for _, name := range []string{"video", "audio"} {
+		rec := ingdasl.MuxlTrack{
+			Content: ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: "blob-" + name}},
+			Media:   ingdasl.MuxlTrack_Media{MuxlTrack_Text: &ingdasl.MuxlTrack_Text{Codec: name}},
+		}
+		var data bytes.Buffer
+		require.NoError(t, rec.MarshalCBOR(&data))
+		uri := "at://did:plc:alice/ing.dasl.muxl.track/" + name
+		require.NoError(t, m.UpsertMuxlTrack(ctx, rec, parseURI(t, uri), "cid-"+name, data.Bytes()))
+		tracks = append(tracks, comatproto.RepoStrongRef{Uri: uri, Cid: "cid-" + name})
+	}
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Source: placestream.Video_Source{MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: tracks}},
+	}, parseURI(t, videoURI)))
+
+	putOrigin(t, m, testServerDID, "blob-video")
+	out, err := m.GetVideoList(ctx, "", 25, "", testServerDID)
+	require.NoError(t, err)
+	require.Empty(t, out.Videos, "the audio is missing")
+
+	putOrigin(t, m, testServerDID, "blob-audio")
+	out, err = m.GetVideoList(ctx, "", 25, "", testServerDID)
+	require.NoError(t, err)
+	require.Len(t, out.Videos, 1)
+	view, err := m.GetVideoView(ctx, videoURI)
+	require.NoError(t, err)
+	require.Len(t, view.Tracks, 2)
+	require.Equal(t, "cid-audio", view.Tracks[1].Cid)
+	require.IsType(t, &ingdasl.MuxlTrack{}, view.Tracks[1].Record.Val)
+
+	var visited []string
+	require.NoError(t, m.WalkVideoContentBlobs(ctx, func(cid string) error {
+		visited = append(visited, cid)
+		return nil
+	}))
+	require.Equal(t, []string{"blob-video", "blob-audio"}, visited)
 }
 
 // TestGetVideoList_HostedClip verifies a clip is advertised iff the node

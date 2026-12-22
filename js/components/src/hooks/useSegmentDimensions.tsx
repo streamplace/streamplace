@@ -1,4 +1,4 @@
-import { place, VideoViewHydrated } from "streamplace";
+import { ing, place, VideoViewHydrated } from "streamplace";
 import { useLivestreamStoreOptional } from "../livestream-store";
 import { useVideoStoreOptional } from "../video-store";
 
@@ -32,8 +32,15 @@ function getVideoMetadata(view: VideoViewHydrated) {
   if (!view.tracks) {
     return null;
   }
-  for (const track of view.tracks) {
-    const meta = track.record.metadata;
+  for (const { record } of view.tracks) {
+    if (record.$type === "ing.dasl.muxl.track") {
+      if (ing.dasl.muxl.track.video.isTypeOf(record.media)) {
+        const { codedWidth, codedHeight } = record.media;
+        return { width: codedWidth, height: codedHeight };
+      }
+      continue;
+    }
+    const meta = record.metadata;
     if (!meta || !place.stream.media.track.commonMetadata.isTypeOf(meta)) {
       continue;
     }

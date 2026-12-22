@@ -56,14 +56,14 @@ func (r *WebsocketReplicator) serveVOD(ctx context.Context, req *official.Broadc
 		}
 		idle.Reset(vodIdleTimeout)
 		name, err := treq.Name()
-		ranges, ok := video.Tracks[name]
+		source, ok := video.Tracks[name]
 		if err != nil || !ok {
 			_ = treq.Abort(404)
 			continue
 		}
-		track, groups, err := acceptVODTrack(treq, uint64(len(ranges)))
+		track, groups, err := acceptVODTrack(treq, uint64(len(source.Segments)))
 		if err != nil {
-			log.Warn(ctx, "moq: could not serve a vod track", "blob", video.BlobCID, "track", name, "error", err)
+			log.Warn(ctx, "moq: could not serve a vod track", "blob", source.BlobCID, "track", name, "error", err)
 			continue
 		}
 		wg.Add(1)
@@ -81,8 +81,8 @@ func (r *WebsocketReplicator) serveVOD(ctx context.Context, req *official.Broadc
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					if err := r.serveVODGroup(ctx, video, ranges, greq); err != nil {
-						log.Warn(ctx, "moq: could not serve a vod group", "blob", video.BlobCID, "track", name, "group", greq.Sequence(), "error", err)
+					if err := r.serveVODGroup(ctx, video, source, greq); err != nil {
+						log.Warn(ctx, "moq: could not serve a vod group", "blob", source.BlobCID, "track", name, "group", greq.Sequence(), "error", err)
 					}
 				}()
 			}
@@ -116,12 +116,12 @@ func acceptVODTrack(req *official.TrackRequest, segments uint64) (*official.Trac
 
 // serveVODGroup answers a fetch of one segment with a single frame, the
 // segment's bytes, recorded in the view log like an HTTP range request.
-func (r *WebsocketReplicator) serveVODGroup(ctx context.Context, video *vod.ServableVideo, ranges []vod.ByteRange, req *official.GroupRequest) error {
-	if req.Sequence() >= uint64(len(ranges)) {
+func (r *WebsocketReplicator) serveVODGroup(ctx context.Context, video *vod.ServableVideo, track vod.ServableTrack, req *official.GroupRequest) error {
+	if req.Sequence() >= uint64(len(track.Segments)) {
 		return req.Abort(404)
 	}
-	segment := ranges[req.Sequence()]
-	payload, err := r.readVODRange(ctx, video.BlobCID, segment)
+	segment := track.Segments[req.Sequence()]
+	payload, err := r.readVODRange(ctx, track.BlobCID, segment)
 	if err != nil {
 		_ = req.Abort(500)
 		return err
@@ -132,7 +132,7 @@ func (r *WebsocketReplicator) serveVODGroup(ctx context.Context, video *vod.Serv
 			Ts:         time.Now().UTC(),
 			Type:       viewlog.EventTypeSegmentRequest,
 			SID:        video.SID,
-			CID:        video.BlobCID,
+			CID:        track.BlobCID,
 			OwnerDID:   video.OwnerDID,
 			RangeStart: segment.Offset,
 			RangeEnd:   segment.Offset + segment.Size - 1,

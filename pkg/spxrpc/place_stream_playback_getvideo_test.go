@@ -339,7 +339,7 @@ func TestTicksToDuration(t *testing.T) {
 	require.Equal(t, 29*time.Hour, ticksToDuration(29*3600*90000, 90000))
 }
 
-func TestResolveVideoBlob_SourceClip(t *testing.T) {
+func TestResolveVideoBlobs_SourceClip(t *testing.T) {
 	ctx := context.Background()
 	m, err := model.MakeDB(":memory:")
 	require.NoError(t, err)
@@ -399,17 +399,17 @@ func TestResolveVideoBlob_SourceClip(t *testing.T) {
 	require.NoError(t, m.UpsertVideo(ctx, clip, parseURI(clipURI)))
 
 	t.Run("non-clip parent resolves with no bounds", func(t *testing.T) {
-		got, err := s.resolveVideoBlob(ctx, parentURI)
+		got, err := s.resolveVideoBlobs(ctx, parentURI)
 		require.NoError(t, err)
-		require.Equal(t, parentCID, got.blobCID)
+		require.Equal(t, []string{parentCID}, got.blobs)
 		require.Equal(t, int64(0), got.clipStartMS)
 		require.Nil(t, got.clipEndMS)
 	})
 
 	t.Run("clip resolves to parent blob + surfaces bounds", func(t *testing.T) {
-		got, err := s.resolveVideoBlob(ctx, clipURI)
+		got, err := s.resolveVideoBlobs(ctx, clipURI)
 		require.NoError(t, err)
-		require.Equal(t, parentCID, got.blobCID, "clip should serve the parent's content")
+		require.Equal(t, []string{parentCID}, got.blobs, "clip should serve the parent's content")
 		require.Equal(t, int64(5_000), got.clipStartMS)
 		require.NotNil(t, got.clipEndMS)
 		require.Equal(t, int64(10_000), *got.clipEndMS)
@@ -433,7 +433,7 @@ func TestResolveVideoBlob_SourceClip(t *testing.T) {
 			},
 		}
 		require.NoError(t, m.UpsertVideo(ctx, nested, parseURI(nestedURI)))
-		_, err := s.resolveVideoBlob(ctx, nestedURI)
+		_, err := s.resolveVideoBlobs(ctx, nestedURI)
 		require.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok)

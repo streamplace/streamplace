@@ -1,21 +1,9 @@
 package vod
 
 import (
-	"sort"
 	"strconv"
 	"stream.place/streamplace/pkg/muxl"
 )
-
-func metafileTextTracks(meta *Metafile) []textProbeJSON {
-	var tracks []textProbeJSON
-	for id, t := range meta.Tracks {
-		if t.Type == "text" {
-			tracks = append(tracks, textProbeJSON{TrackID: id, Language: t.Language, Label: t.Label})
-		}
-	}
-	sort.Slice(tracks, func(i, j int) bool { return tracks[i].TrackID < tracks[j].TrackID })
-	return tracks
-}
 
 func mergeCatalog(dst, src *muxl.MuxlCatalog) *muxl.MuxlCatalog {
 	if dst == nil {
@@ -56,6 +44,8 @@ func mergeCatalog(dst, src *muxl.MuxlCatalog) *muxl.MuxlCatalog {
 
 // catalogCaptionReference chooses an AV track actually present in this GoP.
 // Keeping the association here avoids guessing it from byte ordering later.
+// A text track alone in its blob is its own clock: its segments span their
+// GoPs, so this only misplaces captions that started after the video did.
 func catalogCaptionReference(cat *muxl.MuxlCatalog, tracks map[string][]byte) (string, uint32) {
 	if cat == nil {
 		return "", 0
@@ -73,6 +63,15 @@ func catalogCaptionReference(cat *muxl.MuxlCatalog, tracks map[string][]byte) (s
 	}
 	if scale == 0 && cat.Audio != nil {
 		for _, c := range cat.Audio.Renditions {
+			key := strconv.FormatUint(uint64(c.TrackID()), 10)
+			if _, ok := tracks[key]; ok && (scale == 0 || c.TrackID() < id) {
+				id = c.TrackID()
+				scale = c.Timescale()
+			}
+		}
+	}
+	if scale == 0 && cat.Text != nil {
+		for _, c := range cat.Text.Renditions {
 			key := strconv.FormatUint(uint64(c.TrackID()), 10)
 			if _, ok := tracks[key]; ok && (scale == 0 || c.TrackID() < id) {
 				id = c.TrackID()

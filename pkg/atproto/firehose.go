@@ -489,6 +489,7 @@ var CollectionFilter = []string{
 	constants.APP_BSKY_GRAPH_VERIFICATION,
 	constants.TAML_TRANSCRIPT,
 	constants.TAML_CHUNK,
+	constants.MUXL_TRACK,
 }
 
 // indexedCollection is [CollectionFilter] plus our own place.stream.* space.
@@ -762,7 +763,7 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 				}
 			}
 
-			if collection.String() == constants.PLACE_STREAM_MEDIA_TRACK {
+			if collection.String() == constants.PLACE_STREAM_MEDIA_TRACK || collection.String() == constants.MUXL_TRACK {
 				log.Debug(ctx, "deleting media track", "uri", uri)
 				if err := atsync.Model.DeleteMediaTrack(ctx, uri); err != nil {
 					log.Error(ctx, "failed to delete media track", "err", err)

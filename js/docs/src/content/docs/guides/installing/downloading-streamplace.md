@@ -184,8 +184,7 @@ routing traffic.
 If the new node still has access to the old VOD objects but lost its server
 repository, point it at the original playback bucket (or local playback store).
 Make sure the node's SQLite model index is up to date: recovery uses the
-published `place.stream.video` and `place.stream.media.track` records already in
-that index. It does not fetch records from the network.
+published `place.stream.video` and track records already in that index. It does not fetch records from the network.
 
 Run on the node against the private admin listener:
 

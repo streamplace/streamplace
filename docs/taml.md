@@ -39,8 +39,10 @@ token encoding in `pkg/captions/transcript`, records in
 - **VOD imports.** An uploaded VTT/SRT file is one `applyWrites` commit: its
   chunks, then a transcript `derivedFrom` the owner's current transcript of
   the video in that language. Earlier versions are kept. The audio is pinned
-  with a `#hostPin` whose `id` is the CID of the video's audio
-  `place.stream.media.track` record, named in `audio.record`.
+  with a `#hostPin` whose `id` is the content CID of the video's audio
+  `ing.dasl.muxl.track`, named in `audio.record`. An older video's audio shares
+  its blob with other tracks, so its `place.stream.media.track` record's CID is
+  used instead.
 - **Reading (§7, §9).** For a video, the owner's and this node's transcripts
   are shown. Versions named in another's `derivedFrom` are not current; of the
   rest, the latest by record key is. Chunks are fetched by the listed URIs; a
@@ -59,7 +61,7 @@ token encoding in `pkg/captions/transcript`, records in
 | Chunk length ~10 min, ending at a paragraph break or long pause (§3)                           | ~1 min live, ending at flush time; imports chunk at about 5 min, at a sentence end or long silence                      | Live chunks are written as speech arrives                                                                                            |
 | `timingResolutionMs`, gaps below it removed (§2, §4)                                           | Not set; every gap is kept                                                                                              | The resolution isn't reported by the engines                                                                                         |
 | `provenance.method` for captions that come with the media (CEA-608/708, pushed) or from a file | Unset (§11 lists this as open); the reader infers them from the media type                                              | No defined value                                                                                                                     |
-| Published-track-CID pin kind (§5, §11)                                                         | VOD: `#hostPin` with the audio track record's CID                                                                       | Kind undefined; the record already content-addresses the blob and track                                                              |
+| Published-track-CID pin kind (§5, §11)                                                         | VOD: `#hostPin` with the CID of the audio track's own blob                                                              | Kind undefined; see [muxl-tracks.md](muxl-tracks.md)                                                                                 |
 | Live `audio.record`                                                                            | Unset                                                                                                                   | No audio track record exists until the VOD is finalized                                                                              |
 | Live trackPin scope                                                                            | Covers one writer session's segments                                                                                    | A livestream record can span several ingest sessions                                                                                 |
 | Readers check pins (§5, §9)                                                                    | Not checked                                                                                                             | Needs the audio segments at read time                                                                                                |

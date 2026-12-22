@@ -4,6 +4,7 @@
     "app.bsky.actor.defs",
     "app.bsky.actor.getProfile",
     "app.bsky.actor.profile",
+    "app.bsky.actor.searchActorsTypeahead",
     "app.bsky.feed.getFeedSkeleton",
     "app.bsky.feed.post",
     "app.bsky.graph.block",
@@ -47,6 +48,10 @@
     "app.bsky.actor.profile": {
       "uri": "at://did:plc:4v4y5r3lwsbtmsxhile2ljac/com.atproto.lexicon.schema/app.bsky.actor.profile",
       "cid": "bafyreia6umzg3a6d7mjbow4p57tviey45muohklhgsvjoamcctoiusr4pe"
+    },
+    "app.bsky.actor.searchActorsTypeahead": {
+      "uri": "at://did:plc:4v4y5r3lwsbtmsxhile2ljac/com.atproto.lexicon.schema/app.bsky.actor.searchActorsTypeahead",
+      "cid": "bafyreigydtxvpnrndvk7iws4uypd6adqzohcdafeuqajiqmmbcqq5vatmu"
     },
     "app.bsky.actor.status": {
       "uri": "at://did:plc:4v4y5r3lwsbtmsxhile2ljac/com.atproto.lexicon.schema/app.bsky.actor.status",

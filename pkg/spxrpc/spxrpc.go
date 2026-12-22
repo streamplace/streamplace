@@ -41,6 +41,7 @@ type Server struct {
 	OGImageCache    *cache.Cache
 	LiveUsersCache  *cache.Cache
 	GameSearchCache *cache.Cache
+	TypeaheadCache  *cache.Cache
 	ScoreCache      *cache.Cache
 	accountDates    *cache.Cache
 	accountLookups  singleflight.Group
@@ -109,6 +110,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		OGImageCache:    cache.New(5*time.Minute, 10*time.Minute),
 		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
 		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
+		TypeaheadCache:  cache.New(60*time.Second, 2*time.Minute),
 		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
 		accountDates:    cache.New(24*time.Hour, time.Hour),
 		accountSlots:    semaphore.NewWeighted(maxAccountLookups),

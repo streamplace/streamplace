@@ -78,6 +78,13 @@ An active `verified` label on the account DID from any labeler in `SP_LABELERS`
 bypasses the age check. Labels on individual records do not qualify. Verification
 does not override `!hide`.
 
+### Handle typeahead
+
+The node proxies the login form's handle suggestions, so viewers' IP addresses
+aren't sent to a third party. `SP_TYPEAHEAD_URL` (or `--typeahead-url`) can name
+any service that implements `app.bsky.actor.searchActorsTypeahead`; the default
+is `https://typeahead.waow.tech`.
+
 ### Reusing a former PDS hostname
 
 A Streamplace node does not host the accounts from a PDS that previously ran at

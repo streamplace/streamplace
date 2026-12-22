@@ -305,6 +305,67 @@
         ]
       }
     },
+    "/xrpc/app.bsky.actor.searchActorsTypeahead": {
+      "get": {
+        "summary": "Find actor suggestions for a prefix search term. Expected use is for auto-completion during text field entry. Does not require auth.",
+        "operationId": "app.bsky.actor.searchActorsTypeahead",
+        "tags": ["app.bsky.actor"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "actors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/app.bsky.actor.defs_profileViewBasic"
+                      }
+                    }
+                  },
+                  "required": ["actors"]
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Search query prefix; not a full query string.",
+            "schema": {
+              "type": "string",
+              "description": "Search query prefix; not a full query string."
+            }
+          },
+          {
+            "name": "term",
+            "in": "query",
+            "required": false,
+            "description": "DEPRECATED: use 'q' instead.",
+            "schema": {
+              "type": "string",
+              "description": "DEPRECATED: use 'q' instead."
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ]
+      }
+    },
     "/xrpc/app.bsky.feed.getFeedSkeleton": {
       "get": {
         "summary": "Get a skeleton of a feed provided by a feed generator. Auth is optional, depending on provider requirements, and provides the DID of the requester. Implemented by Feed Generator Service.",

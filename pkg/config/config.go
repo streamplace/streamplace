@@ -205,6 +205,7 @@ type CLI struct {
 	GamesAPIURL                string
 	GamesAPIClientKey          string
 	GamesAPIClientSecret       string
+	TypeaheadURL               string
 	BetaInviteDID              string
 	ViewLogFlushInterval       time.Duration
 	ViewCountAggregateInterval time.Duration
@@ -961,6 +962,17 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Usage:       "Client secret for authenticating with the games.gamesgamesgamesgames API",
 				Destination: &cli.GamesAPIClientSecret,
 				Sources:     urfavecli.EnvVars("SP_GAMES_API_CLIENT_SECRET"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "typeahead-url",
+				Usage:       "URL of the app.bsky.actor.searchActorsTypeahead service behind the login form's handle suggestions",
+				Value:       "https://typeahead.waow.tech",
+				Destination: &cli.TypeaheadURL,
+				Sources:     urfavecli.EnvVars("SP_TYPEAHEAD_URL"),
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					cli.TypeaheadURL = strings.TrimRight(s, "/")
+					return nil
+				},
 			},
 			&urfavecli.BoolFlag{
 				Name:        "livepeer-debug",

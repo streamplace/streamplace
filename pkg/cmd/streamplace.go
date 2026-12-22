@@ -621,9 +621,9 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	// goroutine fires per --view-count-aggregate-interval; statedb's
 	// unique TaskKey makes the cross-node race a no-op for losers.
 	if vodStore != nil && cli.ViewCountAggregateInterval > 0 {
-		// Resolver: for a blob CID, return strongRefs of every
-		// place.stream.media.track record whose muxlTrack lives in
-		// that blob, keyed by in-container trackId. Used by the
+		// Resolver: for a blob CID, return strongRefs of every track
+		// record whose media is in that blob, keyed as
+		// viewlog.TrackRefFetcher describes. Used by the
 		// aggregator to attribute bytes/duration to the right track
 		// record (the streamer's original track records or, later,
 		// user-contributed transcript/transcode tracks).
@@ -634,20 +634,13 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			}
 			out := make(map[string]comatproto.RepoStrongRef, len(rows))
 			for _, row := range rows {
-				rec, err := row.ToRecord()
+				info, err := row.Info()
 				if err != nil {
 					log.Warn(ctx, "viewlog refs: decode track record",
 						"uri", row.URI, "error", err)
 					continue
 				}
-				if rec.Track.MediaDefs_MuxlTrack == nil {
-					continue
-				}
-				tid := rec.Track.MediaDefs_MuxlTrack.TrackId
-				if tid == "" {
-					continue
-				}
-				out[tid] = comatproto.RepoStrongRef{
+				out[info.TrackID] = comatproto.RepoStrongRef{
 					LexiconTypeID: "com.atproto.repo.strongRef",
 					Uri:           row.URI,
 					Cid:           row.CID,
@@ -1161,22 +1154,17 @@ func runVODTest(ctx context.Context, path string) error {
 	fmt.Printf("vod-test: processing %s (%d bytes)\n", path, info.Size())
 
 	start := time.Now()
-	result, outBytes, err := vod.ProcessToDiscard(ctx, f, info.Size())
+	tracks, outBytes, err := vod.ProcessToDiscard(ctx, f, info.Size())
 	elapsed := time.Since(start)
 
 	if err != nil {
 		fmt.Printf("vod-test: pipeline FAILED after %s: %v\n", elapsed, err)
 		return err
 	}
-	fmt.Printf("vod-test: pipeline OK in %s, duration=%dms, output=%d bytes\n", elapsed, result.DurationMS, outBytes)
-	if result.Video != nil {
-		fmt.Printf("  video track %d: codec=%s %dx%d fps=%d/%d\n",
-			result.Video.TrackID, result.Video.Codec, result.Video.Width, result.Video.Height,
-			result.Video.FPSNum, result.Video.FPSDen)
-	}
-	for _, a := range result.Audio {
-		fmt.Printf("  audio track %d: codec=%s rate=%d channels=%d\n",
-			a.TrackID, a.Codec, a.Rate, a.Channels)
+	fmt.Printf("vod-test: pipeline OK in %s, output=%d bytes\n", elapsed, outBytes)
+	for _, t := range tracks {
+		fmt.Printf("  %s track %d: codec=%s %dx%d fps=%d/%d rate=%d channels=%d duration=%dms\n",
+			t.Type, t.ID, t.Codec, t.Width, t.Height, t.FPSNum, t.FPSDen, t.SampleRate, t.Channels, t.DurationMS)
 	}
 	return nil
 }
@@ -1585,7 +1573,7 @@ func runSync(ctx context.Context, build *config.BuildFlags, cmd *urfavecli.Comma
 }
 
 // resolveLiveSigningKey returns the did:key whose private half signed a
-// streamer's live segments, for stamping on live-to-VOD place.stream.media.track
+// streamer's live segments, for stamping on live-to-VOD track
 // records so playback can verify them. It picks the most recently created
 // non-revoked place.stream.key for the repo; streamers normally have exactly
 // one. Errors if the repo has no active signing key.

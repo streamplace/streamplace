@@ -13,7 +13,7 @@ import (
 )
 
 // ImportFile runs a local media file through the VOD pipeline into store, with no
-// upload row or statedb: the content blob and metafile land at their
+// upload row or statedb: each track's blob and metafile land at their
 // content-addressed keys. The caller publishes records from the result.
 func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResult, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.ImportFile")
@@ -30,24 +30,16 @@ func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResu
 	}
 	span.SetAttributes(attribute.Int64("source_size_bytes", st.Size()))
 
-	stagingKey := StagingPrefix + "import-" + uuid.NewString() + ".mp4"
-	res, err := buildContentBlob(ctx, span, store, f, st.Size(), stagingKey, &countingWriter{}, func(int) {})
+	res, err := buildTracks(ctx, span, store, f, st.Size(), StagingPrefix+"import-"+uuid.NewString(), &byteCounter{})
 	if err != nil {
 		return nil, err
 	}
-	log.Log(ctx, "imported VOD file", "path", path, "cid", res.CID, "blob_size", res.BlobSize)
+	log.Log(ctx, "imported VOD file", "path", path, "tracks", len(res.Tracks))
 	return res, nil
 }
 
-// PublishImportTracks publishes the place.stream.media.track records for an
+// PublishImportTracks publishes an ing.dasl.muxl.track record per track of an
 // imported file into did's repo and returns them as a video record's source.
 func PublishImportTracks(ctx context.Context, client XRPCClient, did string, res *ImportResult) (*placestream.MediaDefs_SourceTracks, error) {
-	source, err := publishSourceTracks(ctx, client, did, res.CID, res.BlobSize, res.SigningKey, res.Probe, nil)
-	if err != nil {
-		return nil, err
-	}
-	if source == nil {
-		return nil, fmt.Errorf("imported file %s has no audio or video tracks", res.CID)
-	}
-	return source, nil
+	return publishTracks(ctx, client, did, res.SigningKey, res.Tracks)
 }

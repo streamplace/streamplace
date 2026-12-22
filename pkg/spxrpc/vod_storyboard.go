@@ -35,8 +35,11 @@ func (s *Server) HandleGetVideoStoryboard(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	cid := playback.resolved.blobCID
-	sb, err := s.loadStoryboard(ctx, cid)
+	cid := vod.StoryboardCID(playback.meta)
+	if cid == "" {
+		return errStoryboardNotFound
+	}
+	sb, err := s.loadStoryboard(ctx, playback.resolved.blobs, cid)
 	if errors.Is(err, blob.ErrNotFound) {
 		if s.statefulDB != nil {
 			if err := s.statefulDB.EnqueueVODStoryboard(ctx, cid); err != nil {
@@ -97,9 +100,9 @@ func (s *Server) HandleGetVideoStoryboardSheet(c echo.Context) error {
 }
 
 // loadStoryboard reads cid's storyboard once it exists, then keeps it with
-// the blob's other cached playback parts.
-func (s *Server) loadStoryboard(ctx context.Context, cid string) (*vod.Storyboard, error) {
-	parts, err := s.videoParts(ctx, cid)
+// the video's other cached playback parts.
+func (s *Server) loadStoryboard(ctx context.Context, blobs []string, cid string) (*vod.Storyboard, error) {
+	parts, err := s.videoParts(ctx, blobs)
 	if err != nil {
 		return nil, err
 	}

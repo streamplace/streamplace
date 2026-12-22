@@ -14,6 +14,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/records"
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -24,7 +25,7 @@ import (
 type VideoCaptions struct {
 	Model interface {
 		GetVideoByURI(context.Context, string) (*placestream.Video, error)
-		GetMediaTrackByURI(context.Context, string) (*placestream.MediaTrack, error)
+		TrackBlobs(context.Context, []comatproto.RepoStrongRef) ([]string, error)
 	}
 	Store   blob.Store
 	Records captions.VideoCaptions
@@ -78,13 +79,13 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 				out.tracks = append(out.tracks, track)
 				out.cues[track.ID] = clipCaptionCues(parent.cues[track.ID], time.Duration(clip.Start)*time.Millisecond, time.Duration(clip.End)*time.Millisecond)
 			}
-		} else if src := rec.Source.MediaDefs_SourceTracks; src != nil && len(src.Tracks) > 0 {
-			track, err := p.Model.GetMediaTrackByURI(ctx, src.Tracks[0].Uri)
+		} else if src := rec.Source.MediaDefs_SourceTracks; src != nil {
+			blobs, err := p.Model.TrackBlobs(ctx, src.Tracks)
 			if err != nil {
 				return nil, err
 			}
-			if track != nil && track.Track.MediaDefs_MuxlTrack != nil {
-				if err := p.readMuxl(ctx, track.Track.MediaDefs_MuxlTrack.Blob, uri, out); err != nil {
+			for _, cid := range blobs {
+				if err := p.readMuxl(ctx, cid, uri, out); err != nil {
 					return nil, err
 				}
 			}

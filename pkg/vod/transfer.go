@@ -305,7 +305,7 @@ func regenerateSidecars(ctx context.Context, store blob.Store, contentCID string
 	}
 	defer r.Close()
 
-	mb := newFragmentMetafileBuilder(ctx, store)
+	mb := newMetafileBuilder(ctx, store)
 	whole := bdasl.NewWriter()
 	fragments := bdasl.NewWriter()
 	var fragSize, initLen int64

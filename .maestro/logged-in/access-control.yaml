@@ -109,6 +109,9 @@ onFlowComplete:
             id: "access-add-grant-button"
           direction: DOWN
           timeout: 15000
+          # A sliver at the bottom counts as visible, with the role picker still
+          # under the tab bar.
+          centerElement: true
       - tapOn:
           id: "access-grant-role-streamer"
       - tapOn:

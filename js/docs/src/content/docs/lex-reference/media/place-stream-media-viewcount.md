@@ -19,14 +19,14 @@ A streamplace node's report of view counts for one place.stream.video over a clo
 
 **Record Properties:**
 
-| Name          | Type                                  | Req'd | Description                                                                                                                                                                                                                                                                                                 | Constraints        |
-| ------------- | ------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| `video`       | `string`                              | ✅    | AT-URI of the place.stream.video this count is for.                                                                                                                                                                                                                                                         | Format: `at-uri`   |
-| `count`       | `integer`                             | ✅    | Number of distinct sessions the reporting node observed as a view over [windowStart, windowEnd).                                                                                                                                                                                                            | Min: 0             |
-| `windowStart` | `string`                              | ✅    | Inclusive lower bound of the aggregation window.                                                                                                                                                                                                                                                            | Format: `datetime` |
-| `windowEnd`   | `string`                              | ✅    | Exclusive upper bound of the aggregation window.                                                                                                                                                                                                                                                            | Format: `datetime` |
-| `tracks`      | Array of [`#trackUsage`](#trackusage) | ❌    | Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the place.stream.media.track record whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records. |                    |
-| `indexedAt`   | `string`                              | ✅    | When the reporting node ran this aggregation. Useful for ordering successive reports.                                                                                                                                                                                                                       | Format: `datetime` |
+| Name          | Type                                  | Req'd | Description                                                                                                                                                                                                                                                                                                                                | Constraints        |
+| ------------- | ------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
+| `video`       | `string`                              | ✅    | AT-URI of the place.stream.video this count is for.                                                                                                                                                                                                                                                                                        | Format: `at-uri`   |
+| `count`       | `integer`                             | ✅    | Number of distinct sessions the reporting node observed as a view over [windowStart, windowEnd).                                                                                                                                                                                                                                           | Min: 0             |
+| `windowStart` | `string`                              | ✅    | Inclusive lower bound of the aggregation window.                                                                                                                                                                                                                                                                                           | Format: `datetime` |
+| `windowEnd`   | `string`                              | ✅    | Exclusive upper bound of the aggregation window.                                                                                                                                                                                                                                                                                           | Format: `datetime` |
+| `tracks`      | Array of [`#trackUsage`](#trackusage) | ❌    | Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the track record (ing.dasl.muxl.track or place.stream.media.track) whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records. |                    |
+| `indexedAt`   | `string`                              | ✅    | When the reporting node ran this aggregation. Useful for ordering successive reports.                                                                                                                                                                                                                                                      | Format: `datetime` |
 
 ---
 
@@ -36,13 +36,13 @@ A streamplace node's report of view counts for one place.stream.video over a clo
 
 **Type:** `object`
 
-One row of the tracks array: bytes + duration transferred for a single place.stream.media.track record over the window.
+One row of the tracks array: bytes + duration transferred for a single track record over the window.
 
 **Properties:**
 
 | Name         | Type                                                                                                                                   | Req'd | Description                                                                                                                                                                                                            | Constraints |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `track`      | [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | Strong reference to the place.stream.media.track record whose bytes were transferred.                                                                                                                                  |             |
+| `track`      | [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | Strong reference to the track record whose bytes were transferred.                                                                                                                                                     |             |
 | `bytes`      | `integer`                                                                                                                              | ✅    | Total bytes served from this track over the window. Sum across attributed segment_requests' Range intersections with the track's segment offsets in the metafile.                                                      | Min: 0      |
 | `durationMs` | `integer`                                                                                                                              | ✅    | Total playback duration served from this track, in milliseconds. Per HLS segment in the range: (overlap bytes / segment bytes) * segment duration, so partial-segment fetches credit a proportional share of duration. | Min: 0      |
 
@@ -85,7 +85,7 @@ One row of the tracks array: bytes + duration transferred for a single place.str
           },
           "tracks": {
             "type": "array",
-            "description": "Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the place.stream.media.track record whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records.",
+            "description": "Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the track record (ing.dasl.muxl.track or place.stream.media.track) whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records.",
             "items": {
               "type": "ref",
               "ref": "#trackUsage"
@@ -101,13 +101,13 @@ One row of the tracks array: bytes + duration transferred for a single place.str
     },
     "trackUsage": {
       "type": "object",
-      "description": "One row of the tracks array: bytes + duration transferred for a single place.stream.media.track record over the window.",
+      "description": "One row of the tracks array: bytes + duration transferred for a single track record over the window.",
       "required": ["track", "bytes", "durationMs"],
       "properties": {
         "track": {
           "type": "ref",
           "ref": "com.atproto.repo.strongRef",
-          "description": "Strong reference to the place.stream.media.track record whose bytes were transferred."
+          "description": "Strong reference to the track record whose bytes were transferred."
         },
         "bytes": {
           "type": "integer",

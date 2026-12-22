@@ -56,13 +56,6 @@ func TestGenerateThumbnailFlatBlob(t *testing.T) {
 	require.NoError(t, err)
 
 	// Rebuild the sidecars (metafile + per-track inits) from the blob itself.
-	// newFragmentMetafileBuilder is what the paths that produce a flat blob
-	// use (ProcessVOD, finalizeLivestream), so the offsets here are
-	// fragment-relative exactly as a production metafile's are.
-	//
-	// Deliberately NOT regenerateSidecars: that uses newMetafileBuilder, whose
-	// legacy [init][segments] assumption shifts every offset by the init
-	// length — a separate transfer-path bug (see transfer.go's follow-up note).
 	meta, err := buildFragmentMetafile(ctx, t, store, cid, info.Size())
 	require.NoError(t, err)
 	var video *MetafileTrack
@@ -95,7 +88,7 @@ func buildFragmentMetafile(ctx context.Context, t *testing.T, store blob.Store, 
 	}
 	defer r.Close()
 
-	mb := newFragmentMetafileBuilder(ctx, store)
+	mb := newMetafileBuilder(ctx, store)
 	eventCh := make(chan *muxl.MuxlEvent, 16)
 	producerErr := make(chan error, 1)
 	go func() {
@@ -112,8 +105,7 @@ func buildFragmentMetafile(ctx context.Context, t *testing.T, store blob.Store, 
 	}
 	meta := mb.Finalize(cid, size)
 
-	// ProcessVOD/finalizeLivestream set this from the header they synthesized;
-	// here the blob is already assembled, so recover it as the bytes the
+	// The blob is already assembled, so recover the header size as the bytes the
 	// fragments don't account for ([flat-header][fragments]).
 	var fragments int64
 	for _, tr := range meta.Tracks {

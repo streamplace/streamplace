@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/psession"
 	"stream.place/streamplace/pkg/vod"
@@ -68,8 +70,7 @@ func TestVideoManifestPlayback(t *testing.T) {
 	require.Equal(t, "moq", manifest.Sources[0].Type)
 	served, err := s.ResolveServableVideo(ctx, fixtureDID, "rkey1", manifest.Sid)
 	require.NoError(t, err)
-	require.Equal(t, "bafyblob", served.BlobCID)
-	require.Equal(t, []vod.ByteRange{{Offset: 142, Size: 2000}, {Offset: 2142, Size: 1800}}, served.Tracks["1"])
+	require.Equal(t, vod.ServableTrack{BlobCID: "bafyblob", Segments: []vod.ByteRange{{Offset: 142, Size: 2000}, {Offset: 2142, Size: 1800}}}, served.Tracks["1"])
 	_, err = s.ResolveServableVideo(ctx, fixtureDID, "rkey1", "forged")
 	require.Error(t, err)
 	_, wrongOwner := psession.Mint(key, "did:plc:other", "", psession.ScopePublic, time.Hour, time.Now())
@@ -89,7 +90,7 @@ func TestVideoManifestPlayback(t *testing.T) {
 	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceClip: &placestream.MediaDefs_SourceClip{Video: fixtureURI, Start: 1000, End: 2000}}}, parse(clipURI)))
 	served, err = s.ResolveServableVideo(ctx, fixtureDID, "clip", manifest.Sid)
 	require.NoError(t, err)
-	require.Equal(t, "bafyblob", served.BlobCID)
+	require.Equal(t, "bafyblob", served.Tracks["1"].BlobCID)
 	rec, c = request(clipURI)
 	require.NoError(t, s.HandleGetVideoManifest(c))
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &manifest))
@@ -128,4 +129,61 @@ func TestVideoManifestPlayback(t *testing.T) {
 		require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
 		require.Nil(t, boot)
 	})
+}
+
+// A video whose tracks have a blob each plays like one that keeps them
+// together, and is unavailable when any track's owner is banned.
+func TestPlaybackAcrossTrackBlobs(t *testing.T) {
+	ctx := context.Background()
+	m := newTestModel(t)
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	s := &Server{e: echo.New(), model: m, playbackStore: store, cli: &config.CLI{}}
+	key := []byte("01234567890123456789012345678901")
+	s.sessionKeyCache.Store(&key)
+	parse := func(uri string) syntax.ATURI {
+		parsed, err := syntax.ParseATURI(uri)
+		require.NoError(t, err)
+		return parsed
+	}
+	whole := fixtureMetafile()
+	var refs []comatproto.RepoStrongRef
+	for _, tr := range []struct{ id, blob, owner string }{{"1", "bafyvideo", fixtureDID}, {"2", "bafydub", testOtherUser}} {
+		track := whole.Tracks[tr.id]
+		track.BlobCID = tr.blob
+		data, err := json.Marshal(vod.Metafile{BlobCID: tr.blob, Tracks: map[string]vod.MetafileTrack{tr.id: track}})
+		require.NoError(t, err)
+		w, err := store.NewWriter(ctx, vod.BlobsPrefix+tr.blob+".json", "application/json")
+		require.NoError(t, err)
+		_, err = w.Write(data)
+		require.NoError(t, err)
+		require.NoError(t, w.Complete())
+		rec := ingdasl.MuxlTrack{Content: ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: tr.blob}}}
+		uri := "at://" + tr.owner + "/ing.dasl.muxl.track/" + tr.id
+		require.NoError(t, m.UpsertMuxlTrack(ctx, rec, parse(uri), "bafyrecord", nil))
+		refs = append(refs, comatproto.RepoStrongRef{Uri: uri, Cid: "bafyrecord"})
+	}
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: refs}}}, parse(fixtureURI)))
+	get := func(path string) (string, error) {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		err := s.HandleGetVideoPlaylist(s.e.NewContext(req, rec))
+		return rec.Body.String(), err
+	}
+
+	masterPath := "/xrpc/place.stream.playback.getVideoPlaylist?uri=" + url.QueryEscape(fixtureURI)
+	master, err := get(masterPath)
+	require.NoError(t, err)
+	require.Contains(t, master, "#EXT-X-MEDIA:TYPE=AUDIO")
+	paths := regexp.MustCompile(`/xrpc/[^"\s]+`).FindAllString(master, -1)
+	require.Len(t, paths, 2)
+	for i, cid := range []string{"bafydub", "bafyvideo"} {
+		playlist, err := get(paths[i])
+		require.NoError(t, err)
+		require.Contains(t, playlist, "cid="+cid)
+	}
+
+	putLabel(t, m, testOtherUser, atproto.LabelTakedown)
+	_, err = get(masterPath)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
 }

@@ -1,0 +1,292 @@
+package vod
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/bluesky-social/indigo/xrpc"
+	"stream.place/streamplace/pkg/bdasl"
+	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
+	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/placestream"
+)
+
+const trackMimeType = "video/mp4"
+
+// TrackBlob is one track of a processed VOD: a content-addressed blob holding
+// only that track's canonical segments, and what its record says about it.
+type TrackBlob struct {
+	ID         uint32 `json:"id"` // MP4 track ID inside the segments
+	CID        string `json:"cid"`
+	Size       int64  `json:"size"`
+	DurationMS int64  `json:"durationMs"`
+	Type       string `json:"type"`
+	Codec      string `json:"codec"` // WebCodecs string
+	Width      uint32 `json:"width,omitempty"`
+	Height     uint32 `json:"height,omitempty"`
+	FPSNum     int    `json:"fpsNum,omitempty"`
+	FPSDen     int    `json:"fpsDen,omitempty"`
+	SampleRate uint32 `json:"sampleRate,omitempty"`
+	Channels   uint32 `json:"channels,omitempty"`
+	Group      uint32 `json:"group,omitempty"` // audio tracks sharing a nonzero group carry the same sound
+	Language   string `json:"language,omitempty"`
+	Source     uint32 `json:"source,omitempty"` // ID of the track this one was made from, if any
+}
+
+// trackSplitter writes each track of a MUXL event stream to a blob of its own.
+type trackSplitter struct {
+	ctx     context.Context
+	store   blob.Store
+	staging string // key prefix of the blobs being written
+	meta    *metafileBuilder
+	writers map[string]*trackWriter
+}
+
+type trackWriter struct {
+	key  string
+	w    blob.Writer
+	hash *bdasl.Writer
+	size int64
+}
+
+func newTrackSplitter(ctx context.Context, store blob.Store, staging string) *trackSplitter {
+	meta := newMetafileBuilder(ctx, store)
+	meta.trackOffsets = map[string]int64{}
+	return &trackSplitter{ctx: ctx, store: store, staging: staging, meta: meta, writers: map[string]*trackWriter{}}
+}
+
+func (s *trackSplitter) Observe(ev *muxl.MuxlEvent) error {
+	ids := sortedTrackIDs(ev)
+	if err := s.meta.Observe(ev, ids); err != nil {
+		return fmt.Errorf("muxl metafile: %w", err)
+	}
+	if ev.Type != "segment" && ev.Type != "signed-segment" {
+		return nil
+	}
+	for _, id := range ids {
+		t := s.writers[id]
+		if t == nil {
+			key := s.staging + "-" + id + ".mp4"
+			w, err := s.store.NewWriter(s.ctx, key, trackMimeType)
+			if err != nil {
+				return fmt.Errorf("start staging track %s: %w", id, err)
+			}
+			t = &trackWriter{key: key, w: w, hash: bdasl.NewWriter()}
+			s.writers[id] = t
+		}
+		chunk := ev.Tracks[id]
+		if _, err := t.w.Write(chunk); err != nil {
+			return fmt.Errorf("write track %s: %w", id, err)
+		}
+		_, _ = t.hash.Write(chunk)
+		t.size += int64(len(chunk))
+	}
+	return nil
+}
+
+// Finish moves every track to its content-addressed key and writes its
+// metafile. The tracks come back in track ID order. A track of a kind this
+// node doesn't know is dropped: there is no record to publish for it.
+func (s *trackSplitter) Finish(ctx context.Context) ([]TrackBlob, error) {
+	tracks := make([]TrackBlob, 0, len(s.writers))
+	for id, t := range s.writers {
+		n, err := strconv.ParseUint(id, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("track id %q: %w", id, err)
+		}
+		cid := t.hash.CID()
+		meta := s.meta.finalizeTrack(id, cid, t.size)
+		m := meta.Tracks[id]
+		if m.Type == "unknown" {
+			log.Warn(ctx, "dropping a VOD track of an unknown kind", "track", id, "bytes", t.size)
+			continue
+		}
+		if err := runVODStage(ctx, stageStagingComplete, func(ctx context.Context) error {
+			return completeStaging(ctx, t.w, t.key)
+		}); err != nil {
+			return nil, fmt.Errorf("complete track %s: %w", id, err)
+		}
+		if err := runVODStage(ctx, stageContentAddressCopy, func(ctx context.Context) error {
+			return s.store.Move(ctx, t.key, BlobsPrefix+cid+".mp4")
+		}); err != nil {
+			return nil, fmt.Errorf("move track %s: %w", id, err)
+		}
+		if err := runVODStage(ctx, stageMetafile, func(ctx context.Context) error {
+			return writeMetafile(ctx, s.store, cid, meta)
+		}); err != nil {
+			return nil, fmt.Errorf("write metafile of track %s: %w", id, err)
+		}
+		tracks = append(tracks, TrackBlob{
+			ID: uint32(n), CID: cid, Size: t.size, DurationMS: metafileTrackDurationMS(m), Type: m.Type, Codec: m.Codec,
+			Width: m.Width, Height: m.Height, SampleRate: m.SampleRate, Channels: m.Channels, Group: m.Group, Language: m.Language,
+		})
+	}
+	if len(tracks) == 0 {
+		return nil, errors.New("no media tracks")
+	}
+	slices.SortFunc(tracks, func(a, b TrackBlob) int { return cmp.Compare(a.ID, b.ID) })
+	return tracks, nil
+}
+
+// Close discards whatever Finish did not move. Safe to call after it.
+func (s *trackSplitter) Close() {
+	for id, t := range s.writers {
+		if err := t.w.Close(); err != nil {
+			log.Warn(s.ctx, "failed to discard a staged VOD track", "track", id, "error", err)
+		}
+	}
+}
+
+// primaryTrack is the track a VOD is known by where only one CID fits: its
+// source video, or its first track when it has no video.
+func primaryTrack(tracks []TrackBlob) TrackBlob {
+	for _, t := range tracks {
+		if t.Type == "video" {
+			return t
+		}
+	}
+	return tracks[0]
+}
+
+func tracksDurationMS(tracks []TrackBlob) int64 {
+	var out int64
+	for _, t := range tracks {
+		out = max(out, t.DurationMS)
+	}
+	return out
+}
+
+// markRenditions sets Source on the tracks of a recording that were made from
+// another. Renditions of the source video follow it in track ID order; audio
+// tracks in the same group with another codec are re-encodes of the group's
+// first track; text is captions of the main audio.
+func markRenditions(tracks []TrackBlob) {
+	for i := range tracks {
+		t := &tracks[i]
+		for _, s := range tracks {
+			switch {
+			case t.Type == "text" && s.Type == "audio":
+			case t.Type == "video" && s.Type == "video":
+			case t.Type == "audio" && s.Type == "audio" && s.Group == t.Group:
+				if s.Codec == t.Codec && s.ID != t.ID {
+					continue
+				}
+			default:
+				continue
+			}
+			if s.ID != t.ID {
+				t.Source = s.ID
+			}
+			break
+		}
+	}
+}
+
+// publishTracks publishes one ing.dasl.muxl.track record per track, sources
+// before the tracks made from them, and returns them as a video record's
+// source: video first, then audio, then text.
+func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
+	kinds := []string{"video", "audio", "text"}
+	ordered := slices.Clone(tracks)
+	slices.SortStableFunc(ordered, func(a, b TrackBlob) int {
+		return slices.Index(kinds, a.Type) - slices.Index(kinds, b.Type)
+	})
+	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	refs := make([]comatproto.RepoStrongRef, 0, len(ordered))
+	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}
+	for _, t := range ordered {
+		rec := trackRecord(t, signingKey, createdAt)
+		if src := sources[t.Source]; src != nil {
+			rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
+			// Renditions the node made are signed with its key, not the streamer's.
+			rec.Signers = nil
+		}
+		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)
+		var xerr *xrpc.Error
+		if len(refs) == 0 && errors.As(err, &xerr) && xerr.StatusCode == http.StatusForbidden {
+			// The session predates the ing.dasl.muxl.track scope.
+			log.Warn(ctx, "session can't write ing.dasl.muxl.track records, publishing place.stream.media.track until the user signs in again", "did", did, "error", err)
+			return publishPlaceStreamTracks(ctx, client, did, signingKey, ordered)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("putRecord %s track %d: %w", t.Type, t.ID, err)
+		}
+		sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
+		refs = append(refs, *ref)
+		log.Log(ctx, "published muxl.track", "type", t.Type, "trackId", t.ID, "cid", t.CID, "uri", ref.Uri)
+	}
+	return sourceTracks(refs), nil
+}
+
+// publishPlaceStreamTracks publishes tracks that have a blob each as
+// place.stream.media.track records.
+func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
+	refs := make([]comatproto.RepoStrongRef, 0, len(tracks))
+	for _, t := range tracks {
+		var video *media.VODVideoTrack
+		var audio *media.VODAudioTrack
+		switch t.Type {
+		case "video":
+			video = &media.VODVideoTrack{Codec: t.Codec, Width: int(t.Width), Height: int(t.Height), FPSNum: t.FPSNum, FPSDen: t.FPSDen}
+		case "audio":
+			audio = &media.VODAudioTrack{Codec: "mpeg", Rate: int(t.SampleRate), Channels: int(t.Channels)}
+			if t.Codec == "opus" {
+				audio.Codec = "x-opus"
+			}
+		}
+		ref, err := publishTrack(ctx, client, did, t.CID, t.Size, t.DurationMS, t.ID, t.Type, signingKey, video, audio)
+		if err != nil {
+			return nil, fmt.Errorf("publish %s track %d: %w", t.Type, t.ID, err)
+		}
+		refs = append(refs, *ref)
+	}
+	return sourceTracks(refs), nil
+}
+
+func trackRecord(t TrackBlob, signingKey, createdAt string) *ingdasl.MuxlTrack {
+	rec := &ingdasl.MuxlTrack{
+		LexiconTypeID: constants.MUXL_TRACK,
+		Content:       ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: t.CID, Size: t.Size}},
+		DurationMs:    &t.DurationMS,
+		CreatedAt:     createdAt,
+	}
+	if signingKey != "" {
+		rec.Signers = []ingdasl.MuxlTrack_Signers_Elem{{MuxlTrack_DidSigner: &ingdasl.MuxlTrack_DidSigner{Did: signingKey}}}
+	}
+	if t.Language != "" {
+		rec.Language = &t.Language
+	}
+	switch t.Type {
+	case "video":
+		v := &ingdasl.MuxlTrack_Video{Codec: t.Codec, CodedWidth: int64(t.Width), CodedHeight: int64(t.Height)}
+		if t.FPSNum > 0 && t.FPSDen > 0 {
+			v.Framerate = &ingdasl.MuxlTrack_Video_Framerate{MuxlTrack_Rational: &ingdasl.MuxlTrack_Rational{Num: int64(t.FPSNum), Den: int64(t.FPSDen)}}
+		}
+		rec.Media.MuxlTrack_Video = v
+	case "audio":
+		rec.Media.MuxlTrack_Audio = &ingdasl.MuxlTrack_Audio{Codec: t.Codec, SampleRate: int64(t.SampleRate), NumberOfChannels: int64(t.Channels)}
+	case "text":
+		role := "caption"
+		rec.Role = &role
+		rec.Media.MuxlTrack_Text = &ingdasl.MuxlTrack_Text{Codec: t.Codec}
+	}
+	return rec
+}
+
+func sourceTracks(refs []comatproto.RepoStrongRef) *placestream.MediaDefs_SourceTracks {
+	return &placestream.MediaDefs_SourceTracks{
+		LexiconTypeID: "place.stream.media.defs#sourceTracks",
+		Tracks:        refs,
+	}
+}

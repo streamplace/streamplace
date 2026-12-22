@@ -85,7 +85,7 @@ func (t *MediaDefs_SourceClip) UnmarshalCBOR(r io.Reader) error {
 // A collection of tracks representing the canonical source of a video.
 type MediaDefs_SourceTracks struct {
 	LexiconTypeID string `json:"$type,omitempty"`
-	// tracks: The canonical list of tracks specifying the source of a video.
+	// tracks: The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos.
 	Tracks []comatproto.RepoStrongRef `json:"tracks"`
 }
 

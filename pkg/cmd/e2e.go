@@ -686,7 +686,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 			LexiconTypeID: "place.stream.video",
 			CreatedAt:     now,
 			Title:         "e2e test video",
-			DurationMs:    imported.Probe.DurationMS,
+			DurationMs:    imported.DurationMS(),
 			Source:        placestream.Video_Source{MediaDefs_SourceTracks: source},
 		}
 		videoURI, err = createRecord(ctx, xrpcc, "place.stream.video", out.Did, &video)

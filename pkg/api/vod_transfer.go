@@ -23,7 +23,7 @@ type vodTransferRequest struct {
 	// Source is the base URL of the node to pull the blob from
 	// (e.g. "https://source.example").
 	Source string `json:"source"`
-	// URI is a place.stream.video AT-URI. When set, the content CID and
+	// URI is a place.stream.video AT-URI. When set, the content CIDs and
 	// owning DID are resolved from the local index.
 	URI string `json:"uri,omitempty"`
 	// CID is the content blob's BDASL CID, an alternative to URI for when
@@ -43,10 +43,15 @@ var vodTransferHTTPClient = &http.Client{
 	},
 }
 
-// HandleVODTransfer is the internal admin endpoint that pulls a VOD blob
+// vodTransferResponse lists the video's blobs, in track order.
+type vodTransferResponse struct {
+	Blobs []*vod.TransferResult `json:"blobs"`
+}
+
+// HandleVODTransfer is the internal admin endpoint that pulls a VOD's blobs
 // from another Streamplace node into this node's playback store and
-// publishes a place.stream.media.origin for it. See vod.TransferVOD for the
-// mechanics; this just resolves the request into (contentCID, did) and
+// publishes a place.stream.media.origin for each. See vod.TransferVOD for the
+// mechanics; this just resolves the request into (contentCIDs, did) and
 // delegates.
 func (a *StreamplaceAPI) HandleVODTransfer(ctx context.Context) httprouter.Handle {
 	return func(w http.ResponseWriter, r *http.Request, p httprouter.Params) {
@@ -67,12 +72,12 @@ func (a *StreamplaceAPI) HandleVODTransfer(ctx context.Context) httprouter.Handl
 			return
 		}
 
-		contentCID := req.CID
+		contentCIDs := []string{req.CID}
 		did := req.DID
 		switch {
 		case req.URI != "":
 			var err error
-			contentCID, did, err = a.resolveVideoContentBlob(reqCtx, req.URI)
+			contentCIDs, did, err = a.resolveVideoContentBlobs(reqCtx, req.URI)
 			if err != nil {
 				errors.WriteHTTPBadRequest(w, fmt.Sprintf("resolve %s", req.URI), err)
 				return
@@ -84,26 +89,30 @@ func (a *StreamplaceAPI) HandleVODTransfer(ctx context.Context) httprouter.Handl
 			return
 		}
 
-		log.Log(reqCtx, "vod transfer requested", "source", req.Source, "uri", req.URI, "cid", contentCID, "did", did)
+		log.Log(reqCtx, "vod transfer requested", "source", req.Source, "uri", req.URI, "cids", contentCIDs, "did", did)
 
-		result, err := vod.TransferVOD(reqCtx, a.CLI, a.PlaybackStore, vodTransferHTTPClient, req.Source, contentCID, did)
-		if err != nil {
-			errors.WriteHTTPInternalServerError(w, "vod transfer failed", err)
-			return
-		}
+		var res vodTransferResponse
+		for _, contentCID := range contentCIDs {
+			result, err := vod.TransferVOD(reqCtx, a.CLI, a.PlaybackStore, vodTransferHTTPClient, req.Source, contentCID, did)
+			if err != nil {
+				errors.WriteHTTPInternalServerError(w, "vod transfer failed", err)
+				return
+			}
 
-		// TransferVOD commits the media.origin to the server repo and relies
-		// on the firehose to round-trip it back into the index, which can lag.
-		// Index it directly so the transferred video is immediately queryable
-		// (notably by getVideoList, which only lists videos we have an origin
-		// for). Idempotent — keyed by URI, and the firehose upsert is a no-op
-		// when it eventually arrives.
-		if err := a.indexOwnMediaOrigin(reqCtx, result.ContentCID, result.Size); err != nil {
-			log.Error(reqCtx, "vod transfer: failed to index origin locally", "cid", result.ContentCID, "error", err)
+			// TransferVOD commits the media.origin to the server repo and relies
+			// on the firehose to round-trip it back into the index, which can lag.
+			// Index it directly so the transferred video is immediately queryable
+			// (notably by getVideoList, which only lists videos we have an origin
+			// for). Idempotent — keyed by URI, and the firehose upsert is a no-op
+			// when it eventually arrives.
+			if err := a.indexOwnMediaOrigin(reqCtx, result.ContentCID, result.Size); err != nil {
+				log.Error(reqCtx, "vod transfer: failed to index origin locally", "cid", result.ContentCID, "error", err)
+			}
+			res.Blobs = append(res.Blobs, result)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(result); err != nil {
+		if err := json.NewEncoder(w).Encode(res); err != nil {
 			log.Error(reqCtx, "error writing vod-transfer response", "error", err)
 		}
 	}
@@ -118,89 +127,82 @@ func (a *StreamplaceAPI) indexOwnMediaOrigin(ctx context.Context, contentCID str
 	return a.Model.UpsertOwnMediaOrigin(ctx, a.CLI.ServerDID(), contentCID, size, "video/mp4")
 }
 
-// resolveVideoContentBlob walks a place.stream.video record in the local
-// index to the content blob a transfer should fetch, returning the blob's
-// BDASL CID and the DID that owns a track in it (required by the source's
-// getVideoBlob).
+// resolveVideoContentBlobs walks a place.stream.video record in the local
+// index to the content blobs a transfer should fetch, returning their BDASL
+// CIDs and the DID that owns the video (the source's getVideoBlob requires
+// one).
 //
-// Mirrors the playback resolver (pkg/spxrpc resolveVideoBlob): a
-// sourceTracks record resolves to its first track's muxlTrack.blob; a
-// sourceClip resolves through to its parent video (one level only), whose
-// blob is the one actually backing the clip.
-func (a *StreamplaceAPI) resolveVideoContentBlob(ctx context.Context, rawURI string) (cid string, did string, err error) {
+// Mirrors the playback resolver (pkg/spxrpc resolveVideoBlobs): a
+// sourceTracks record resolves to its tracks' blobs; a sourceClip resolves
+// through to its parent video (one level only), whose blobs are the ones
+// actually backing the clip.
+func (a *StreamplaceAPI) resolveVideoContentBlobs(ctx context.Context, rawURI string) (cids []string, did string, err error) {
 	aturi, err := syntax.ParseATURI(rawURI)
 	if err != nil {
-		return "", "", fmt.Errorf("invalid AT-URI: %w", err)
+		return nil, "", fmt.Errorf("invalid AT-URI: %w", err)
 	}
 
 	rec, err := a.Model.GetVideoByURI(ctx, aturi.String())
 	if err != nil {
-		return "", "", fmt.Errorf("get video: %w", err)
+		return nil, "", fmt.Errorf("get video: %w", err)
 	}
 	if rec == nil {
-		return "", "", fmt.Errorf("video not indexed locally (pass cid + did instead)")
+		return nil, "", fmt.Errorf("video not indexed locally (pass cid + did instead)")
 	}
 
 	switch {
 	case rec.Source.MediaDefs_SourceTracks != nil:
-		cid, err = a.firstTrackBlobCID(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
+		cids, err = a.trackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
 		if err != nil {
-			return "", "", err
+			return nil, "", err
 		}
-		return cid, aturi.Authority().String(), nil
+		return cids, aturi.Authority().String(), nil
 
 	case rec.Source.MediaDefs_SourceClip != nil:
 		clip := rec.Source.MediaDefs_SourceClip
 		if clip.Video == "" {
-			return "", "", fmt.Errorf("sourceClip missing parent video URI")
+			return nil, "", fmt.Errorf("sourceClip missing parent video URI")
 		}
 		parentURI, err := syntax.ParseATURI(clip.Video)
 		if err != nil {
-			return "", "", fmt.Errorf("invalid parent video URI: %w", err)
+			return nil, "", fmt.Errorf("invalid parent video URI: %w", err)
 		}
 		parent, err := a.Model.GetVideoByURI(ctx, parentURI.String())
 		if err != nil {
-			return "", "", fmt.Errorf("get parent video: %w", err)
+			return nil, "", fmt.Errorf("get parent video: %w", err)
 		}
 		if parent == nil {
-			return "", "", fmt.Errorf("parent video %s not indexed locally", parentURI.String())
+			return nil, "", fmt.Errorf("parent video %s not indexed locally", parentURI.String())
 		}
 		if parent.Source.MediaDefs_SourceTracks == nil {
-			return "", "", fmt.Errorf("sourceClip parent must be a sourceTracks video (clip-of-clip unsupported)")
+			return nil, "", fmt.Errorf("sourceClip parent must be a sourceTracks video (clip-of-clip unsupported)")
 		}
-		cid, err = a.firstTrackBlobCID(ctx, parent.Source.MediaDefs_SourceTracks.Tracks)
+		cids, err = a.trackBlobs(ctx, parent.Source.MediaDefs_SourceTracks.Tracks)
 		if err != nil {
-			return "", "", err
+			return nil, "", err
 		}
-		// The blob lives in the parent's tracks, so attribute to the parent's owner.
-		return cid, parentURI.Authority().String(), nil
+		// The blobs are the parent's tracks, so attribute to the parent's owner.
+		return cids, parentURI.Authority().String(), nil
 
 	default:
-		return "", "", fmt.Errorf("video record has no playable source")
+		return nil, "", fmt.Errorf("video record has no playable source")
 	}
 }
 
-// firstTrackBlobCID resolves the muxlTrack.blob CID of the first track ref
-// in a sourceTracks bundle via the local index. The metafile keyed at that
-// CID catalogs every track of the container, so the first is enough.
-func (a *StreamplaceAPI) firstTrackBlobCID(ctx context.Context, tracks []comatproto.RepoStrongRef) (string, error) {
+// trackBlobs resolves the blobs of a sourceTracks bundle via the local index.
+// Every track must be indexed, or the transfer would quietly miss one.
+func (a *StreamplaceAPI) trackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error) {
 	if len(tracks) == 0 {
-		return "", fmt.Errorf("video record has no tracks")
+		return nil, fmt.Errorf("video record has no tracks")
 	}
-	first := tracks[0]
-	if first.Uri == "" {
-		return "", fmt.Errorf("first track ref is empty")
+	for _, ref := range tracks {
+		track, err := a.Model.GetMediaTrackByURI(ctx, ref.Uri)
+		if err != nil {
+			return nil, fmt.Errorf("get track %s: %w", ref.Uri, err)
+		}
+		if track == nil || track.Blob == "" {
+			return nil, fmt.Errorf("track %s not indexed or has no blob", ref.Uri)
+		}
 	}
-	track, err := a.Model.GetMediaTrackByURI(ctx, first.Uri)
-	if err != nil {
-		return "", fmt.Errorf("get track %s: %w", first.Uri, err)
-	}
-	if track == nil || track.Track.MediaDefs_MuxlTrack == nil {
-		return "", fmt.Errorf("track %s not indexed or not a muxlTrack", first.Uri)
-	}
-	blob := track.Track.MediaDefs_MuxlTrack.Blob
-	if blob == "" {
-		return "", fmt.Errorf("track %s has no blob CID", first.Uri)
-	}
-	return blob, nil
+	return a.Model.TrackBlobs(ctx, tracks)
 }

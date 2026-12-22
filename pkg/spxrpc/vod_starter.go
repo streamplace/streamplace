@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -16,7 +17,7 @@ const vodStarterBudget = 512 * 1024
 const vodPartsCacheSize = 64
 
 type vodParts struct {
-	cid         string
+	key         string // the CIDs of the video's blobs
 	meta        *vod.Metafile
 	initOnce    sync.Once
 	inits       map[string]string
@@ -33,40 +34,47 @@ type vodPartsCache struct {
 	lru     list.List
 }
 
-func (s *Server) videoParts(ctx context.Context, cid string) (*vodParts, error) {
+// videoParts returns the cached playback state of the video whose tracks are in
+// blobs.
+func (s *Server) videoParts(ctx context.Context, blobs []string) (*vodParts, error) {
+	key := strings.Join(blobs, " ")
 	cache := &s.vodCache
 	cache.mu.Lock()
-	if el := cache.entries[cid]; el != nil {
+	if el := cache.entries[key]; el != nil {
 		cache.lru.MoveToFront(el)
 		cache.mu.Unlock()
 		return el.Value.(*vodParts), nil
 	}
 	cache.mu.Unlock()
-	meta, err := s.fetchMetafile(ctx, cid)
-	if err != nil {
-		return nil, err
+	metas := make([]*vod.Metafile, len(blobs))
+	for i, cid := range blobs {
+		meta, err := s.fetchMetafile(ctx, cid)
+		if err != nil {
+			return nil, err
+		}
+		metas[i] = meta
 	}
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if el := cache.entries[cid]; el != nil {
+	if el := cache.entries[key]; el != nil {
 		cache.lru.MoveToFront(el)
 		return el.Value.(*vodParts), nil
 	}
-	parts := &vodParts{cid: cid, meta: meta}
+	parts := &vodParts{key: key, meta: vod.MergeMetafiles(metas)}
 	if cache.entries == nil {
 		cache.entries = make(map[string]*list.Element)
 	}
-	cache.entries[cid] = cache.lru.PushFront(parts)
+	cache.entries[key] = cache.lru.PushFront(parts)
 	if cache.lru.Len() > vodPartsCacheSize {
 		el := cache.lru.Back()
-		delete(cache.entries, el.Value.(*vodParts).cid)
+		delete(cache.entries, el.Value.(*vodParts).key)
 		cache.lru.Remove(el)
 	}
 	return parts, nil
 }
 
-func (s *Server) cachedMetafile(ctx context.Context, cid string) (*vod.Metafile, error) {
-	parts, err := s.videoParts(ctx, cid)
+func (s *Server) cachedMetafile(ctx context.Context, blobs []string) (*vod.Metafile, error) {
+	parts, err := s.videoParts(ctx, blobs)
 	if err != nil {
 		return nil, err
 	}
@@ -77,8 +85,8 @@ func (s *Server) discardVideoParts(parts *vodParts) {
 	cache := &s.vodCache
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if el := cache.entries[parts.cid]; el != nil && el.Value == parts {
-		delete(cache.entries, parts.cid)
+	if el := cache.entries[parts.key]; el != nil && el.Value == parts {
+		delete(cache.entries, parts.key)
 		cache.lru.Remove(el)
 	}
 }

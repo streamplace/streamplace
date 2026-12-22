@@ -162,7 +162,9 @@ type Model interface {
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error
-	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
+	UpsertMuxlTrack(ctx context.Context, rec ingdasl.MuxlTrack, aturi syntax.ATURI, cid string, data []byte) error
+	GetMediaTrackByURI(ctx context.Context, uri string) (*MediaTrack, error)
+	TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
 
 	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error

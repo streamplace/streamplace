@@ -114,17 +114,19 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 
 // Gate shared content on its track owners, not the clipper or requesting DID.
 // Init segments and unknown CIDs have no tracks and serve unguarded.
-func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
-	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
-	if err != nil {
-		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	}
-	for _, t := range tracks {
-		if banned, err := s.accountBanned(t.RepoDID); err != nil {
+func (s *Server) gateVideoBlob(ctx context.Context, cids ...string) error {
+	for _, cid := range cids {
+		tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+		if err != nil {
+			log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
 			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		} else if banned {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+		}
+		for _, t := range tracks {
+			if banned, err := s.accountBanned(t.RepoDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
 		}
 	}
 	return nil
@@ -308,37 +310,37 @@ func optionalInt64Param(c echo.Context, name string) (*int64, error) {
 }
 
 // resolvedVideo carries everything HandleGetVideoPlaylist needs to
-// emit a playlist for a given video URI: the primary blob CID to fetch
-// the metafile from, and (for sourceClip records) the parent-timeline
-// bounds the playback should be restricted to.
+// emit a playlist for a given video URI: the CIDs of the blobs its tracks
+// are in, and (for sourceClip records) the parent-timeline bounds the
+// playback should be restricted to.
 //
 // For direct sourceTracks records both clip fields are zero values
 // (clipEndMS == nil meaning "no upper bound"); for sourceClip records
 // they carry the bounds the record names, in milliseconds against the
 // parent video's timeline.
 type resolvedVideo struct {
-	blobCID     string
+	blobs       []string
 	clipStartMS int64
 	clipEndMS   *int64
 }
 
-// resolveVideoBlob loads the place.stream.video record at uri and walks
-// it to a content blob the player can read segments out of.
+// resolveVideoBlobs loads the place.stream.video record at uri and walks
+// it to the content blobs the player can read segments out of.
 //
 // Two source shapes are supported, mirroring the union in the video
 // lexicon:
 //
 //   - place.stream.media.defs#sourceTracks: the canonical case. We
-//     grab the first track of the bundle and use its muxlTrack.blob
-//     as the primary blob CID; the metafile keyed at that CID
-//     catalogs every track in the same container.
+//     collect the blobs of its tracks: one each for ing.dasl.muxl.track
+//     records, one shared by all of them for older videos. The metafile
+//     keyed at each CID catalogs the tracks in that blob.
 //
 //   - place.stream.media.defs#sourceClip: the record is a "clip" of
 //     another video. We re-resolve the parent (which itself must be a
 //     plain sourceTracks record — we don't chain clips) and surface
 //     the clip's start/end millisecond bounds so the handler can
 //     restrict the emitted segments.
-func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVideo, error) {
+func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVideo, error) {
 	videoRec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -346,11 +348,11 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 
 	switch {
 	case videoRec.Source.MediaDefs_SourceTracks != nil:
-		blobCID, err := s.firstTrackBlob(ctx, videoRec.Source.MediaDefs_SourceTracks)
+		blobs, err := s.trackBlobs(ctx, videoRec.Source.MediaDefs_SourceTracks)
 		if err != nil {
 			return nil, err
 		}
-		return &resolvedVideo{blobCID: blobCID}, nil
+		return &resolvedVideo{blobs: blobs}, nil
 
 	case videoRec.Source.MediaDefs_SourceClip != nil:
 		clip := videoRec.Source.MediaDefs_SourceClip
@@ -370,13 +372,13 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
 				"sourceClip's parent video must use sourceTracks (clip-of-clip is not supported)")
 		}
-		blobCID, err := s.firstTrackBlob(ctx, parentRec.Source.MediaDefs_SourceTracks)
+		blobs, err := s.trackBlobs(ctx, parentRec.Source.MediaDefs_SourceTracks)
 		if err != nil {
 			return nil, err
 		}
 		end := clip.End
 		return &resolvedVideo{
-			blobCID:     blobCID,
+			blobs:       blobs,
 			clipStartMS: clip.Start,
 			clipEndMS:   &end,
 		}, nil
@@ -401,30 +403,20 @@ func (s *Server) loadVideoRecord(ctx context.Context, uri string) (*placestream.
 	return videoRec, nil
 }
 
-// firstTrackBlob returns the muxlTrack.blob CID of the first ref in a
-// sourceTracks bundle. The metafile at that CID describes every track
-// in the same container, so any track's blob is enough.
-func (s *Server) firstTrackBlob(ctx context.Context, src *placestream.MediaDefs_SourceTracks) (string, error) {
+// trackBlobs returns the CIDs of the blobs holding a sourceTracks bundle.
+func (s *Server) trackBlobs(ctx context.Context, src *placestream.MediaDefs_SourceTracks) ([]string, error) {
 	if len(src.Tracks) == 0 {
-		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "video record has no tracks")
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "video record has no tracks")
 	}
-	firstRef := src.Tracks[0]
-	if firstRef.Uri == "" {
-		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "video record's first track ref is empty")
-	}
-	track, err := s.model.GetMediaTrackByURI(ctx, firstRef.Uri)
+	blobs, err := s.model.TrackBlobs(ctx, src.Tracks)
 	if err != nil {
-		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", firstRef.Uri, "error", err)
-		return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		log.Error(ctx, "playback: TrackBlobs failed", "error", err)
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	if track == nil || track.Track.MediaDefs_MuxlTrack == nil {
-		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+	if len(blobs) == 0 {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
-	blob := track.Track.MediaDefs_MuxlTrack.Blob
-	if blob == "" {
-		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
-	}
-	return blob, nil
+	return blobs, nil
 }
 
 // fetchMetafile reads blobs/<cid>.json from the playback store and

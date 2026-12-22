@@ -3,13 +3,18 @@ package vod
 import "context"
 
 // ServableVideo is what a playback transport needs to serve one viewer a
-// video's segments: the content blob, and each track's segments as absolute
-// byte ranges into it, in metafile order.
+// video's segments, by track ID.
 type ServableVideo struct {
 	OwnerDID string
 	SID      string
-	BlobCID  string // content blob: BlobsPrefix + BlobCID + ".mp4"
-	Tracks   map[string][]ByteRange
+	Tracks   map[string]ServableTrack
+}
+
+// ServableTrack is a track's segments as absolute byte ranges into its content
+// blob (BlobsPrefix + BlobCID + ".mp4"), in metafile order.
+type ServableTrack struct {
+	BlobCID  string
+	Segments []ByteRange
 }
 
 type ByteRange struct {

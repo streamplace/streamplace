@@ -60,15 +60,14 @@ cue wall-clock = signed segment startTime
 ```
 
 Never substitute a relay's receive time. Stored videos retain text-track
-metadata and byte ranges; finalized VODs publish `place.stream.media.track`
+metadata and byte ranges; finalized VODs publish `ing.dasl.muxl.track`
 records for text tracks alongside their audio/video tracks. VOD lookup reads
 MUXL text cues on the video's AV timeline and merges them with indexed
 transcript records. A matching transcript copy of the streamer's mastered text
 is deduplicated; imports and differently authored tracks remain available.
 Indexes retain each segment's language/source and explicit containing-GoP
 reference clock. Reused numeric IDs after reconnect cannot relabel old captions.
-Archives must use ascending numeric track-ID order within each GoP; the indexer
-rejects noncanonical ordering rather than rewriting signed bytes. Track records
+Track records
 are published by `publishDraft`, not while the video remains a draft.
 
 The convention and time conversion are implemented in
@@ -105,7 +104,7 @@ The transcript's `media` names the livestream or video record it transcribes.
 For a livestream, `originMs` is the wall-clock start of the session's first
 segment in Unix milliseconds, and the audio is pinned with a `trackPin` over
 the session's audio segments. For a video, offsets count from the start of the
-video, and the audio is pinned by its `place.stream.media.track` record.
+video, and the audio is pinned by the content CID of its `ing.dasl.muxl.track`.
 
 Live sessions write a chunk every minute and a new transcript version, listing
 every chunk so far with `derivedFrom` naming the previous version, every ten

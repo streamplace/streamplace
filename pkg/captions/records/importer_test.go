@@ -1,6 +1,7 @@
 package records
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -126,6 +127,36 @@ func TestImportWritesANewVersion(t *testing.T) {
 	}
 	require.ElementsMatch(t, []captions.Source{captions.SourceImported, captions.SourceImported, captions.SourceHuman}, sources,
 		"imported en (new) and es, and the node's human track; the import replaces the auto captions it corrects")
+}
+
+// A track with a blob of its own is pinned by that blob: rewriting its record
+// leaves the transcript's pin valid.
+func TestImportPinsMuxlTrack(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	audio := "at://" + alice + "/ing.dasl.muxl.track/audio"
+	track := ingdasl.MuxlTrack{
+		Content: ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: "bafkr4iaudio"}},
+		Media:   ingdasl.MuxlTrack_Media{MuxlTrack_Audio: &ingdasl.MuxlTrack_Audio{Codec: "opus", SampleRate: 48000, NumberOfChannels: 2}},
+	}
+	var data bytes.Buffer
+	require.NoError(t, track.MarshalCBOR(&data))
+	require.NoError(t, f.m.UpsertMuxlTrack(ctx, track, syntax.ATURI(audio), "bafyrecord", data.Bytes()))
+	f.video(videoURI, func(v *placestream.Video) {
+		v.Source.MediaDefs_SourceTracks.Tracks = []comatproto.RepoStrongRef{{Uri: audio, Cid: "bafyrecord"}}
+	})
+	_, err := (&Importer{Store: f.m}).Import(ctx, &fakePDS{}, alice, ImportInput{
+		Video: videoURI, Language: "en", Format: "srt", Body: "1\n00:00:01,000 --> 00:00:02,000\nHello\n",
+	})
+	require.NoError(t, err)
+	rows, err := f.m.GetTamlTranscriptsByMedia(ctx, videoURI)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	rec, err := rows[0].ToRecord()
+	require.NoError(t, err)
+	media := rec.Media.TamlTranscript_HostedMedia
+	require.Equal(t, audio, *media.Audio.Record)
+	require.Equal(t, "bafkr4iaudio", media.Audio.Pin.TamlTranscript_HostPin.Id)
 }
 
 func TestImportRecordFields(t *testing.T) {

@@ -24,14 +24,15 @@ func TestGenerateStoryboard(t *testing.T) {
 	require.NoError(t, err)
 	imported, err := ImportFile(ctx, store, path)
 	require.NoError(t, err)
+	cid := primaryTrack(imported.Tracks).CID
 
-	_, err = ReadStoryboard(ctx, store, imported.CID)
+	_, err = ReadStoryboard(ctx, store, cid)
 	require.ErrorIs(t, err, blob.ErrNotFound)
-	require.NoError(t, GenerateStoryboard(ctx, store, imported.CID))
-	sb, err := ReadStoryboard(ctx, store, imported.CID)
+	require.NoError(t, GenerateStoryboard(ctx, store, cid))
+	sb, err := ReadStoryboard(ctx, store, cid)
 	require.NoError(t, err)
 
-	duration := float64(imported.Probe.DurationMS) / 1000
+	duration := float64(imported.DurationMS()) / 1000
 	require.Equal(t, storyboardMinInterval, sb.Interval)
 	require.InDelta(t, math.Ceil(duration/float64(sb.Interval)), sb.Count, 1)
 	require.Equal(t, (sb.Count+99)/100, sb.Sheets)
@@ -40,7 +41,7 @@ func TestGenerateStoryboard(t *testing.T) {
 
 	tiles := map[[32]byte]bool{}
 	for i := range sb.Sheets {
-		r, err := store.Open(ctx, StoryboardSheetKey(imported.CID, i))
+		r, err := store.Open(ctx, StoryboardSheetKey(cid, i))
 		require.NoError(t, err)
 		img, err := jpeg.Decode(io.NewSectionReader(r, 0, r.Size()))
 		require.NoError(t, r.Close())

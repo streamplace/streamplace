@@ -13,7 +13,7 @@ description: Reference for the place.stream.media.track lexicon
 
 **Type:** `record`
 
-A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles.
+A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles. New videos use ing.dasl.muxl.track instead, whose blob holds only that track.
 
 **Record Key:** `tid`
 
@@ -73,7 +73,7 @@ Metadata common to all media types. Contains subobjects for other media types.
   "defs": {
     "main": {
       "type": "record",
-      "description": "A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles.",
+      "description": "A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles. New videos use ing.dasl.muxl.track instead, whose blob holds only that track.",
       "key": "tid",
       "record": {
         "required": ["track"],

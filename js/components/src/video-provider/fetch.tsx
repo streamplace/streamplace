@@ -1,4 +1,4 @@
-import { subscribeViewCounts } from "@streamplace/core";
+import { subscribeViewCounts, type ViewCounts } from "@streamplace/core";
 import { useEffect, useRef } from "react";
 import { place, VideoViewHydrated } from "streamplace";
 import { usePossiblyUnauthedPDSAgent, useUrl } from "../streamplace-store";
@@ -14,6 +14,8 @@ export function useVideoFetch(aturi: string) {
   const agent = usePossiblyUnauthedPDSAgent();
   const url = useUrl();
   const abortRef = useRef<AbortController | null>(null);
+  // The socket's latest counts, which can be newer than a getVideo in flight.
+  const liveCounts = useRef<ViewCounts | null>(null);
 
   useEffect(() => {
     if (!agent || !aturi) {
@@ -38,7 +40,9 @@ export function useVideoFetch(aturi: string) {
       )
       .then((res) => {
         if (abort.signal.aborted) return;
-        setVideo(res as unknown as VideoViewHydrated);
+        const video = res as unknown as VideoViewHydrated;
+        const viewCounts = liveCounts.current ?? video.viewCounts;
+        setVideo({ ...video, viewCounts });
         setLoading(false);
       })
       .catch((e) => {
@@ -53,7 +57,9 @@ export function useVideoFetch(aturi: string) {
 
   useEffect(() => {
     if (!url || !aturi) return;
+    liveCounts.current = null;
     return subscribeViewCounts(url, aturi, (viewCounts) => {
+      liveCounts.current = viewCounts;
       const { video, setVideo } = store.getState();
       if (video) setVideo({ ...video, viewCounts });
     });

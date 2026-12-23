@@ -91,14 +91,15 @@ func (c *LiveCounter) flush(ctx context.Context, now time.Time) error {
 	day := now.UTC().Truncate(liveWindow)
 	if !day.Equal(c.day) {
 		// At startup, and as a day closes: what was stored but not published.
-		stored, err := c.state.CountedViewWindows(ctx, c.cli.ServerDID(), day.Add(-liveWindow))
+		oldest := day.Add(-countedViewRetention)
+		stored, err := c.state.CountedViewWindows(ctx, c.cli.ServerDID(), oldest)
 		if err != nil {
 			return fmt.Errorf("list counted views: %w", err)
 		}
 		for _, v := range stored {
 			c.unpublished[videoDay{video: v.VideoURI, day: v.WindowStart.UTC()}] = struct{}{}
 		}
-		if err := c.state.PruneCountedViews(ctx, day.Add(-countedViewRetention)); err != nil {
+		if err := c.state.PruneCountedViews(ctx, oldest); err != nil {
 			return fmt.Errorf("prune counted views: %w", err)
 		}
 		c.day = day

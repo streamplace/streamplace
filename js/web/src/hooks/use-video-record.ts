@@ -1,6 +1,6 @@
 // Fetches the hydrated video view used by the VOD page.
-import { subscribeViewCounts } from "@streamplace/core";
-import { useEffect, useState } from "react";
+import { subscribeViewCounts, type ViewCounts } from "@streamplace/core";
+import { useEffect, useRef, useState } from "react";
 import { place, StreamplaceAgent } from "streamplace";
 import { useStore } from "../lib/store";
 
@@ -12,6 +12,8 @@ export function useVideoRecord(user: string, tid: string) {
   const [video, setVideo] = useState<VideoView | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The socket's latest counts, which can be newer than a getVideo in flight.
+  const liveCounts = useRef<ViewCounts | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,7 +29,11 @@ export function useVideoRecord(user: string, tid: string) {
           uri: uri as place.stream.media.getVideo.$Params["uri"],
         });
 
-        if (!cancelled) setVideo(result as VideoView);
+        if (!cancelled) {
+          const video = result as VideoView;
+          const viewCounts = liveCounts.current ?? video.viewCounts;
+          setVideo({ ...video, viewCounts });
+        }
       } catch (caught) {
         if (!cancelled) {
           setVideo(null);
@@ -46,15 +52,14 @@ export function useVideoRecord(user: string, tid: string) {
     };
   }, [user, tid, anonPDSAgent, streamplaceUrl]);
 
-  useEffect(
-    () =>
-      subscribeViewCounts(
-        streamplaceUrl,
-        `at://${user}/place.stream.video/${tid}`,
-        (viewCounts) => setVideo((video) => video && { ...video, viewCounts }),
-      ),
-    [user, tid, streamplaceUrl],
-  );
+  useEffect(() => {
+    liveCounts.current = null;
+    const uri = `at://${user}/place.stream.video/${tid}`;
+    return subscribeViewCounts(streamplaceUrl, uri, (viewCounts) => {
+      liveCounts.current = viewCounts;
+      setVideo((video) => video && { ...video, viewCounts });
+    });
+  }, [user, tid, streamplaceUrl]);
 
   return { video, loading, error };
 }

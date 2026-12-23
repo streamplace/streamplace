@@ -99,7 +99,8 @@ func TestLiveCounterPublishesStoredViewsAfterRestart(t *testing.T) {
 	require.NoError(t, state.AddCountedViews(t.Context(), []statedb.CountedView{
 		{SID: "s1", VideoURI: liveVideo, Reporter: cli.ServerDID(), WindowStart: now.Truncate(liveWindow)},
 	}))
-	require.NoError(t, NewLiveCounter(cli, state).flush(t.Context(), now))
+	// Even if it is days later: aggregation skips stored sessions for as long.
+	require.NoError(t, NewLiveCounter(cli, state).flush(t.Context(), now.Add(5*24*time.Hour)))
 	recs := published(t, cli)
 	require.Len(t, recs, 1)
 	require.EqualValues(t, 1, recs[0].Count)

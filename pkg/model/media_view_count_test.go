@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
@@ -196,4 +198,30 @@ func TestUpsertMediaViewCount_KeepsNewestReport(t *testing.T) {
 	require.EqualValues(t, 5, report(5, "2026-05-17T12:00:30.000Z"))
 	require.EqualValues(t, 5, report(3, "2026-05-17T12:00:00.000Z"))
 	require.EqualValues(t, 6, report(6, "2026-05-17T12:01:00.000Z"))
+}
+
+// Two relays can hand the index different versions of a record at once.
+func TestUpsertMediaViewCount_ConcurrentReports(t *testing.T) {
+	m, err := MakeDB(t.TempDir())
+	require.NoError(t, err)
+	uri := parseURI(t, "at://did:web:node1/place.stream.media.viewCount/w1")
+	start := time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
+	const reports = 50
+	var wg sync.WaitGroup
+	errs := make([]error, reports+1)
+	for i := 1; i <= reports; i++ {
+		wg.Go(func() {
+			errs[i] = m.UpsertMediaViewCount(context.Background(), placestream.MediaViewCount{
+				Video: "at://did:plc:alice/place.stream.video/v1", Count: int64(i),
+				IndexedAt: start.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+			}, uri)
+		})
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	rec, err := m.GetMediaViewCountByURI(context.Background(), uri.String())
+	require.NoError(t, err)
+	require.EqualValues(t, reports, rec.Count)
 }

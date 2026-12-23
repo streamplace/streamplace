@@ -67,6 +67,7 @@ func (s *Server) handlePlaceStreamMediaSubscribeViewCounts(c echo.Context) error
 	}
 	defer ws.Close()
 
+	ws.SetReadLimit(512) // clients have nothing to say
 	alive := func(string) error { return ws.SetReadDeadline(time.Now().Add(3 * viewCountPingInterval)) }
 	ws.SetPongHandler(alive)
 	_ = alive("")

@@ -1,4 +1,5 @@
 // Fetches the hydrated video view used by the VOD page.
+import { subscribeViewCounts } from "@streamplace/core";
 import { useEffect, useState } from "react";
 import { place, StreamplaceAgent } from "streamplace";
 import { useStore } from "../lib/store";
@@ -44,6 +45,16 @@ export function useVideoRecord(user: string, tid: string) {
       cancelled = true;
     };
   }, [user, tid, anonPDSAgent, streamplaceUrl]);
+
+  useEffect(
+    () =>
+      subscribeViewCounts(
+        streamplaceUrl,
+        `at://${user}/place.stream.video/${tid}`,
+        (viewCounts) => setVideo((video) => video && { ...video, viewCounts }),
+      ),
+    [user, tid, streamplaceUrl],
+  );
 
   return { video, loading, error };
 }

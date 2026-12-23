@@ -116,6 +116,10 @@ func RunIngest(ctx context.Context, in IngestInput) (*IngestResult, error) {
 	}
 	sort.Slice(parts, func(i, j int) bool { return parts[i].ID < parts[j].ID })
 	res := &IngestResult{PartsListed: len(parts)}
+	if len(parts) == 0 {
+		log.Warn(ctx, "viewlog: the CDN has archived no access logs, so views it serves get no bytes or duration; check that log storage is enabled and the pull zone name is right",
+			"source", in.SourceName, "lookback", lookback)
+	}
 	var firstErr error
 	for _, part := range parts {
 		if err := ctx.Err(); err != nil {

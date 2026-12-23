@@ -17,6 +17,7 @@ import (
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/statedb"
 )
 
 var aggregateTracer = otel.Tracer("viewlog")
@@ -31,6 +32,7 @@ type RunAggregationInput struct {
 	ReadMargin     time.Duration
 	FetchMetafile  MetafileFetcher
 	FetchTrackRefs TrackRefFetcher
+	FindCounted    func(ctx context.Context, sids []string) ([]statedb.CountedView, error)
 }
 
 // RunAggregation reads logs for the window, computes per-video view
@@ -52,6 +54,7 @@ func RunAggregation(ctx context.Context, in RunAggregationInput) error {
 		ReadMargin:     in.ReadMargin,
 		FetchMetafile:  in.FetchMetafile,
 		FetchTrackRefs: in.FetchTrackRefs,
+		FindCounted:    in.FindCounted,
 	})
 	if err != nil {
 		return fmt.Errorf("aggregate window: %w", err)
@@ -69,7 +72,6 @@ func RunAggregation(ctx context.Context, in RunAggregationInput) error {
 		"videos", len(result.VideoCounts),
 	)
 
-	indexedAt := aqtime.FromTime(time.Now().UTC()).String()
 	for _, vc := range result.VideoCounts {
 		tracks := make([]placestream.MediaViewCount_TrackUsage, 0, len(vc.Tracks))
 		for _, t := range vc.Tracks {
@@ -79,22 +81,13 @@ func RunAggregation(ctx context.Context, in RunAggregationInput) error {
 				DurationMs: t.DurationMS,
 			})
 		}
-		rec := &placestream.MediaViewCount{
-			LexiconTypeID: constants.PLACE_STREAM_MEDIA_VIEW_COUNT,
-			Video:         vc.VideoURI,
-			Count:         vc.Count,
-			WindowStart:   in.WindowStart.UTC().Format(time.RFC3339),
-			WindowEnd:     in.WindowEnd.UTC().Format(time.RFC3339),
-			Tracks:        tracks,
-			IndexedAt:     indexedAt,
-		}
 		rkey, err := viewCountRkey(vc.VideoURI, in.WindowStart)
 		if err != nil {
 			log.Error(ctx, "viewlog: build viewCount rkey",
 				"video", vc.VideoURI, "error", err)
 			continue
 		}
-		if err := atproto.CommitServerRepoRecord(ctx, in.CLI, constants.PLACE_STREAM_MEDIA_VIEW_COUNT, rkey, rec); err != nil {
+		if err := commitViewCount(ctx, in.CLI, rkey, vc.VideoURI, vc.Count, in.WindowStart, in.WindowEnd, tracks); err != nil {
 			// Don't bail on a single record failure — keep publishing
 			// the rest and surface the error in logs. The window will
 			// re-run on schedule if needed.
@@ -104,6 +97,20 @@ func RunAggregation(ctx context.Context, in RunAggregationInput) error {
 		}
 	}
 	return nil
+}
+
+// commitViewCount puts one place.stream.media.viewCount record in the node's
+// server repo, replacing the record at rkey if there is one.
+func commitViewCount(ctx context.Context, cli *config.CLI, rkey, video string, count int64, start, end time.Time, tracks []placestream.MediaViewCount_TrackUsage) error {
+	return atproto.CommitServerRepoRecord(ctx, cli, constants.PLACE_STREAM_MEDIA_VIEW_COUNT, rkey, &placestream.MediaViewCount{
+		LexiconTypeID: constants.PLACE_STREAM_MEDIA_VIEW_COUNT,
+		Video:         video,
+		Count:         count,
+		WindowStart:   start.UTC().Format(time.RFC3339),
+		WindowEnd:     end.UTC().Format(time.RFC3339),
+		Tracks:        tracks,
+		IndexedAt:     aqtime.FromTime(time.Now()).String(),
+	})
 }
 
 // viewCountRkey derives a deterministic rkey for one (video, window)

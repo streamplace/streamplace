@@ -42,6 +42,8 @@ export type BootState = {
   manifest: Manifest;
   // Leading segments fully appended, by track id.
   appended: Record<string, number>;
+  // Where the manifest came from; the page itself for a booted engine.
+  node?: string;
 };
 
 // Every video track (lowest bandwidth first) and the default audio track.

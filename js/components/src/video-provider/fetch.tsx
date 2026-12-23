@@ -1,16 +1,18 @@
+import { subscribeViewCounts } from "@streamplace/core";
 import { useEffect, useRef } from "react";
 import { place, VideoViewHydrated } from "streamplace";
-import { usePossiblyUnauthedPDSAgent } from "../streamplace-store";
+import { usePossiblyUnauthedPDSAgent, useUrl } from "../streamplace-store";
 import { getVideoStoreFromContext } from "../video-store";
 
 // Fetches the place.stream.video metadata for the given AT-URI and pushes it
 // into the surrounding VideoProvider's store. Refetches whenever the uri or
 // the active agent changes. This is the VOD analogue of the livestream
-// websocket consumer: instead of a long-lived socket, VOD metadata is a
-// one-shot read that we hydrate into the store.
+// websocket consumer: VOD metadata is a one-shot read that we hydrate into the
+// store, except its view counts, which are kept current.
 export function useVideoFetch(aturi: string) {
   const store = getVideoStoreFromContext();
   const agent = usePossiblyUnauthedPDSAgent();
+  const url = useUrl();
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -48,4 +50,12 @@ export function useVideoFetch(aturi: string) {
 
     return () => abort.abort();
   }, [agent, aturi, store]);
+
+  useEffect(() => {
+    if (!url || !aturi) return;
+    return subscribeViewCounts(url, aturi, (viewCounts) => {
+      const { video, setVideo } = store.getState();
+      if (video) setVideo({ ...video, viewCounts });
+    });
+  }, [url, aturi, store]);
 }

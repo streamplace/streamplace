@@ -107,7 +107,7 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	}
 	defer r.Close()
 	rangeStart, rangeEnd := parseRangeForLog(c.Request().Header.Get("Range"), r.Size())
-	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did, sessionClient(c)), rangeStart, rangeEnd)
+	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did, sessionClient(c)), rangeStart, rangeEnd, false)
 	return serveBlobRange(c, r, "video/mp4")
 }
 
@@ -269,6 +269,9 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 			return err
 		}
 		kind = "media"
+		// Every player fetches one of these to start playing, whoever serves
+		// the segments, and page unfurlers don't.
+		s.ViewCounter.Count(uri, playback.session.ID)
 	}
 	s.logManifestRequest(c, uri, playback.session.ID, track, kind)
 

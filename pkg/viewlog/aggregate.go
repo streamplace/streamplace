@@ -17,6 +17,8 @@ import (
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/psession"
+	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -67,6 +69,10 @@ type AggregateInput struct {
 	// bytes/duration credit for that track is dropped (the sid view
 	// still counts).
 	FetchTrackRefs TrackRefFetcher
+	// FindCounted returns which of the given sessions LiveCounter has already
+	// counted; they contribute bytes and duration but no view. nil means
+	// none were.
+	FindCounted func(ctx context.Context, sids []string) ([]statedb.CountedView, error)
 }
 
 // VideoCount is one row in the AggregateResult: distinct qualifying
@@ -105,6 +111,7 @@ type AggregateResult struct {
 // reads each as gzipped JSONL, and produces per-video totals:
 //
 //   - Count: distinct sids that hit ≥ ThresholdSegments segment_requests
+//     and were not already counted live (FindCounted)
 //   - Tracks: per-track bytes + duration credited by intersecting each
 //     segment_request's HTTP Range with the metafile's byte layout
 //
@@ -197,6 +204,8 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 	var eventsRead int
 	for _, pf := range picked {
 		if err := readJSONLGz(ctx, store, pf.key, func(ev *Event) {
+			// Logs written outside this package may carry the whole signed sid.
+			ev.SID = psession.ID(ev.SID)
 			// Manifest events flow into the sid→video map even when
 			// they're outside the window — a session might have
 			// started before WindowStart but kept fetching segments
@@ -219,7 +228,9 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 				if video == "" {
 					return
 				}
-				segments[pair{sid: ev.SID, video: video}]++
+				if !ev.Starter {
+					segments[pair{sid: ev.SID, video: video}]++
+				}
 				eventsRead++
 
 				// Per-track byte/duration accounting needs (a) the
@@ -304,6 +315,19 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 	}
 
 	// Tally distinct qualifying sids per video.
+	if in.FindCounted != nil {
+		sids := make([]string, 0, len(segments))
+		for p := range segments {
+			sids = append(sids, p.sid)
+		}
+		counted, err := in.FindCounted(ctx, sids)
+		if err != nil {
+			return nil, fmt.Errorf("viewlog: find counted views: %w", err)
+		}
+		for _, v := range counted {
+			delete(segments, pair{sid: v.SID, video: v.VideoURI})
+		}
+	}
 	perVideo := make(map[string]int64)
 	for p, n := range segments {
 		if n >= threshold {

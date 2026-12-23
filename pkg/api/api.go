@@ -77,6 +77,7 @@ type StreamplaceAPI struct {
 	UploadManager *upload.Manager
 	PlaybackStore blob.Store
 	ViewLog       *viewlog.Writer
+	ViewCounter   *viewlog.LiveCounter
 	XRPCServer    *spxrpc.Server
 	// ACME, when set, supplies TLS certificates for every TLS listener and
 	// answers HTTP-01 challenges on the redirect listener.
@@ -189,6 +190,10 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	}
 	a.XRPCServer = xrpc.(*spxrpc.Server)
 	a.XRPCServer.MoqURL = a.MoqURL
+	a.XRPCServer.ViewCounter = a.ViewCounter
+	if a.CLI.RateLimitWebsocket > 0 {
+		a.XRPCServer.WebsocketLimiter = a.connTracker
+	}
 	router := httprouter.New()
 
 	// Create our middleware factory with the default settings.

@@ -49,6 +49,13 @@ func (m *DBModel) UpsertMediaViewCount(ctx context.Context, rec placestream.Medi
 	if err != nil {
 		return fmt.Errorf("invalid ATURI authority: %w", err)
 	}
+	// Reporters rewrite these in place, so a lagging relay or a replay can
+	// deliver an older version after a newer one.
+	if prev, err := m.GetMediaViewCountByURI(ctx, aturi.String()); err != nil {
+		return err
+	} else if prev != nil && reportedAt(prev).After(reportedAt(&rec)) {
+		return nil
+	}
 	cid, err := spid.GetCID(&rec)
 	if err != nil {
 		return fmt.Errorf("get view-count CID: %w", err)
@@ -66,6 +73,15 @@ func (m *DBModel) UpsertMediaViewCount(ctx context.Context, rec placestream.Medi
 		IndexedAt: aqtime.FromTime(time.Now().UTC()).Time().UTC(),
 	}
 	return m.DB.WithContext(ctx).Save(row).Error
+}
+
+// reportedAt is when the reporter wrote rec, zero if it doesn't say.
+func reportedAt(rec *placestream.MediaViewCount) time.Time {
+	t, err := aqtime.FromString(rec.IndexedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.Time()
 }
 
 func (m *DBModel) DeleteMediaViewCount(ctx context.Context, uri string) error {

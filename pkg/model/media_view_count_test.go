@@ -175,3 +175,25 @@ func TestDeleteMediaViewCount(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, got)
 }
+
+// Reporters rewrite a record in place as views come in. A relay that lags
+// delivers the old versions after the new one, which must stay.
+func TestUpsertMediaViewCount_KeepsNewestReport(t *testing.T) {
+	m, err := MakeDB(":memory:")
+	require.NoError(t, err)
+	ctx := context.Background()
+	const uri = "at://did:web:node1/place.stream.media.viewCount/w1"
+	report := func(count int64, indexedAt string) int64 {
+		require.NoError(t, m.UpsertMediaViewCount(ctx, placestream.MediaViewCount{
+			Video: "at://did:plc:alice/place.stream.video/v1", Count: count, IndexedAt: indexedAt,
+			WindowStart: "2026-05-17T00:00:00Z", WindowEnd: "2026-05-18T00:00:00Z",
+		}, parseURI(t, uri)))
+		rec, err := m.GetMediaViewCountByURI(ctx, uri)
+		require.NoError(t, err)
+		return rec.Count
+	}
+	require.EqualValues(t, 3, report(3, "2026-05-17T12:00:00.000Z"))
+	require.EqualValues(t, 5, report(5, "2026-05-17T12:00:30.000Z"))
+	require.EqualValues(t, 5, report(3, "2026-05-17T12:00:00.000Z"))
+	require.EqualValues(t, 6, report(6, "2026-05-17T12:01:00.000Z"))
+}

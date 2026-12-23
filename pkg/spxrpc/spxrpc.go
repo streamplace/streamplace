@@ -74,7 +74,15 @@ type Server struct {
 	identityRefreshes *cache.Cache
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
-	MoqURL   func() string
+	MoqURL func() string
+	// ViewCounter counts VOD views as playback starts; nil when live
+	// counting is off.
+	ViewCounter *viewlog.LiveCounter
+	// WebsocketLimiter caps a client's open websockets; nil for no cap.
+	WebsocketLimiter interface {
+		AddConnection(ip string) bool
+		RemoveConnection(ip string)
+	}
 	vodCache vodPartsCache
 }
 
@@ -154,6 +162,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	})
 	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.handleComAtprotoSyncSubscribeRepos)
 	e.GET("/xrpc/place.stream.live.subscribeSegments", s.handlePlaceStreamLiveSubscribeSegments)
+	e.GET("/xrpc/place.stream.media.subscribeViewCounts", s.handlePlaceStreamMediaSubscribeViewCounts)
 	e.POST("/xrpc/com.atproto.space.confirmRegistration", s.handleComAtprotoSpaceConfirmRegistration)
 	e.POST("/xrpc/com.atproto.space.notifySpaceUpdate", s.handleComAtprotoSpaceNotifySpaceUpdate)
 	// Reports select a labeler and attach evidence before forwarding to the PDS.

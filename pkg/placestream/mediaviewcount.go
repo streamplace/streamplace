@@ -17,18 +17,18 @@ func init() {
 	glex.RegisterType("place.stream.media.viewCount", &MediaViewCount{})
 }
 
-// A streamplace node's report of view counts for one place.stream.video over a closed time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. The rkey is conventionally `<windowStart-as-tid>-<video-rkey>` so re-running the aggregator over the same window is idempotent. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.
+// A streamplace node's report of view counts for one place.stream.video over a time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. A node publishes two kinds. Session reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>-sessions`, count the playback sessions that started in a UTC day and carry no tracks; while the day is open the node updates the record in place as sessions start, about every 30 seconds. Usage reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>`, are aggregated from access logs after a shorter window closes: they carry `tracks`, and count only sessions no session report did. No session is counted by both kinds, so the counts add up. Either kind may be rewritten, and the version with the latest indexedAt is current. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.
 type MediaViewCount struct {
 	LexiconTypeID string `json:"$type,omitempty"`
-	// count: Number of distinct sessions the reporting node observed as a view over [windowStart, windowEnd).
+	// count: Number of distinct playback sessions the reporting node counts as views in [windowStart, windowEnd). Zero in a usage report whose sessions are all in session reports.
 	Count int64 `json:"count"`
-	// indexedAt: When the reporting node ran this aggregation. Useful for ordering successive reports.
+	// indexedAt: When the reporting node wrote this version of the record, which orders successive versions.
 	IndexedAt string `json:"indexedAt"`
 	// tracks: Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the place.stream.media.track record whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records.
 	Tracks []MediaViewCount_TrackUsage `json:"tracks,omitempty"`
 	// video: AT-URI of the place.stream.video this count is for.
 	Video string `json:"video"`
-	// windowEnd: Exclusive upper bound of the aggregation window.
+	// windowEnd: Exclusive upper bound of the aggregation window. In the future while the window is still open.
 	WindowEnd string `json:"windowEnd"`
 	// windowStart: Inclusive lower bound of the aggregation window.
 	WindowStart string `json:"windowStart"`

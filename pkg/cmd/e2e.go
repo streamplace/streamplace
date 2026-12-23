@@ -460,6 +460,7 @@ func runE2E(ctx context.Context, devEnvPath, httpsPDSHost, httpsStationHost, htt
 		fmt.Sprintf("SP_MOQ_URL=moqt://127.0.0.1:%d", moqPort),
 		// JIT indexing, like the dev launcher: flows exercise the Syndicate button.
 		"SP_INDEX_DEPTH=1",
+		"SP_VIEW_COUNT_REPORT_INTERVAL=1s",
 	}
 	if !upstream {
 		// Exercise the account age check on fixture accounts without waiting a day.

@@ -1,6 +1,6 @@
 {
   "name": "@streamplace/edge",
-  "version": "0.13.7",
+  "version": "0.13.12",
   "private": true,
   "type": "module",
   "scripts": {

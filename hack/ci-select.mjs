@@ -83,6 +83,7 @@ const EDGE_WEB_SPECS = [
   "flows/websocket-authors.spec.ts",
   "flows/stream-reconnect.spec.ts",
   "flows/service-worker.spec.ts",
+  "flows/link-card.spec.ts",
   "flows/vod.spec.ts",
 ];
 

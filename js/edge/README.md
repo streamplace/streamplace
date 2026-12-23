@@ -9,13 +9,13 @@ capability, and nothing in the node requires one.
 
 ## Routes
 
-| Request                                                                                                                                                          | Action                                  |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `GET`/`HEAD` on `/xrpc/place.stream.playback.{getLivePlaylist,getLiveSegment,getVideoPlaylist,getVideoManifest,getVideoBlob}`                                    | 307 to the same path on a healthy node  |
-| Non-`GET`/`HEAD`; `/xrpc/`, `/api/`, `/oauth/`, `/.well-known/`, `/dl/`; `/app-updates`, `/linkbanner.png`, `/favicon.ico`, `/favicon.png`, `/notification-icon` | Reverse-proxy to a healthy node         |
-| An existing static asset                                                                                                                                         | Served with the node's cache policy     |
-| A missing `_expo/static/` file or asset-like path                                                                                                                | 404                                     |
-| Anything else                                                                                                                                                    | App shell with the page head spliced in |
+| Request                                                                                                                                                                                                  | Action                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `GET`/`HEAD` on `/xrpc/place.stream.playback.{getLivePlaylist,getLiveSegment,getVideoPlaylist,getVideoManifest,getVideoBlob}`                                                                            | 307 to the same path on a healthy node  |
+| Non-`GET`/`HEAD`; `/xrpc/`, `/api/`, `/oauth/`, `/.well-known/`, `/dl/`, `/app-return/desktop/`; `/app-updates`, `/desktop/obs`, `/linkbanner.png`, `/favicon.ico`, `/favicon.png`, `/notification-icon` | Reverse-proxy to a healthy node         |
+| An existing static asset                                                                                                                                                                                 | Served with the node's cache policy     |
+| A missing `_expo/static/` file or asset-like path                                                                                                                                                        | 404                                     |
+| Anything else                                                                                                                                                                                            | App shell with the page head spliced in |
 
 The head comes from the node's `GET /api/page-head?url=<page>`, which returns
 the same HTML the node would put between `<!-- sp-head -->` and

@@ -129,11 +129,9 @@ if [ "${E2E_UPSTREAM_STATION:-}" = true ] && [ $# -eq 0 ]; then
 fi
 if [ "${E2E_EDGE:-}" = true ] && [ $# -eq 0 ]; then
   # Sign-in flows drive OAuth through the harness's HTTPS node hostnames, so
-  # they reach the node directly and cannot run through the worker. The
-  # player-viewport flow opts into the Vite beta frontend with sp_web_beta,
-  # which only a node serves; the worker serves the app build.
-  EDGE_EXCLUDE='about-link|auto-publish-vods|bootstrap-branding|branding-favicons|chat-facets|chat-popout|chat-timezone|desktop|invalid-handle|login-typeahead|not-found|oauth-login|player-viewport|prelive-playback|pronouns|stream|upstream-station'
-  set -- $(cd "$REPO/js/e2e-web/flows" && ls *.spec.ts | grep -Ev "^(${EDGE_EXCLUDE})\.spec\.ts$")
+  # they reach the node directly and cannot run through the worker. Neither can
+  # flows that opt into the Vite beta frontend, which only a node serves.
+  set -- $(cd js/e2e-web/flows && grep -LE 'from "\./login"|sp_web_beta|UPSTREAM_' *.spec.ts)
 fi
 
 # --- run the flows ---------------------------------------------------------

@@ -381,7 +381,7 @@ Pull-request descriptions can override selection with an HTML comment:
 - `<!-- sp-e2e: full -->`: run every platform, shard, and ingest/PDS topology.
 - `<!-- sp-e2e: web=flows/chat-*.spec.ts maestro=logged-in/chat-*.yaml -->`:
   run explicit spec/flow globs (combine with flags such as `av1`, `fmp4`,
-  `alt-pds`, `upstream`, `no-ios`, `no-safari`, `no-android`, `no-desktop`).
+  `alt-pds`, `upstream`, `edge`, `no-ios`, `no-safari`, `no-android`, `no-desktop`).
 
 Preview the computed plan locally with `node hack/ci-select.mjs`.
 

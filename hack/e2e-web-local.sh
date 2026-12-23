@@ -131,7 +131,9 @@ if [ "${E2E_EDGE:-}" = true ] && [ $# -eq 0 ]; then
   # Sign-in flows drive OAuth through the harness's HTTPS node hostnames, so
   # they reach the node directly and cannot run through the worker. Neither can
   # flows that opt into the Vite beta frontend, which only a node serves.
-  set -- $(cd js/e2e-web/flows && grep -LE 'from "\./login"|sp_web_beta|UPSTREAM_' *.spec.ts)
+  # abr-default-cap replaces the document, and Chromium won't let a replaced
+  # document follow the playback redirect to another loopback port.
+  set -- $(cd js/e2e-web/flows && grep -LE 'from "\./login"|sp_web_beta|UPSTREAM_|sp_abr_test' *.spec.ts)
 fi
 
 # --- run the flows ---------------------------------------------------------

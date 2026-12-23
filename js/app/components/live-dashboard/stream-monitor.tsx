@@ -32,7 +32,7 @@ import {
   WifiOff,
 } from "lucide-react-native";
 import { type ReactNode, useEffect, useState } from "react";
-import { View } from "react-native";
+import { Clipboard as RNClipboard, Platform, View } from "react-native";
 import { useStreamplaceUrl } from "store/hooks";
 import { useLiveUser } from "../../hooks/useLiveUser";
 import StreamScreen from "./live-selector";
@@ -257,7 +257,11 @@ export default function StreamMonitor({
       `${nodeURL.replace(/\/+$/, "")}/xrpc/place.stream.playback.getLivePlaylist` +
       `?streamer=${encodeURIComponent(did)}&index.m3u8`;
     try {
-      await navigator.clipboard.writeText(link);
+      if (Platform.OS === "web") {
+        await navigator.clipboard.writeText(link);
+      } else {
+        RNClipboard.setString(link);
+      }
       toast.show("HLS", "Playlist link copied", { duration: 4 });
     } catch {
       toast.show("HLS", "Couldn't copy the playlist link", { duration: 4 });

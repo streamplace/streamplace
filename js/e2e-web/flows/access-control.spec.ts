@@ -174,6 +174,10 @@ test("access-control: admin gates streamer role at runtime, grants account, and 
     startedLivestreamUri = startBody.uri ?? null;
 
     // Going live announces the stream in both of the station's Bluesky feeds.
+    const recordRes = await request.get(
+      `${PDS_HTTP_URL}/xrpc/com.atproto.repo.getRecord?repo=${USER_DID}&collection=place.stream.livestream&rkey=${startBody.uri.split("/").pop()}`,
+    );
+    const { value: livestream } = await recordRes.json();
     for (const feed of ["live-streams", "all-streams"]) {
       await expect
         .poll(
@@ -181,14 +185,11 @@ test("access-control: admin gates streamer role at runtime, grants account, and 
             const res = await request.get(
               `/xrpc/app.bsky.feed.getFeedSkeleton?feed=at://${ADMIN_DID}/app.bsky.feed.generator/${feed}`,
             );
-            const { feed: items } = await res.json();
-            return items.map((item: { post: string }) => item.post);
+            return (await res.json()).feed;
           },
           { timeout: 30_000 },
         )
-        .toContainEqual(
-          expect.stringMatching(`^at://${USER_DID}/app.bsky.feed.post/`),
-        );
+        .toContainEqual({ post: livestream.post.uri });
     }
   } finally {
     // End the livestream record on the PDS so PRELIVE_ACCOUNT returns to

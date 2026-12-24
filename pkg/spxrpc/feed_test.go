@@ -77,6 +77,30 @@ func TestAllStreamsFeed(t *testing.T) {
 	require.Empty(t, cursor)
 }
 
+func TestFeedPaginationTies(t *testing.T) {
+	s := newFeedServer(t)
+	at := time.Now().UTC().Truncate(time.Second)
+	want := []string{}
+	for i, did := range []string{testOwner, testOtherUser, "did:plc:third"} {
+		require.NoError(t, s.model.CreateLivestream(t.Context(), &model.Livestream{
+			URI: "at://" + did + "/place.stream.livestream/1", CID: did, RepoDID: did,
+			PostURI: postOf(did, "a"), PostCID: fmt.Sprintf("cid-%d", i),
+			CreatedAt: at.Add(time.Duration(i/2) * time.Microsecond), // two tie; the third is under a millisecond later
+		}))
+		goLive(t, s, did)
+		want = append(want, postOf(did, "a"))
+	}
+	for _, feed := range []string{FeedAllStreams, FeedLiveStreams} {
+		got, cursor := []string{}, ""
+		for range want {
+			var posts []string
+			posts, cursor = getFeed(t, s, feed, cursor, 1)
+			got = append(got, posts...)
+		}
+		require.ElementsMatch(t, want, got, feed)
+	}
+}
+
 func TestLiveStreamsFeed(t *testing.T) {
 	const offline = "did:plc:offline"
 	s := newFeedServer(t)

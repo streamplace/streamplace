@@ -157,8 +157,10 @@ func (m *DBModel) GetLatestLivestreams(limit int, before *time.Time, dids []stri
 }
 
 type AnnouncedLivestreamsQuery struct {
-	Limit  int
-	Before time.Time
+	Limit int
+	// Before and BeforePostCID are where the previous page ended.
+	Before        time.Time
+	BeforePostCID string
 	// HiddenLabels on the account, livestream, or post leave it out.
 	HiddenLabels []string
 	// LatestOf, when non-nil, keeps only the latest livestream of each of these repos.
@@ -172,7 +174,7 @@ func (m *DBModel) ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLives
 		Where("newer.repo_did = livestreams.repo_did").
 		Where("(newer.created_at, newer.uri) > (livestreams.created_at, livestreams.uri)")
 	query := m.DB.WithContext(ctx).
-		Where("livestreams.created_at < ?", q.Before.UTC()).
+		Where("(livestreams.created_at, livestreams.post_cid) < (?, ?)", q.Before.UTC(), q.BeforePostCID).
 		Where("livestreams.post_uri LIKE 'at://' || livestreams.repo_did || '/app.bsky.feed.post/%'").
 		Where("NOT EXISTS (?)", m.activeLabels(time.Now()).Select("1").
 			Where("labels.uri IN (livestreams.repo_did, livestreams.uri, livestreams.post_uri) AND labels.val IN ?", q.HiddenLabels))
@@ -185,7 +187,7 @@ func (m *DBModel) ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLives
 	}
 	var livestreams []Livestream
 	err := query.Where("NOT EXISTS (?)", newer).
-		Order("livestreams.created_at DESC").
+		Order("livestreams.created_at DESC, livestreams.post_cid DESC").
 		Limit(q.Limit).
 		Find(&livestreams).Error
 	if err != nil {

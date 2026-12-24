@@ -50,7 +50,7 @@ func (s *Server) handleAppBskyFeedGetFeedSkeleton(ctx context.Context, inCursor 
 		if err != nil {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid cursor timestamp")
 		}
-		query.Before = time.UnixMilli(ts)
+		query.Before, query.BeforePostCID = time.Unix(0, ts), parts[1]
 	}
 	switch name {
 	case FeedAllStreams:
@@ -78,7 +78,7 @@ func (s *Server) handleAppBskyFeedGetFeedSkeleton(ctx context.Context, inCursor 
 	}
 	if len(livestreams) > 0 {
 		last := livestreams[len(livestreams)-1]
-		cursor := fmt.Sprintf("%d::%s", last.CreatedAt.UnixMilli(), last.PostCID)
+		cursor := fmt.Sprintf("%d::%s", last.CreatedAt.UnixNano(), last.PostCID)
 		res.Cursor = &cursor
 	}
 	return &res, nil

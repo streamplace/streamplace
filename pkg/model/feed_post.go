@@ -59,23 +59,6 @@ func (m *DBModel) ListFeedPosts() ([]FeedPost, error) {
 	}
 	return posts, nil
 }
-func (m *DBModel) ListFeedPostsByType(feedType string, limit int, after int64) ([]FeedPost, error) {
-	if after == 0 {
-		after = time.Now().Add(48 * time.Hour).UnixMilli()
-	}
-	time := time.UnixMilli(after)
-	posts := []FeedPost{}
-	// exclude scumb.ag for now (so my dev streams don't show up)
-	err := m.DB.Where("type = ? AND created_at < ? AND repo_did != ?", feedType, time.UTC(), "did:plc:dkh4rwafdcda4ko7lewe43ml").
-		Order("created_at DESC").
-		Group("uri").
-		Limit(limit).
-		Find(&posts).Error
-	if err != nil {
-		return nil, fmt.Errorf("error retrieving feed posts: %w", err)
-	}
-	return posts, nil
-}
 
 func (m *DBModel) GetFeedPost(uri string) (*FeedPost, error) {
 	post := FeedPost{}
@@ -114,29 +97,4 @@ func (m *DBModel) GetReplies(repoDID string) ([]appbsky.FeedDefs_PostView, error
 type StreamplaceFeedPostLivestream struct {
 	URL   string `json:"url"`
 	Title string `json:"title"`
-}
-
-func (m *DBModel) GetLatestLivestream(repoDID string) (appbsky.FeedDefs_PostView, error) {
-	posts := []FeedPost{}
-	err := m.DB.
-		Preload("Repo").
-		Where("type = ?", "livestream").
-		Where("repo_did = ?", repoDID).
-		Limit(1).
-		Order("created_at DESC").
-		Find(&posts).Error
-	if err != nil {
-		return appbsky.FeedDefs_PostView{}, fmt.Errorf("error retrieving livestream: %w", err)
-	}
-
-	if len(posts) == 0 {
-		return appbsky.FeedDefs_PostView{}, nil
-	}
-
-	view, err := posts[0].ToBskyPostView()
-	if err != nil {
-		return appbsky.FeedDefs_PostView{}, fmt.Errorf("error converting feed post to bsky post view: %w", err)
-	}
-
-	return view, nil
 }

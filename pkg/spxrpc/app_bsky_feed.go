@@ -7,10 +7,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/labstack/echo/v4"
 	"stream.place/streamplace/pkg/appbsky"
-	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/model"
 )
 
@@ -32,63 +33,53 @@ func (s *Server) handleAppBskyFeedGetFeedSkeleton(ctx context.Context, inCursor 
 	if err != nil {
 		return nil, err
 	}
-	var ts int64
+	if limit <= 0 {
+		limit = 50
+	}
+	query := model.AnnouncedLivestreamsQuery{
+		Limit:        min(limit, 100),
+		Before:       time.Now().Add(48 * time.Hour),
+		HiddenLabels: atproto.FeedHiddenLabels(),
+	}
 	if inCursor != "" {
 		parts := strings.Split(inCursor, "::")
 		if len(parts) != 2 {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid cursor format")
 		}
-		ts, err = strconv.ParseInt(parts[0], 10, 64)
+		ts, err := strconv.ParseInt(parts[0], 10, 64)
 		if err != nil {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "invalid cursor timestamp")
 		}
+		query.Before = time.UnixMilli(ts)
 	}
-	var posts []model.FeedPost
-	outCursor := ""
-	if name == FeedAllStreams {
-		posts, err = s.model.ListFeedPostsByType("livestream", limit, ts)
-		if err != nil {
-			return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to list feed posts: %v", err))
-		}
-		if len(posts) > 0 {
-			last := posts[len(posts)-1]
-			ts := last.CreatedAt.UnixMilli()
-			outCursor = fmt.Sprintf("%d::%s", ts, last.CID)
-		}
-	} else if name == FeedLiveStreams {
+	switch name {
+	case FeedAllStreams:
+	case FeedLiveStreams:
 		segs, err := s.localDB.MostRecentSegments()
 		if err != nil {
 			return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to get recent segments: %v", err))
 		}
-		for _, seg := range segs {
-			ls, err := s.model.GetLatestLivestreamForRepo(seg.RepoDID)
-			if err != nil {
-				log.Error(ctx, "failed to get latest livestream, skipping", "repoDID", seg.RepoDID, "error", err)
-				continue
-			}
-			if ls == nil {
-				log.Error(ctx, "no livestream found, skipping", "repoDID", seg.RepoDID)
-				continue
-			}
-			if ls.PostURI != "" {
-				posts = append(posts, model.FeedPost{
-					URI: ls.PostURI,
-				})
-			}
+		query.LatestOf = make([]string, len(segs))
+		for i, seg := range segs {
+			query.LatestOf[i] = seg.RepoDID
 		}
-	} else {
+	default:
 		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid feed name: %s", name))
 	}
+	livestreams, err := s.model.ListAnnouncedLivestreams(ctx, query)
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to list livestreams: %v", err))
+	}
 	res := appbsky.FeedGetFeedSkeleton_Output{
-		Feed: []appbsky.FeedDefs_SkeletonFeedPost{},
+		Feed: make([]appbsky.FeedDefs_SkeletonFeedPost, len(livestreams)),
 	}
-	if outCursor != "" {
-		res.Cursor = &outCursor
+	for i, ls := range livestreams {
+		res.Feed[i].Post = ls.PostURI
 	}
-	for _, post := range posts {
-		res.Feed = append(res.Feed, appbsky.FeedDefs_SkeletonFeedPost{
-			Post: post.URI,
-		})
+	if len(livestreams) > 0 {
+		last := livestreams[len(livestreams)-1]
+		cursor := fmt.Sprintf("%d::%s", last.CreatedAt.UnixMilli(), last.PostCID)
+		res.Cursor = &cursor
 	}
 	return &res, nil
 }

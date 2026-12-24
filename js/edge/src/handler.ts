@@ -367,6 +367,8 @@ export function createEdge(opts: EdgeOptions): EdgeHandler {
 
   return async function handle(request, clientIP) {
     const url = new URL(request.url);
+    // The app asks for thumbnails at //api/...; the node cleans such paths too.
+    url.pathname = url.pathname.replace(/^\/{2,}/, "/");
     const readOnly = request.method === "GET" || request.method === "HEAD";
 
     if (readOnly && Object.hasOwn(PLAYBACK_PATHS, url.pathname)) {

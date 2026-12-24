@@ -146,6 +146,26 @@ it("fails over on a GET and skips a node that just failed", async () => {
   expect(calls.at(-1)).toBe("https://a.test");
 });
 
+it("proxies a path with a doubled leading slash", async () => {
+  const fetchMock = vi.fn(
+    async (_input: RequestInfo | URL) => new Response("jpeg"),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const edge = createEdge({
+    upstreams: ["https://node.test"],
+    assets: assets({}),
+  });
+  const res = await edge(
+    new Request("https://edge.test//api/playback/ada/stream.jpg?ts=1"),
+    null,
+  );
+
+  expect(res.status).toBe(200);
+  expect(urlOf(fetchMock.mock.calls[0][0])).toBe(
+    "https://node.test/api/playback/ada/stream.jpg?ts=1",
+  );
+});
+
 it("does not retry a POST", async () => {
   const fetchMock = vi.fn(async () => {
     throw new Error("down");

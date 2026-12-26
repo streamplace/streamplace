@@ -37,6 +37,7 @@ type fakeCopyClient struct {
 	aborted         bool
 	inFlight        int
 	maxInFlight     int
+	copySources     []string
 }
 
 func (f *fakeCopyClient) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
@@ -54,6 +55,7 @@ func (f *fakeCopyClient) CopyObject(_ context.Context, in *s3.CopyObjectInput, _
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.copyObjectCalls++
+	f.copySources = append(f.copySources, aws.ToString(in.CopySource))
 	if f.dst != nil {
 		f.dst[aws.ToString(in.Key)] = f.srcBytes
 	}
@@ -89,6 +91,7 @@ func (f *fakeCopyClient) UploadPartCopy(_ context.Context, in *s3.UploadPartCopy
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.inFlight--
+	f.copySources = append(f.copySources, aws.ToString(in.CopySource))
 	if f.failPart > 0 && num == f.failPart {
 		return nil, fmt.Errorf("simulated failure on part %d", num)
 	}
@@ -211,4 +214,18 @@ func TestCopyHeadErrorPropagates(t *testing.T) {
 	require.Contains(t, err.Error(), "NotFound")
 	require.Equal(t, 0, fake.copyObjectCalls)
 	require.Equal(t, 0, fake.createCalls)
+}
+
+// TestCopyEncodesCopySource verifies both copy paths URL-encode the source key,
+// since S3 decodes x-amz-copy-source and would read a raw '+' as a space.
+func TestCopyEncodesCopySource(t *testing.T) {
+	const key = "vod-staging/a+b c%2B.mp4"
+	for _, size := range []int64{1024, maxCopyObjectSize + 1} {
+		fake := &fakeCopyClient{headSize: size, partRanges: map[int32][2]int64{}}
+		require.NoError(t, copyObject(context.Background(), fake, "bucket", key, "dst"))
+		require.NotEmpty(t, fake.copySources)
+		for _, src := range fake.copySources {
+			require.Equal(t, key, decodeCopySource(src))
+		}
+	}
 }

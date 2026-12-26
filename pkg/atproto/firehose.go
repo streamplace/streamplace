@@ -60,6 +60,8 @@ type ATProtoSynchronizer struct {
 	// streamer's livestream record end (see the livestream case in
 	// handleCreateUpdate).
 	LivestreamEnded func(ctx context.Context, streamerDID string)
+	// FlushLiveRecording synchronously closes any open live-rec/ object for streamerDID before redaction.
+	FlushLiveRecording func(ctx context.Context, streamerDID string) error
 
 	// Liveness, written concurrently by every relay consumer (unix nanos).
 	// lastSeen is the last reception; lastEvent is the newest event stamp,

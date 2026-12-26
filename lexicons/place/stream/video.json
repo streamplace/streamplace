@@ -25,7 +25,8 @@
             "type": "union",
             "refs": [
               "place.stream.media.defs#sourceTracks",
-              "place.stream.media.defs#sourceClip"
+              "place.stream.media.defs#sourceClip",
+              "place.stream.media.defs#sourceLivestream"
             ],
             "description": "What is the source of this video?"
           },

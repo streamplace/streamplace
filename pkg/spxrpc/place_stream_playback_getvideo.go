@@ -1,6 +1,8 @@
 package spxrpc
 
 import (
+	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -78,6 +81,9 @@ func (s *Server) handlePlaceStreamPlaybackGetVideoPlaylist(ctx context.Context, 
 // serve unguarded (they're useless without the gated content blob).
 func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	ctx := c.Request().Context()
+	if liveClipURI := c.QueryParam("uri"); liveClipURI != "" {
+		return s.serveVirtualLiveClipBlob(c, liveClipURI)
+	}
 	cid := strings.TrimSuffix(c.QueryParam("cid"), ".m4s")
 	cid = strings.TrimSuffix(cid, ".mp4")
 	if cid == "" {
@@ -114,9 +120,56 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	return serveBlobRange(c, r, "video/mp4")
 }
 
+func (s *Server) serveVirtualLiveClipBlob(c echo.Context, rawURI string) error {
+	ctx := c.Request().Context()
+	aturi, err := s.normalizeURI(ctx, rawURI)
+	if err != nil || aturi.Collection() != videoCollection {
+		return echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid place.stream.video AT-URI")
+	}
+	uri, did := aturi.String(), aturi.Authority().String()
+	if err := s.gateVideo(ctx, uri, did); err != nil {
+		return err
+	}
+	resolved, err := s.resolveVideoBlob(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if resolved.liveClip == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
+	}
+	part := strings.TrimSuffix(c.QueryParam("part"), ".m4s")
+	part = strings.TrimSuffix(part, ".mp4")
+	if part == "init" {
+		trackID := c.QueryParam("track")
+		initBytes := resolved.liveInits[trackID]
+		if len(initBytes) == 0 {
+			return echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+		}
+		c.Response().Header().Set("Content-Type", "video/mp4")
+		c.Response().Header().Set("Cache-Control", "no-cache")
+		http.ServeContent(c.Response().Writer, c.Request(), "init.m4s", time.Time{}, bytes.NewReader(initBytes))
+		return nil
+	}
+	r, err := resolved.liveClip.OpenReader(ctx)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	defer r.Close()
+	return serveBlobRangeWithCache(c, r, "video/mp4", "no-cache")
+}
+
 // Gate shared content on its track owners, not the clipper or requesting DID.
 // Init segments and unknown CIDs have no tracks and serve unguarded.
 func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
+	if s.statefulDB != nil {
+		redacted, err := s.statefulDB.IsBlobRedacted(ctx, cid)
+		if err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if redacted {
+			return echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
+		}
+	}
 	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
 	if err != nil {
 		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
@@ -340,13 +393,17 @@ func parseRangeForLog(header string, size int64) (int64, int64) {
 // `bytes=-N`); multi-range requests are rejected with 416. Cache
 // headers are set immutable since the URL is content-addressed.
 func serveBlobRange(c echo.Context, r blob.Reader, contentType string) error {
+	return serveBlobRangeWithCache(c, r, contentType, "public, max-age=31536000, immutable")
+}
+
+func serveBlobRangeWithCache(c echo.Context, r blob.Reader, contentType, cacheControl string) error {
 	size := r.Size()
 	rangeHeader := c.Request().Header.Get("Range")
 
 	h := c.Response().Header()
 	h.Set("Content-Type", contentType)
 	h.Set("Accept-Ranges", "bytes")
-	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	h.Set("Cache-Control", cacheControl)
 
 	if rangeHeader == "" {
 		h.Set("Content-Length", strconv.FormatInt(size, 10))
@@ -448,6 +505,12 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 		// request re-resolves the clip and composes bounds again on the
 		// server side, so the propagation stays in clip-local time.
 		body = masterPlaylist(meta, uri, sid, startMS, endMS)
+	} else if playback.resolved.liveClip != nil {
+		body, err = liveClipMediaPlaylist(meta, uri, track, playback.did, sid, effectiveStartMS, effectiveEndMS)
+		if err != nil {
+			return err
+		}
+		kind = "media"
 	} else {
 		body, err = mediaPlaylist(meta, track, playback.did, sid, s.vodCDN(), effectiveStartMS, effectiveEndMS)
 		if err != nil {
@@ -458,7 +521,11 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 	s.logManifestRequest(c, uri, playback.session.ID, track, kind)
 
 	c.Response().Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-	c.Response().Header().Set("Cache-Control", "public, max-age=60")
+	if playback.resolved.liveClip != nil {
+		c.Response().Header().Set("Cache-Control", "no-cache")
+	} else {
+		c.Response().Header().Set("Cache-Control", "public, max-age=60")
+	}
 	c.Response().WriteHeader(http.StatusOK)
 	_, err = c.Response().Writer.Write([]byte(body))
 	return err
@@ -491,6 +558,153 @@ type resolvedVideo struct {
 	blobCID     string
 	clipStartMS int64
 	clipEndMS   *int64
+	liveClip    *vod.Clip
+	liveMeta    *vod.Metafile
+	liveInits   map[string][]byte
+}
+
+type cachedLiveClipMeta struct {
+	uri         string
+	fingerprint string
+	meta        *vod.Metafile
+	inits       map[string][]byte
+}
+
+type liveClipMetaCache struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	lru     list.List
+}
+
+func (c *liveClipMetaCache) get(uri, fp string) (*vod.Metafile, map[string][]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.entries[uri]; el != nil {
+		entry := el.Value.(*cachedLiveClipMeta)
+		if entry.fingerprint == fp {
+			c.lru.MoveToFront(el)
+			return entry.meta, entry.inits, true
+		}
+	}
+	return nil, nil, false
+}
+
+func (c *liveClipMetaCache) put(uri string, entry *cachedLiveClipMeta) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry.uri = uri
+	if c.entries == nil {
+		c.entries = make(map[string]*list.Element)
+	}
+	if el := c.entries[uri]; el != nil {
+		el.Value = entry
+		c.lru.MoveToFront(el)
+		return
+	}
+	c.entries[uri] = c.lru.PushFront(entry)
+	if c.lru.Len() > vodPartsCacheSize {
+		back := c.lru.Back()
+		delete(c.entries, back.Value.(*cachedLiveClipMeta).uri)
+		c.lru.Remove(back)
+	}
+}
+
+func (c *liveClipMetaCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.lru.Init()
+}
+
+func (s *Server) resolveLiveClipMeta(ctx context.Context, uri string, clip *vod.Clip) (*vod.Metafile, map[string][]byte, error) {
+	fp := clip.PartsFingerprint()
+	if meta, inits, ok := s.liveClipCache.get(uri, fp); ok {
+		return meta, inits, nil
+	}
+	meta, inits, err := clip.BuildVirtualMetafile(ctx)
+	if err != nil {
+		return nil, nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	s.liveClipCache.put(uri, &cachedLiveClipMeta{
+		fingerprint: fp,
+		meta:        meta,
+		inits:       inits,
+	})
+	return meta, inits, nil
+}
+
+// isClipRecordPlayable reports whether a #sourceLivestream or #sourceClip record still resolves to playable media.
+func (s *Server) isClipRecordPlayable(ctx context.Context, uri string, rec *placestream.Video) bool {
+	if rec == nil {
+		return false
+	}
+	if src := rec.Source.MediaDefs_SourceLivestream; src != nil {
+		if src.Streamer == "" {
+			return false
+		}
+		if !strings.HasPrefix(src.Streamer, "did:") && s.ATSync == nil {
+			return false
+		}
+		streamerDID, err := s.resolveStreamer(ctx, src.Streamer)
+		if err != nil {
+			return false
+		}
+		start, serr := time.Parse(time.RFC3339, src.Start)
+		end, eerr := time.Parse(time.RFC3339, src.End)
+		if serr != nil || eerr != nil || !end.After(start) {
+			return false
+		}
+		clip, ferr := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
+		if ferr != nil {
+			return false
+		}
+		policy, perr := clip.ClippingPolicy(ctx)
+		if perr != nil {
+			return false
+		}
+		var clipAuthorDID string
+		if aturi, aerr := syntax.ParseATURI(uri); aerr == nil {
+			clipAuthorDID = aturi.Authority().String()
+		}
+		return s.checkClipAllowed(ctx, clipAuthorDID, streamerDID, policy) == nil
+	}
+	if clip := rec.Source.MediaDefs_SourceClip; clip != nil {
+		if clip.Video == "" || clip.Start < 0 || clip.End <= clip.Start {
+			return false
+		}
+		if s.playbackStore == nil || s.model == nil {
+			return true
+		}
+		parentRec, err := s.model.GetVideoByURI(ctx, clip.Video)
+		if err != nil || parentRec == nil || parentRec.Source.MediaDefs_SourceTracks == nil {
+			return false
+		}
+		blobCID, err := s.firstTrackBlob(ctx, parentRec.Source.MediaDefs_SourceTracks)
+		if err != nil || blobCID == "" {
+			return false
+		}
+		if s.statefulDB != nil {
+			if red, rerr := s.statefulDB.IsBlobRedacted(ctx, blobCID); rerr == nil && red {
+				return false
+			}
+		}
+		meta, merr := s.cachedMetafile(ctx, blobCID)
+		if merr != nil {
+			var he *echo.HTTPError
+			if errors.As(merr, &he) && he.Code == http.StatusNotFound {
+				return true
+			}
+			return false
+		}
+		ref := referenceMetafileTrack(meta)
+		if ref == nil || ref.Timescale == 0 {
+			return true
+		}
+		startMS, endMS := clip.Start, clip.End
+		segs, _ := filterSegments(ref.Segments, ref.Timescale, &startMS, &endMS)
+		return len(segs) > 0
+	}
+	return true
 }
 
 // resolveVideoBlob loads the place.stream.video record at uri and walks
@@ -555,6 +769,68 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 			blobCID:     blobCID,
 			clipStartMS: clip.Start,
 			clipEndMS:   &end,
+		}, nil
+
+	case videoRec.Source.MediaDefs_SourceLivestream != nil:
+		src := videoRec.Source.MediaDefs_SourceLivestream
+		if src.Streamer == "" {
+			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceLivestream missing streamer DID")
+		}
+		streamerDID, err := s.resolveStreamer(ctx, src.Streamer)
+		if err != nil {
+			return nil, err
+		}
+		if banned, berr := s.accountBanned(streamerDID); berr != nil {
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, berr.Error())
+		} else if banned {
+			return nil, echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+		}
+		if src.Livestream != nil && *src.Livestream != "" {
+			if labeled, lerr := s.recordLabeled(*src.Livestream); lerr == nil && labeled {
+				return nil, echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+		}
+		for _, lsURI := range src.Livestreams {
+			if labeled, lerr := s.recordLabeled(lsURI); lerr == nil && labeled {
+				return nil, echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+		}
+		start, err := time.Parse(time.RFC3339, src.Start)
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceLivestream start must be a datetime")
+		}
+		end, err := time.Parse(time.RFC3339, src.End)
+		if err != nil || !end.After(start) {
+			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceLivestream end must be a datetime after start")
+		}
+		clip, err := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
+		switch {
+		case errors.Is(err, vod.ErrClipNotFound):
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+		case errors.Is(err, vod.ErrClipUnavailable):
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
+		case err != nil:
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		clipPolicy, err := clip.ClippingPolicy(ctx)
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		var clipAuthorDID string
+		if aturi, aerr := syntax.ParseATURI(uri); aerr == nil {
+			clipAuthorDID = aturi.Authority().String()
+		}
+		if err := s.checkClipAllowed(ctx, clipAuthorDID, streamerDID, clipPolicy); err != nil {
+			return nil, err
+		}
+		meta, inits, err := s.resolveLiveClipMeta(ctx, uri, clip)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedVideo{
+			liveClip:  clip,
+			liveMeta:  meta,
+			liveInits: inits,
 		}, nil
 
 	default:
@@ -731,6 +1007,76 @@ func blobURL(c vodCDN, did, cid, sid string, expires time.Time) string {
 		return u.String()
 	}
 	return c.Signer.SignURL(u, expires)
+}
+
+func liveClipBodyURL(uri, did, sid string) string {
+	q := url.Values{"uri": {uri}, "did": {did}}
+	if sid != "" {
+		q.Set("sid", sid)
+	}
+	return "/xrpc/place.stream.playback.getVideoBlob?" + q.Encode() + "&part=body.m4s"
+}
+
+func liveClipInitURL(uri, trackID, did, sid string) string {
+	q := url.Values{"uri": {uri}, "did": {did}, "track": {trackID}}
+	if sid != "" {
+		q.Set("sid", sid)
+	}
+	return "/xrpc/place.stream.playback.getVideoBlob?" + q.Encode() + "&part=init.m4s"
+}
+
+func liveClipMediaPlaylist(meta *vod.Metafile, uri, trackID, ownerDID, sid string, startMS, endMS *int64) (string, error) {
+	t, ok := meta.Tracks[trackID]
+	if !ok {
+		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+	}
+	segments, discontinuitySeq := filterSegments(t.Segments, t.Timescale, startMS, endMS)
+	if len(segments) == 0 {
+		return "", echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+	}
+	var maxDurSec float64
+	for _, s := range segments {
+		d := float64(s.DurationTicks) / float64(t.Timescale)
+		if d > maxDurSec {
+			maxDurSec = d
+		}
+	}
+	targetDuration := int(maxDurSec)
+	if maxDurSec > float64(targetDuration) {
+		targetDuration++
+	}
+	if targetDuration < 1 {
+		targetDuration = 1
+	}
+	lines := []string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:6",
+		"#EXT-X-PLAYLIST-TYPE:VOD",
+		"#EXT-X-INDEPENDENT-SEGMENTS",
+		fmt.Sprintf("#EXT-X-TARGETDURATION:%d", targetDuration),
+		"#EXT-X-MEDIA-SEQUENCE:0",
+	}
+	if discontinuitySeq > 0 {
+		lines = append(lines, fmt.Sprintf("#EXT-X-DISCONTINUITY-SEQUENCE:%d", discontinuitySeq))
+	}
+	lines = append(lines,
+		fmt.Sprintf(`#EXT-X-MAP:URI=%q`, liveClipInitURL(uri, trackID, ownerDID, sid)),
+		"",
+	)
+	bURL := liveClipBodyURL(uri, ownerDID, sid)
+	for i, seg := range segments {
+		if seg.Discontinuity && i > 0 {
+			lines = append(lines, "#EXT-X-DISCONTINUITY")
+		}
+		durSec := float64(seg.DurationTicks) / float64(t.Timescale)
+		lines = append(lines,
+			fmt.Sprintf("#EXTINF:%.6f,", durSec),
+			fmt.Sprintf("#EXT-X-BYTERANGE:%d@%d", seg.Size, seg.Offset),
+			bURL,
+		)
+	}
+	lines = append(lines, "#EXT-X-ENDLIST")
+	return strings.Join(lines, "\n") + "\n", nil
 }
 
 // trackPlaylistURL is the URL to a single-track media playlist served
@@ -955,8 +1301,12 @@ func filterSegments(segments []vod.MetafileSegment, timescale uint32, startMS, e
 	discontinuitySeq := 0
 	started := false
 	for _, seg := range segments {
-		segEnd := cursor + int64(seg.DurationTicks)
-		if segEnd > startTicks && cursor < endTicks {
+		segStart := cursor
+		if seg.StartTicks != nil {
+			segStart = int64(*seg.StartTicks)
+		}
+		segEnd := segStart + int64(seg.DurationTicks)
+		if segEnd > startTicks && segStart < endTicks {
 			// The first served segment being itself a boundary is reflected in
 			// the discontinuity sequence rather than an inline tag.
 			if !started && seg.Discontinuity {
@@ -967,7 +1317,7 @@ func filterSegments(segments []vod.MetafileSegment, timescale uint32, startMS, e
 		} else if !started && seg.Discontinuity {
 			discontinuitySeq++
 		}
-		cursor = segEnd
+		cursor += int64(seg.DurationTicks)
 	}
 	return out, discontinuitySeq
 }

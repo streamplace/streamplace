@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VodControls } from "../src/components/mobile-player/ui/vod-controls";
 import { NativeVideo } from "../src/components/mobile-player/video-async.native";
+import VideoRetry from "../src/components/mobile-player/video-retry";
 import { PlayerContext } from "../src/player-store/context";
+import { PlayerProtocol } from "../src/player-store/player-state";
 import { makePlayerStore } from "../src/player-store/player-store";
 
 const native = vi.hoisted(() => ({ player: null as any }));
@@ -301,4 +303,42 @@ it("respects native track frame rates in auto mode and caps named >1080p selecti
     store.getState().setSelectedRendition("1440p");
   });
   expect(native.player.maxResolution).toEqual({ width: 2560, height: 1440 });
+});
+
+it("keeps an intentional live DVR pause paused across VideoRetry timers and resumes on toggle", async () => {
+  vi.useFakeTimers();
+  store.setState({ mode: "live", protocol: PlayerProtocol.HLS });
+  await act(async () =>
+    root.render(
+      <PlayerContext.Provider
+        value={{
+          players: { recording: store },
+          createPlayer: () => "recording",
+          removePlayer() {},
+        }}
+      >
+        <VideoRetry>
+          <NativeVideo />
+        </VideoRetry>
+      </PlayerContext.Provider>,
+    ),
+  );
+  const firstPlayer = native.player;
+  expect(store.getState().status).toBe("playing");
+
+  await act(async () => store.getState().togglePlayPause());
+  expect(store.getState().status).toBe("pause");
+  expect(firstPlayer.playing).toBe(false);
+
+  // Neither the 2-3.5s jitter retry nor the 5s stall watchdog may remount a paused DVR player.
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(native.player).toBe(firstPlayer);
+  expect(store.getState().status).toBe("pause");
+  expect(firstPlayer.playing).toBe(false);
+
+  await act(async () => store.getState().togglePlayPause());
+  expect(store.getState().status).toBe("playing");
+  expect(firstPlayer.playing).toBe(true);
 });

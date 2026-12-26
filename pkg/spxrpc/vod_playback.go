@@ -79,29 +79,63 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
-		return nil, err
+	var meta *vod.Metafile
+	if resolved.liveMeta != nil {
+		meta = resolved.liveMeta
+	} else {
+		if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+			return nil, err
+		}
+		meta, err = s.cachedMetafile(ctx, resolved.blobCID)
+		if err != nil {
+			return nil, err
+		}
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
-	if err != nil {
-		return nil, err
+	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.liveMeta != nil, resolved.clipStartMS, resolved.clipEndMS, start, end)
+	if resolved.clipEndMS != nil && meta != nil && len(meta.Tracks) > 0 {
+		hasPlayableSegments := false
+		for _, tr := range meta.Tracks {
+			segs, _ := filterSegments(tr.Segments, tr.Timescale, effectiveStart, effectiveEnd)
+			if len(segs) > 0 {
+				hasPlayableSegments = true
+				break
+			}
+		}
+		if !hasPlayableSegments {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipRedacted")
+		}
 	}
-	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.clipStartMS, resolved.clipEndMS, start, end)
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
 }
 
-// composePlaybackBounds maps preview-relative (queryStart, queryEnd) on a #sourceClip
-// through the clip's served segments so playback/export matches HLS preview timestamps.
-func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {
-	if meta == nil || clipEndMS == nil || (queryStart == nil && queryEnd == nil) {
+// composePlaybackBounds translates presentation-timeline query bounds (start, end)
+// onto the parent blob's original timeline for #sourceClip records and jump-cut VODs.
+func composePlaybackBounds(meta *vod.Metafile, isLiveMeta bool, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {
+	if isLiveMeta || meta == nil || (queryStart == nil && queryEnd == nil) {
 		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
 	}
 	ref := referenceMetafileTrack(meta)
 	if ref == nil || ref.Timescale == 0 {
 		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
 	}
-	s, e := clipStartMS, *clipEndMS
-	served := collectServedSegments(ref, &s, &e)
+	hasStartTicks := false
+	for _, seg := range ref.Segments {
+		if seg.StartTicks != nil {
+			hasStartTicks = true
+			break
+		}
+	}
+	if !hasStartTicks && clipEndMS == nil {
+		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
+	}
+
+	var served []servedSegment
+	if clipEndMS != nil {
+		s, e := clipStartMS, *clipEndMS
+		served = collectServedSegments(ref, &s, &e)
+	} else {
+		served = collectServedSegments(ref, nil, nil)
+	}
 	if len(served) == 0 {
 		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
 	}
@@ -110,6 +144,7 @@ func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, que
 		totalTicks += seg.durationTicks
 	}
 	presDurMS := int64(math.Round(float64(totalTicks) * 1e3 / float64(ref.Timescale)))
+
 	qStart := int64(0)
 	if queryStart != nil && *queryStart > 0 {
 		qStart = *queryStart
@@ -122,13 +157,21 @@ func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, que
 		empty := int64(0)
 		return &empty, &empty
 	}
+
 	origStart, origEnd := mapServedPresentationToOriginalMS(served, ref.Timescale, qStart, qEnd)
 	if origEnd <= origStart {
 		last := served[len(served)-1]
 		empty := int64(math.Round(float64(last.origStartTicks+last.durationTicks) * 1e3 / float64(ref.Timescale)))
 		return &empty, &empty
 	}
-	return &origStart, &origEnd
+	var startPtr, endPtr *int64
+	if queryStart != nil || clipStartMS > 0 {
+		startPtr = &origStart
+	}
+	if queryEnd != nil || clipEndMS != nil {
+		endPtr = &origEnd
+	}
+	return startPtr, endPtr
 }
 
 func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string) (*vod.ServableVideo, error) {
@@ -150,6 +193,9 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	resolved, err := s.resolveVideoBlob(ctx, aturi.String())
 	if err != nil {
 		return nil, err
+	}
+	if resolved.blobCID == "" {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
 	}
 	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
 		return nil, err

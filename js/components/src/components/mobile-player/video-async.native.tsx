@@ -118,14 +118,22 @@ export function NativeVideo(props?: {
   const setPlayTime = usePlayerStore((x) => x.setPlayTime);
   const setObservePlayhead = usePlayerStore((x) => x.setObservePlayhead);
   const setDuration = usePlayerStore((x) => x.setDuration);
+  const setSeekableStart = usePlayerStore((x) => x.setSeekableStart);
   const setBufferedEnd = usePlayerStore((x) => x.setBufferedEnd);
   const playbackRate = usePlayerStore((x) => x.playbackRate);
+  const pendingDvrBehindSec = usePlayerStore((x) => x.pendingDvrBehindSec);
+  const setPendingDvrBehindSec = usePlayerStore(
+    (x) => x.setPendingDvrBehindSec,
+  );
+  const pendingDvrRef = useRef<number | null>(pendingDvrBehindSec);
+  pendingDvrRef.current = pendingDvrBehindSec;
   const setSeekTo = usePlayerStore((x) => x.setSeekTo);
   const startTime = usePlayerStore((x) => x.startTime);
   const setTogglePlayPause = usePlayerStore((x) => x.setTogglePlayPause);
   const status = usePlayerStore((x) => x.status);
   const statusRef = useRef(status);
   const endedRef = useRef(false);
+  const userPausedRef = useRef(false);
   // Source+time already seeked to, so a status change never re-seeks.
   const appliedStartRef = useRef<string | null>(null);
 
@@ -189,8 +197,10 @@ export function NativeVideo(props?: {
   useEffect(() => {
     setTogglePlayPause(() => {
       if (statusRef.current === PlayerStatus.PLAYING) {
+        userPausedRef.current = true;
         player.pause();
       } else {
+        userPausedRef.current = false;
         if (
           mode === "vod" &&
           (endedRef.current ||
@@ -207,21 +217,50 @@ export function NativeVideo(props?: {
   }, [player, setTogglePlayPause, mode, setPlayTime]);
 
   useEffect(() => {
-    if (mode !== "vod") return;
     const interval = setInterval(() => {
-      const duration = player.duration;
-      const currentTime = endedRef.current ? duration : player.currentTime;
-      setPlayTime(currentTime);
-      if (isFinite(duration) && duration > 0) {
-        setDuration(duration);
-      }
+      const rawDuration = player.duration;
       const buffered = (player as any).bufferedPosition;
+      const currentTime =
+        mode === "vod" && endedRef.current ? rawDuration : player.currentTime;
+      setPlayTime(currentTime);
+      const effectiveDuration =
+        isFinite(rawDuration) && rawDuration > 0
+          ? rawDuration
+          : typeof buffered === "number" && buffered > 0
+            ? Math.max(buffered, currentTime)
+            : currentTime > 0
+              ? currentTime
+              : 0;
+      if (effectiveDuration > 0) {
+        setSeekableStart(0);
+        setDuration(effectiveDuration);
+        if (
+          mode === "live" &&
+          pendingDvrRef.current !== null &&
+          effectiveDuration > 3
+        ) {
+          const behind = pendingDvrRef.current;
+          pendingDvrRef.current = null;
+          setPendingDvrBehindSec(null);
+          const target = Math.max(0, effectiveDuration - behind);
+          player.currentTime = target;
+          setPlayTime(target);
+        }
+      }
       if (typeof buffered === "number" && buffered > 0) {
         setBufferedEnd(buffered);
       }
     }, 250);
     return () => clearInterval(interval);
-  }, [mode, player, setPlayTime, setDuration, setBufferedEnd]);
+  }, [
+    mode,
+    player,
+    setPlayTime,
+    setDuration,
+    setSeekableStart,
+    setBufferedEnd,
+    setPendingDvrBehindSec,
+  ]);
 
   useEffect(() => {
     if (mode !== "vod" || status !== PlayerStatus.PLAYING) return;
@@ -289,6 +328,7 @@ export function NativeVideo(props?: {
         console.log("video native event", evType);
         if (evType === "sourceChange") {
           endedRef.current = false;
+          userPausedRef.current = false;
           setAvailableVideoTracks([]);
         }
         if (
@@ -311,6 +351,7 @@ export function NativeVideo(props?: {
     subs.push(
       player.addListener("playingChange", ({ isPlaying }) => {
         if (isPlaying) {
+          userPausedRef.current = false;
           if (mode === "vod") {
             const duration = player.duration;
             if (Number.isFinite(duration) && duration > 0)
@@ -321,12 +362,11 @@ export function NativeVideo(props?: {
           if (mode === "vod" && !endedRef.current) {
             setPlayTime(player.currentTime);
           }
-          setStatus(
-            mode === "vod" &&
-              (endedRef.current || player.status === "readyToPlay")
-              ? PlayerStatus.PAUSE
-              : PlayerStatus.WAITING,
-          );
+          const isPaused =
+            userPausedRef.current ||
+            (mode === "vod" &&
+              (endedRef.current || player.status === "readyToPlay"));
+          setStatus(isPaused ? PlayerStatus.PAUSE : PlayerStatus.WAITING);
         }
       }),
       // Tells usePlaybackSession its sid may have been rejected.

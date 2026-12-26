@@ -40,6 +40,16 @@ func (v *Video) ToRecord() (placestream.Video, error) {
 }
 
 func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID string) string {
+	if rec.Source.MediaDefs_SourceLivestream != nil {
+		if s := rec.Source.MediaDefs_SourceLivestream.Streamer; s != "" {
+			if did, derr := syntax.ParseDID(s); derr == nil {
+				return did.String()
+			}
+			if repo, rerr := m.GetRepoByHandleOrDID(s); rerr == nil && repo != nil {
+				return repo.DID
+			}
+		}
+	}
 	if rec.Source.MediaDefs_SourceClip != nil {
 		parentURI, err := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video)
 		if err == nil {
@@ -313,6 +323,34 @@ func (m *DBModel) GetLatestVideosForRepo(ctx context.Context, repoDID string, li
 		}
 	}
 	return out, nil
+}
+
+// ListActiveLivestreamClipRanges returns the [startMs, endMs] wall-clock spans of all non-gated
+// #sourceLivestream clips referencing streamerDID, used to pin live-rec/ segments past dvrWindowSeconds.
+func (m *DBModel) ListActiveLivestreamClipRanges(ctx context.Context, streamerDID string) ([][2]int64, error) {
+	var rows []Video
+	err := m.DB.WithContext(ctx).
+		Where("source_streamer_did = ?", streamerDID).
+		Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("list active livestream clips: %w", err)
+	}
+	var ranges [][2]int64
+	for i := range rows {
+		rec, err := rows[i].ToRecord()
+		if err != nil || rec.Source.MediaDefs_SourceLivestream == nil {
+			continue
+		}
+		src := rec.Source.MediaDefs_SourceLivestream
+		start, serr := time.Parse(time.RFC3339, src.Start)
+		end, eerr := time.Parse(time.RFC3339, src.End)
+		if serr != nil || eerr != nil || !end.After(start) {
+			continue
+		}
+		ranges = append(ranges, [2]int64{start.UnixMilli(), end.UnixMilli()})
+	}
+	return ranges, nil
 }
 
 func backfillVideoSourceStreamers(ctx context.Context, m *DBModel) error {

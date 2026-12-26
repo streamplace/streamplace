@@ -14,7 +14,6 @@ import (
 
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
 )
@@ -98,6 +97,28 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err != nil {
 		return nil, err
 	}
+
+	// Re-clipping a #sourceLivestream clip flattens 1-hop onto the original livestream wall-clock timeline.
+	if videoRec.Source.MediaDefs_SourceLivestream != nil {
+		parent := videoRec.Source.MediaDefs_SourceLivestream
+		resolved, err := s.resolveVideoBlob(ctx, uri)
+		if err != nil {
+			return nil, err
+		}
+		if resolved.liveClip == nil {
+			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+		}
+		subStart, subEnd, ok := resolved.liveClip.MapPresentationRange(resolved.liveMeta, startMS, endMS)
+		if !ok || !subEnd.After(subStart) {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
+		}
+		title := strings.TrimSpace(deref(body.Title))
+		if title == "" {
+			title = strings.TrimSpace(videoRec.Title)
+		}
+		return s.publishLiveClipRange(ctx, callerDID, parent.Streamer, subStart, subEnd, title, deref(body.Description))
+	}
+
 	resolved, err := s.resolveVideoBlob(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -124,11 +145,14 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 		if absEnd <= absStart {
 			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
 		}
-	} else if videoRec.DurationMs > 0 && absEnd > videoRec.DurationMs {
-		if absStart >= videoRec.DurationMs {
-			return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs exceeds source video duration")
+	} else {
+		if videoRec.DurationMs > 0 && absEnd > videoRec.DurationMs {
+			if absStart >= videoRec.DurationMs {
+				return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs exceeds source video duration")
+			}
+			absEnd = videoRec.DurationMs
 		}
-		absEnd = videoRec.DurationMs
+		absStart, absEnd = mapPresentationToOriginalMS(meta, absStart, absEnd)
 	}
 
 	streamerDID, policy := s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &absStart, &absEnd, true)
@@ -163,8 +187,11 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 	if !end.After(start) || end.Sub(start) > vod.MaxClipDuration {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "end must be after start, by at most "+vod.MaxClipDuration.String())
 	}
+	return s.publishLiveClipRange(ctx, callerDID, strings.TrimSpace(*body.Streamer), start, end, strings.TrimSpace(deref(body.Title)), deref(body.Description))
+}
 
-	streamerDID, err := s.resolveStreamer(ctx, strings.TrimSpace(*body.Streamer))
+func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerArg string, start, end time.Time, title, description string) (*vod.PublishClipResult, error) {
+	streamerDID, err := s.resolveStreamer(ctx, streamerArg)
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +199,16 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	} else if banned {
 		return nil, echo.NewHTTPError(http.StatusForbidden, "StreamUnavailable")
+	}
+
+	// Serialize against DVR expiry (media-redact:<streamerDID>) from segment lookup through local indexing
+	// so newly published #sourceLivestream clips are pinned before any reaping pass can delete their segments.
+	if s.statefulDB != nil {
+		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
+		if lerr != nil {
+			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to lock clip range")
+		}
+		defer unlock()
 	}
 
 	clip, err := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
@@ -191,58 +228,103 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		return nil, err
 	}
 
-	signingKey := s.activeSigningKey(streamerDID)
-	title := strings.TrimSpace(deref(body.Title))
-	var livestreamRef *comatproto.RepoStrongRef
-	if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil {
-		if ls.URI != "" && ls.CID != "" {
-			livestreamRef = &comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID}
+	var primaryURI string
+	var livestreamURIs []string
+	var livestreamRefs []comatproto.RepoStrongRef
+	seenURI := map[string]bool{}
+	if s.model != nil {
+		matches, lerr := s.model.GetLivestreamsForRepoInRange(streamerDID, start, end)
+		if lerr == nil {
+			for i := range matches {
+				ls := &matches[i]
+				if ls.URI == "" || seenURI[ls.URI] {
+					continue
+				}
+				seenURI[ls.URI] = true
+				livestreamURIs = append(livestreamURIs, ls.URI)
+				primaryURI = ls.URI
+				if ls.CID != "" {
+					livestreamRefs = append(livestreamRefs, comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID})
+				}
+				if title == "" {
+					if view, verr := ls.ToLivestreamView(); verr == nil {
+						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
+							title = strings.TrimSpace(rec.Title)
+						}
+					}
+				}
+			}
 		}
-		if title == "" {
-			if view, verr := ls.ToLivestreamView(); verr == nil {
-				if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
-					title = strings.TrimSpace(rec.Title)
+		if len(livestreamURIs) == 0 {
+			if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil && ls.URI != "" {
+				primaryURI = ls.URI
+				livestreamURIs = []string{ls.URI}
+				if ls.CID != "" {
+					livestreamRefs = []comatproto.RepoStrongRef{{Uri: ls.URI, Cid: ls.CID}}
+				}
+				if title == "" {
+					if view, verr := ls.ToLivestreamView(); verr == nil {
+						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
+							title = strings.TrimSpace(rec.Title)
+						}
+					}
 				}
 			}
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, livestreamRef, clip, title, deref(body.Description))
+	res, err := vod.PublishLiveClip(ctx, s.statefulDB, vod.LiveClipPublishInput{
+		CallerDID:         callerDID,
+		StreamerDID:       streamerDID,
+		Start:             start,
+		End:               end,
+		PrimaryLivestream: primaryURI,
+		Livestreams:       livestreamURIs,
+		LivestreamRefs:    livestreamRefs,
+		Clip:              clip,
+		Title:             title,
+		Description:       description,
+	})
 	if err != nil {
 		if errors.Is(err, vod.ErrClipNotFound) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
 		}
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
+	// Index the published clip before releasing media-redact:<streamerDID> so the DVR reaper sees its pin immediately.
+	if s.model != nil && res.Record != nil {
+		if vURI, uerr := syntax.ParseATURI(res.URI); uerr == nil {
+			if ierr := s.model.UpsertClipVideo(ctx, *res.Record, vURI, res.SourceStreamerDID); ierr != nil {
+				log.Warn(ctx, "publishLiveClipRange: failed to index video locally", "uri", res.URI, "error", ierr)
+			}
+		}
+	}
 	return res, nil
 }
 
-func (s *Server) activeSigningKey(repoDID string) string {
-	keys, err := s.model.GetSigningKeysForRepo(repoDID)
-	if err != nil {
-		return ""
+// mapPresentationToOriginalMS translates a player presentation range [presStartMS, presEndMS]
+// on a jump-cut VOD into original pre-redaction timeline milliseconds using MetafileSegment.StartTicks.
+// For unredacted VODs (StartTicks == nil), returns [presStartMS, presEndMS] unchanged.
+func mapPresentationToOriginalMS(meta *vod.Metafile, presStartMS, presEndMS int64) (int64, int64) {
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || ref.Timescale == 0 {
+		return presStartMS, presEndMS
 	}
-	var bestActive *model.SigningKey
-	var bestAny *model.SigningKey
-	for i := range keys {
-		k := &keys[i]
-		if bestAny == nil || k.CreatedAt.After(bestAny.CreatedAt) {
-			bestAny = k
-		}
-		if k.RevokedAt != nil {
-			continue
-		}
-		if bestActive == nil || k.CreatedAt.After(bestActive.CreatedAt) {
-			bestActive = k
+	hasStartTicks := false
+	for _, seg := range ref.Segments {
+		if seg.StartTicks != nil {
+			hasStartTicks = true
+			break
 		}
 	}
-	if bestActive != nil {
-		return bestActive.DID
+	if !hasStartTicks {
+		return presStartMS, presEndMS
 	}
-	if bestAny != nil {
-		return bestAny.DID
+	origStart, origEnd := mapServedPresentationToOriginalMS(collectServedSegments(ref, nil, nil), ref.Timescale, presStartMS, presEndMS)
+	if origEnd <= origStart {
+		return presStartMS, presEndMS
 	}
-	return ""
+	return origStart, origEnd
 }
 
 type servedSegment struct {
@@ -251,7 +333,7 @@ type servedSegment struct {
 }
 
 // collectServedSegments returns the original start tick and duration of each segment
-// that filterSegments includes for [startMS, endMS).
+// that filterSegments includes for [startMS, endMS), honoring StartTicks on jump-cut VODs.
 func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []servedSegment {
 	if ref == nil || ref.Timescale == 0 || len(ref.Segments) == 0 {
 		return nil
@@ -269,6 +351,9 @@ func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []serv
 	cursor := int64(0)
 	for _, seg := range ref.Segments {
 		segStart := cursor
+		if seg.StartTicks != nil {
+			segStart = int64(*seg.StartTicks)
+		}
 		segEnd := segStart + int64(seg.DurationTicks)
 		if (startMS == nil && endMS == nil) || (segEnd > startTicks && segStart < endTicks) {
 			out = append(out, servedSegment{

@@ -234,5 +234,43 @@ appId: ${APP_ID}
       id: "vod-clip-button"
     timeout: 15000
 
-# --- 6. Verify clip records, place.stream.clip.gate, list hiding, and HLS 403 ---
+# --- 6. Redact audio on a short slice of the source VOD via the trimmer UI ---
+- tapOn:
+    id: "vod-redact-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "clip-trimmer-track"
+    timeout: 30000
+- tapOn:
+    id: "clip-preset-15s"
+    waitToSettleTimeoutMs: 500
+- tapOn:
+    text: "Audio only"
+    waitToSettleTimeoutMs: 500
+- scrollUntilVisible:
+    element:
+      id: "redact-submit-button"
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: "redact-submit-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "redact-confirm-button"
+    timeout: 15000
+- tapOn:
+    id: "redact-confirm-button"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "redact-success-banner"
+    timeout: 60000
+- takeScreenshot: vod-redacted
+- tapOn:
+    id: "redact-done-button"
+    waitToSettleTimeoutMs: 500
+
+# --- 7. Verify clip records, #sourceLivestream, place.stream.clip.gate, list hiding, and HLS 403 ---
 - runScript: clipping.js

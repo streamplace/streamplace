@@ -71,6 +71,8 @@ import {
   computeInitialBounds,
   formatClipSpan,
   LIVE_BUFFER_SECONDS,
+  type LiveClipSegment,
+  parseClipSegmentsHeader,
   resolveLiveClipRange,
 } from "./clip-math";
 import { ClipPreview } from "./clip-preview";
@@ -116,6 +118,9 @@ export function ClipModal() {
 
   const streamProfile = useLivestreamStore((x) => x.profile);
   const livestreamView = useLivestreamStore((x) => x.livestream);
+  const liveSegment = useLivestreamStore((x) => x.segment);
+  const liveSegmentRef = useRef(liveSegment);
+  liveSegmentRef.current = liveSegment;
   const videoView = useVideoStoreOptional((x) => x.video);
   const videoAturi = useVideoStoreOptional((x) => x.aturi);
 
@@ -142,6 +147,7 @@ export function ClipModal() {
 
   const [liveWindowStartMs, setLiveWindowStartMs] = useState<number>(0);
   const [segmentStartsMs, setSegmentStartsMs] = useState<number[]>([]);
+  const [clipSegments, setClipSegments] = useState<LiveClipSegment[]>([]);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [isPublishing, setIsPublishing] = useState(false);
@@ -160,7 +166,8 @@ export function ClipModal() {
   const isSourceClip = Boolean(
     videoRecord?.source &&
     "$type" in videoRecord.source &&
-    videoRecord.source.$type === "place.stream.media.defs#sourceClip",
+    (videoRecord.source.$type === "place.stream.media.defs#sourceClip" ||
+      videoRecord.source.$type === "place.stream.media.defs#sourceLivestream"),
   );
   const livestreamRecord = livestreamView?.record as
     place.stream.livestream.Main | undefined;
@@ -198,6 +205,7 @@ export function ClipModal() {
       setPlayheadTime(0);
       setLiveWindowStartMs(0);
       setSegmentStartsMs([]);
+      setClipSegments([]);
       setPublishedClip(null);
       setActionError(null);
       setPreviewError(null);
@@ -321,13 +329,46 @@ export function ClipModal() {
     setPlayheadTime(0);
     setLiveWindowStartMs(0);
     setSegmentStartsMs([]);
+    setClipSegments([]);
     setStoryboard(null);
     setPreviewError(null);
     setPreviewLoading(true);
     setPreviewSource(null);
 
-    const endNow = getSyncedDate();
-    const startWindow = new Date(endNow.getTime() - LIVE_BUFFER_SECONDS * 1000);
+    const nowDate = getSyncedDate();
+    const liveSeg = liveSegmentRef.current;
+    const finiteDvrWindowSec =
+      liveSeg?.distributionPolicy?.dvrWindowSeconds &&
+      liveSeg.distributionPolicy.dvrWindowSeconds > 0
+        ? liveSeg.distributionPolicy.dvrWindowSeconds
+        : null;
+    const playerSnapshot = playerStore.getState();
+    const behindLiveSec =
+      playerSnapshot.protocol === "hls" && playerSnapshot.duration > 0
+        ? Math.max(0, playerSnapshot.duration - openSnapshotPlayTimeRef.current)
+        : 0;
+    const bufferSpanSec =
+      finiteDvrWindowSec !== null
+        ? Math.min(LIVE_BUFFER_SECONDS, finiteDvrWindowSec)
+        : LIVE_BUFFER_SECONDS;
+    const centerBehindSec =
+      behindLiveSec > 10
+        ? finiteDvrWindowSec !== null
+          ? Math.min(behindLiveSec, finiteDvrWindowSec)
+          : behindLiveSec
+        : 0;
+    const endOffsetSec =
+      centerBehindSec > 0
+        ? Math.max(0, centerBehindSec - bufferSpanSec / 2)
+        : 0;
+    const endNow = new Date(nowDate.getTime() - endOffsetSec * 1000);
+    const earliestStartMs =
+      finiteDvrWindowSec !== null
+        ? nowDate.getTime() - finiteDvrWindowSec * 1000
+        : -Infinity;
+    const startWindow = new Date(
+      Math.max(earliestStartMs, endNow.getTime() - bufferSpanSec * 1000),
+    );
 
     const loadLiveBuffer = async () => {
       try {
@@ -371,6 +412,9 @@ export function ClipModal() {
         }
         parsedSegStarts.sort((a, b) => a - b);
 
+        const parsedClipSegments = parseClipSegmentsHeader(
+          clipRes.headers.get("x-clip-segments"),
+        );
         const headerStart = clipRes.headers.get("x-clip-start");
         let actualStartMs = headerStart ? Date.parse(headerStart) : NaN;
         if (!Number.isFinite(actualStartMs)) {
@@ -400,6 +444,7 @@ export function ClipModal() {
         setSegmentStartsMs(
           parsedSegStarts.filter((ms) => ms >= actualStartMs - 1000),
         );
+        setClipSegments(parsedClipSegments);
         setPreviewSource({ type: "mp4", uri: playable.uri });
       } catch (err: any) {
         if (!cancelled) {
@@ -499,6 +544,7 @@ export function ClipModal() {
                   inTime,
                   outTime,
                   segmentStartsMs,
+                  clipSegments,
                 );
                 return agent.client.call(place.stream.media.createClip, {
                   streamer: streamerId,
@@ -531,6 +577,7 @@ export function ClipModal() {
     [
       agent,
       isLoggedIn,
+      clipSegments,
       callerDid,
       duration,
       previewLoading,
@@ -575,6 +622,7 @@ export function ClipModal() {
           inTime,
           outTime,
           segmentStartsMs,
+          clipSegments,
         );
         path = `/xrpc/place.stream.live.getClip?streamer=${encodeURIComponent(streamerId)}&start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`;
       }
@@ -614,6 +662,7 @@ export function ClipModal() {
     streamProfile?.did,
     liveWindowStartMs,
     segmentStartsMs,
+    clipSegments,
     title,
     defaultTitle,
   ]);

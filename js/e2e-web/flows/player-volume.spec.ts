@@ -21,7 +21,7 @@ for (const width of [900, 1440]) {
     );
     await page.getByRole("button", { name: "Mute", exact: true }).hover();
     const track = page.getByTestId("player-volume-track");
-    const slider = page.getByRole("slider");
+    const slider = page.getByRole("slider", { name: "Volume" });
     await expect(track).toBeInViewport({ ratio: 1 });
     // Hover waits for the expanding track to become stable before measuring it.
     await track.hover();

@@ -92,6 +92,7 @@ vi.mock("lucide-react-native", () => ({
   ChevronUp: () => null,
   ChevronLeft: () => null,
   ChevronRight: () => null,
+  Eraser: () => null,
   Scissors: () => null,
 }));
 vi.mock("@streamplace/core", () => import("../../core/src/lib/format-handle"));
@@ -146,13 +147,18 @@ vi.mock("@streamplace/components", async () => {
     useAuthor: () => useStore(fixture.store!, (state) => state.profile),
     useAvatar: () => null,
     useCanClip: () => true,
+    useCanModerate: () => ({ isOwner: false, canClip: false }),
     useDID: () => fixture.did,
     useTitle: () =>
       useStore(fixture.store!, (state) => state.livestream?.record.title),
     useViews: () => useStore(fixture.store!, (state) => state.viewers),
     useLivestreamStore: (select: any) => useStore(fixture.store!, select),
     usePlayerStore: (select: any) =>
-      select({ mode: fixture.mode, setClipModalOpen: () => {} }),
+      select({
+        mode: fixture.mode,
+        setClipModalOpen: () => {},
+        setRedactModalOpen: () => {},
+      }),
   };
 });
 vi.mock("components/aqlink", () => ({ default: View }));

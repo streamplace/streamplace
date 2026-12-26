@@ -143,6 +143,14 @@ jobs:
           path: ./build-linux-amd64/streamplace
           retention-days: 1
 
+      # The edge worker serves this bundle from its own static assets.
+      - name: Upload web frontend bundle
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: frontend-dist-${{ github.run_id }}
+          path: ./js/app/dist
+          retention-days: 1
+
       - name: Upload OBS plugin
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -468,6 +476,13 @@ jobs:
           name: streamplace-linux-amd64-${{ github.run_id }}
           path: ./build-linux-amd64
 
+      - name: Download web frontend bundle
+        if: matrix.mode == 'edge'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frontend-dist-${{ github.run_id }}
+          path: ./js/app/dist
+
       - name: Prepare e2e runner
         run: |
           chmod +x ./build-linux-amd64/streamplace
@@ -513,6 +528,18 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           hack/e2e-web-local.sh ${{ matrix.specs }}
+
+      # The apex topology: js/edge in front of the node, where every API call
+      # is proxied.
+      - name: Run web e2e tests through the edge worker
+        if: matrix.mode == 'edge'
+        env:
+          E2E_HARNESS_LOG: ${{ runner.temp }}/harness-edge.log
+          E2E_EDGE_LOG: ${{ runner.temp }}/harness-edge-worker.log
+        run: |
+          pnpm install --filter @streamplace/edge --frozen-lockfile
+          # shellcheck disable=SC2086
+          hack/e2e-web-local.sh --edge ${{ matrix.specs }}
 
       - name: Run upstream web e2e tests
         if: matrix.mode == 'upstream'

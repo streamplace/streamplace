@@ -2,6 +2,7 @@ package spxrpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -546,4 +548,124 @@ func (s *Server) handlePlaceStreamModerationDeleteVodGate(ctx context.Context, i
 	}
 
 	return &placestream.ModerationDeleteVodGate_Output{}, nil
+}
+
+// handlePlaceStreamModerationCreateClipGate creates a clip gate on behalf of a streamer.
+func (s *Server) handlePlaceStreamModerationCreateClipGate(ctx context.Context, input *placestream.ModerationCreateClipGate_Input) (*placestream.ModerationCreateClipGate_Output, error) {
+	if err := validateDID(input.Streamer); err != nil {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid streamer DID: %v", err))
+	}
+	if err := validateATURI(input.ClipUri); err != nil {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid clip URI: %v", err))
+	}
+	clipATURI, err := s.normalizeURI(ctx, input.ClipUri)
+	if err != nil || clipATURI.Collection().String() != constants.PLACE_STREAM_VIDEO {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "clipUri must reference a place.stream.video record")
+	}
+	normalizedClipURI := clipATURI.String()
+
+	modCtx, err := s.GetDelegatedModerationContext(ctx, input.Streamer, "createClipGate")
+	if err != nil {
+		return nil, err
+	}
+
+	sourceDID, indexed, err := s.resolveClipSourceStreamer(ctx, normalizedClipURI)
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if indexed {
+		if sourceDID == "" {
+			return nil, echo.NewHTTPError(http.StatusBadRequest, "target video is not a clip")
+		}
+		if sourceDID != input.Streamer {
+			return nil, echo.NewHTTPError(http.StatusForbidden, "clip does not belong to streamer")
+		}
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	gate := placestream.ClipGate{
+		HiddenClip: normalizedClipURI,
+		CreatedAt:  &nowStr,
+	}
+	createInput := comatproto.RepoCreateRecord_Input{
+		Collection: constants.PLACE_STREAM_CLIP_GATE,
+		Record:     &glex.LexiconTypeDecoder{Val: &gate},
+		Repo:       input.Streamer,
+	}
+	createOutput := comatproto.RepoCreateRecord_Output{}
+	if err := modCtx.StreamerClient.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.createRecord", map[string]any{}, createInput, &createOutput); err != nil {
+		log.Error(ctx, "failed to create clip gate record", "err", err)
+		if auditErr := s.logAudit(ctx, input.Streamer, modCtx.ModeratorDID, "createClipGate", normalizedClipURI, "", "", false, err.Error()); auditErr != nil {
+			log.Error(ctx, "failed to create audit log", "error", auditErr)
+		}
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to create clip gate: %v", err))
+	}
+
+	if s.model != nil {
+		rkey, _ := extractRKey(createOutput.Uri)
+		if ierr := s.model.CreateClipGate(ctx, &model.ClipGate{
+			URI:        createOutput.Uri,
+			RKey:       rkey,
+			CID:        createOutput.Cid,
+			RepoDID:    input.Streamer,
+			HiddenClip: normalizedClipURI,
+			CreatedAt:  time.Now().UTC(),
+		}); ierr != nil && !errors.Is(ierr, model.ErrAlreadyIndexed) {
+			log.Warn(ctx, "failed to index clip gate locally", "uri", createOutput.Uri, "error", ierr)
+		}
+	}
+
+	if err := s.logAudit(ctx, input.Streamer, modCtx.ModeratorDID, "createClipGate", normalizedClipURI, "", createOutput.Uri, true, ""); err != nil {
+		log.Error(ctx, "failed to create audit log", "error", err)
+	}
+
+	return &placestream.ModerationCreateClipGate_Output{
+		Uri: createOutput.Uri,
+		Cid: createOutput.Cid,
+	}, nil
+}
+
+// handlePlaceStreamModerationDeleteClipGate deletes a clip gate on behalf of a streamer.
+func (s *Server) handlePlaceStreamModerationDeleteClipGate(ctx context.Context, input *placestream.ModerationDeleteClipGate_Input) (*placestream.ModerationDeleteClipGate_Output, error) {
+	if err := validateDID(input.Streamer); err != nil {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid streamer DID: %v", err))
+	}
+	if err := validateATURI(input.GateUri); err != nil {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("invalid gate URI: %v", err))
+	}
+	gateATURI, err := syntax.ParseATURI(input.GateUri)
+	if err != nil || gateATURI.Collection().String() != constants.PLACE_STREAM_CLIP_GATE || gateATURI.Authority().String() != input.Streamer {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "gateUri must reference a place.stream.clip.gate record in streamer's repository")
+	}
+
+	modCtx, err := s.GetDelegatedModerationContext(ctx, input.Streamer, "deleteClipGate")
+	if err != nil {
+		return nil, err
+	}
+
+	deleteInput := comatproto.RepoDeleteRecord_Input{
+		Collection: constants.PLACE_STREAM_CLIP_GATE,
+		Rkey:       gateATURI.RecordKey().String(),
+		Repo:       input.Streamer,
+	}
+	deleteOutput := comatproto.RepoDeleteRecord_Output{}
+	if err := modCtx.StreamerClient.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.deleteRecord", map[string]any{}, deleteInput, &deleteOutput); err != nil {
+		log.Error(ctx, "failed to delete clip gate record", "err", err)
+		if auditErr := s.logAudit(ctx, input.Streamer, modCtx.ModeratorDID, "deleteClipGate", gateATURI.String(), "", "", false, err.Error()); auditErr != nil {
+			log.Error(ctx, "failed to create audit log", "error", auditErr)
+		}
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("failed to delete clip gate: %v", err))
+	}
+
+	if s.model != nil {
+		if derr := s.model.DeleteClipGate(ctx, gateATURI.String()); derr != nil {
+			log.Warn(ctx, "failed to delete local clip gate index", "uri", gateATURI.String(), "error", derr)
+		}
+	}
+
+	if err := s.logAudit(ctx, input.Streamer, modCtx.ModeratorDID, "deleteClipGate", gateATURI.String(), "", "", true, ""); err != nil {
+		log.Error(ctx, "failed to create audit log", "error", err)
+	}
+
+	return &placestream.ModerationDeleteClipGate_Output{}, nil
 }

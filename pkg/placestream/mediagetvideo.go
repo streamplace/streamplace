@@ -35,11 +35,15 @@ type MediaGetVideo_VideoView struct {
 	LexiconTypeID string                             `json:"$type,omitempty"`
 	Author        appbsky.ActorDefs_ProfileViewBasic `json:"author"`
 	Cid           string                             `json:"cid"`
+	// clippingPolicy: Effective clipping policy for this video ('everyone', 'mods', or 'off'), combining any record-level override with the policy burned into the underlying media segments' S2PA manifest.
+	ClippingPolicy *string `json:"clippingPolicy,omitempty"`
 	// likeCount: Total number of place.stream.like records whose subject is this video. Always present; zero when none, so consumers can render a count unconditionally.
 	LikeCount int64                    `json:"likeCount"`
 	Record    *glex.LexiconTypeDecoder `json:"record"`
-	Tracks    []MediaTrack_TrackView   `json:"tracks,omitempty"`
-	Uri       string                   `json:"uri"`
+	// sourceStreamerDid: When this video is a clip, the DID of the source streamer whose livestream or VOD was clipped.
+	SourceStreamerDid *string                `json:"sourceStreamerDid,omitempty"`
+	Tracks            []MediaTrack_TrackView `json:"tracks,omitempty"`
+	Uri               string                 `json:"uri"`
 	// viewCounts: Aggregated view counts across every indexed reporter. Always present; zero-valued (count=0, reporters=0) when no place.stream.media.viewCount records have been observed yet, so consumers can render a count unconditionally.
 	ViewCounts MediaGetVideo_ViewCountSummary `json:"viewCounts"`
 }

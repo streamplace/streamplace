@@ -163,6 +163,7 @@ describe("moderationPermissionsFor", () => {
     const perms = moderationPermissionsFor([], STREAMER, STREAMER);
     expect(perms).toEqual({
       canBan: true,
+      canClip: true,
       canHide: true,
       canPin: true,
       canManageLivestream: true,
@@ -174,6 +175,7 @@ describe("moderationPermissionsFor", () => {
     const perms = moderationPermissionsFor([], null, STREAMER);
     expect(perms).toEqual({
       canBan: false,
+      canClip: false,
       canHide: false,
       canPin: false,
       canManageLivestream: false,
@@ -190,12 +192,13 @@ describe("moderationPermissionsFor", () => {
   it("maps delegated permission strings to flags", () => {
     const records = [
       permissionRecord({
-        permissions: ["ban", "message.pin"],
+        permissions: ["ban", "clip", "message.pin"],
       }) as ModerationPermissionRecord,
     ];
     const perms = moderationPermissionsFor(records, MODERATOR, STREAMER);
     expect(perms).toEqual({
       canBan: true,
+      canClip: true,
       canHide: false,
       canPin: true,
       canManageLivestream: false,

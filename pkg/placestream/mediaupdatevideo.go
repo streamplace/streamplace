@@ -13,10 +13,12 @@ import (
 )
 
 type MediaUpdateVideo_Input struct {
-	LexiconTypeID string   `json:"$type,omitempty"`
-	Description   *string  `json:"description,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	Title         *string  `json:"title,omitempty"`
+	LexiconTypeID string `json:"$type,omitempty"`
+	// clippingPolicy: Post-facto clipping policy override ('everyone', 'mods', or 'off'), or empty string to clear the override and fall back to the S2PA manifest policy.
+	ClippingPolicy *string  `json:"clippingPolicy,omitempty"`
+	Description    *string  `json:"description,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
+	Title          *string  `json:"title,omitempty"`
 	// uploadId: A finished upload whose tracks become the record's source and whose duration the record's.
 	UploadId *string `json:"uploadId,omitempty"`
 	// uri: The place.stream.video record.

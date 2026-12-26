@@ -13,7 +13,7 @@ import {
 import { useAvatars } from "../../hooks/useAvatars";
 import { atoms } from "../../lib/theme";
 import { useTheme } from "../../lib/theme/theme";
-import { colors, statusColors } from "../../lib/theme/tokens";
+import { colors, statusColors, typeScale } from "../../lib/theme/tokens";
 import {
   useAddModerator,
   useListModerators,
@@ -386,6 +386,7 @@ function AddModeratorDialog({
   const [moderatorDID, setModeratorDID] = useState("");
   const [permissions, setPermissions] = useState({
     ban: false,
+    clip: false,
     hide: false,
     "livestream.manage": false,
     "message.pin": false,
@@ -399,6 +400,7 @@ function AddModeratorDialog({
       setModeratorDID("");
       setPermissions({
         ban: false,
+        clip: false,
         hide: false,
         "livestream.manage": false,
         "message.pin": false,
@@ -424,7 +426,7 @@ function AddModeratorDialog({
     const selectedPermissions = Object.entries(permissions)
       .filter(([_, enabled]) => enabled)
       .map(([perm]) => perm) as (
-      "ban" | "hide" | "livestream.manage" | "message.pin"
+      "ban" | "clip" | "hide" | "livestream.manage" | "message.pin"
     )[];
 
     if (selectedPermissions.length === 0) {
@@ -687,6 +689,52 @@ function AddModeratorDialog({
               </Text>
               <Text style={[{ color: theme.colors.text3 }, { fontSize: 12 }]}>
                 Pin and unpin chat messages
+              </Text>
+            </View>
+          </Pressable>
+
+          <Pressable
+            testID="moderator-permission-clip"
+            onPress={() => setPermissions((p) => ({ ...p, clip: !p.clip }))}
+            style={[
+              layout.flex.row,
+              layout.flex.alignCenter,
+              p[3],
+              r.md,
+              { backgroundColor: theme.colors.surface2 },
+              borders.width.thin,
+              { borderColor: theme.colors.borderStrong },
+            ]}
+          >
+            <View
+              style={[
+                {
+                  width: theme.spacing[4] + theme.spacing[1],
+                  height: theme.spacing[4] + theme.spacing[1],
+                  borderRadius: theme.borderRadius.sm,
+                  marginRight: theme.spacing[3],
+                },
+                borders.width.thin,
+                { borderColor: theme.colors.borderStrong },
+                permissions.clip
+                  ? { backgroundColor: theme.colors.primary }
+                  : { backgroundColor: theme.colors.surface1 },
+                layout.flex.center,
+              ]}
+            >
+              {permissions.clip && <Check size={12} color={colors.white} />}
+            </View>
+            <View>
+              <Text
+                style={[
+                  typeScale.xs,
+                  { color: theme.colors.text1, fontWeight: "500" },
+                ]}
+              >
+                Manage Clips
+              </Text>
+              <Text style={[typeScale.xs, { color: theme.colors.text3 }]}>
+                Create clips when restricted and delete clips
               </Text>
             </View>
           </Pressable>

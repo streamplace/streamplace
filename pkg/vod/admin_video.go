@@ -14,9 +14,13 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
 )
+
+// ErrInvalidClippingPolicy reports an unrecognized clippingPolicy override on UpdateVideo.
+var ErrInvalidClippingPolicy = errors.New("clippingPolicy must be 'everyone', 'mods', 'off', or empty")
 
 // The operator's hands on a streamer's video records, for the streamer who
 // can't (or shouldn't have to) do it from the app: read, retitle, repair and
@@ -126,15 +130,16 @@ func ListVideoRecords(ctx context.Context, state *statedb.StatefulDB, did string
 // duration its durationMs): the repair for a record published without them,
 // or the way to point a record at a re-finalized VOD.
 type VideoUpdate struct {
-	Title       *string
-	Description *string
-	Tags        []string
-	UploadID    string
+	Title          *string
+	Description    *string
+	Tags           []string
+	UploadID       string
+	ClippingPolicy *string
 }
 
 // applyVideoUpdate applies the text fields of an update; it reports whether
 // anything changed.
-func applyVideoUpdate(v *placestream.Video, up VideoUpdate) bool {
+func applyVideoUpdate(v *placestream.Video, up VideoUpdate) (bool, error) {
 	changed := false
 	if up.Title != nil {
 		if t := strings.TrimSpace(*up.Title); t != "" && t != v.Title {
@@ -170,7 +175,22 @@ func applyVideoUpdate(v *placestream.Video, up VideoUpdate) bool {
 			changed = true
 		}
 	}
-	return changed
+	if up.ClippingPolicy != nil {
+		cp := strings.TrimSpace(*up.ClippingPolicy)
+		switch {
+		case cp == "":
+			if v.ClippingPolicy != nil {
+				v.ClippingPolicy = nil
+				changed = true
+			}
+		case !media.IsValidClippingPolicy(cp):
+			return false, ErrInvalidClippingPolicy
+		case v.ClippingPolicy == nil || *v.ClippingPolicy != cp:
+			v.ClippingPolicy = &cp
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 // UpdateVideo rewrites a video record in place (same rkey, compare-and-swap
@@ -195,7 +215,10 @@ func UpdateVideo(ctx context.Context, state *statedb.StatefulDB, store blob.Stor
 		return "", err
 	}
 	video := rec.Video
-	changed := applyVideoUpdate(video, up)
+	changed, err := applyVideoUpdate(video, up)
+	if err != nil {
+		return "", err
+	}
 
 	if up.UploadID != "" {
 		upload, err := state.GetUpload(ctx, up.UploadID)

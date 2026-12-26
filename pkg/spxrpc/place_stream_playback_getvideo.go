@@ -92,6 +92,9 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	if err := s.gateVideoBlob(ctx, cid); err != nil {
 		return err
 	}
+	if err := s.gateDirectClipBlob(ctx, cid, did); err != nil {
+		return err
+	}
 
 	if s.playbackStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
@@ -125,6 +128,188 @@ func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
 		} else if banned {
 			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
+	}
+	if s.playbackStore != nil && len(tracks) > 0 {
+		meta, err := s.cachedMetafile(ctx, cid)
+		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Code == http.StatusNotFound {
+				return nil
+			}
+			return err
+		}
+		sourceDID, serr := s.verifiedMetaSourceDID(ctx, meta)
+		if serr != nil {
+			return serr
+		}
+		if sourceDID != "" {
+			if banned, err := s.accountBanned(sourceDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) verifiedMetaSourceDID(ctx context.Context, meta *vod.Metafile) (string, error) {
+	if meta == nil || meta.SourceDID == "" {
+		return "", nil
+	}
+	if meta.SourceSigningKey != "" {
+		if s.ATSync != nil {
+			_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
+		}
+		hasKey, err := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
+		if err != nil {
+			log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", err)
+			return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if !hasKey {
+			return "", nil
+		}
+	}
+	return meta.SourceDID, nil
+}
+
+// gateDirectClipBlob enforces record-specific clip gates on direct getVideoBlob?cid=...&did=...
+// requests using indexed records and verified segment provenance rather than relying on Metafile.IsClip
+// (which TransferVOD does not persist): when two clip records reference the same content hash, hiding one
+// rejects that record while leaving any ungated sibling clip or full VOD playable.
+func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error {
+	if s.playbackStore == nil || s.model == nil {
+		return nil
+	}
+	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if len(tracks) == 0 {
+		return nil
+	}
+	var meta *vod.Metafile
+	if m, merr := s.cachedMetafile(ctx, cid); merr == nil {
+		meta = m
+	} else {
+		var he *echo.HTTPError
+		if !errors.As(merr, &he) || he.Code != http.StatusNotFound {
+			return merr
+		}
+	}
+	verifiedSourceDID, err := s.verifiedMetaSourceDID(ctx, meta)
+	if err != nil {
+		return err
+	}
+	trackSet := make(map[string]bool, len(tracks))
+	repoSet := map[string]bool{did: true}
+	repos := []string{did}
+	for _, tr := range tracks {
+		trackSet[tr.URI] = true
+		if !repoSet[tr.RepoDID] {
+			repoSet[tr.RepoDID] = true
+			repos = append(repos, tr.RepoDID)
+		}
+	}
+	videos, err := s.model.GetVideosForRepos(ctx, repos)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	rootUngated := map[string]bool{}
+	rootSourceDID := map[string]string{}
+	anyRootClip := false
+	hasFullVOD := false
+	for _, v := range videos {
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceTracks == nil {
+			continue
+		}
+		matchesBlob := false
+		for _, ref := range rec.Source.MediaDefs_SourceTracks.Tracks {
+			if trackSet[ref.Uri] {
+				matchesBlob = true
+				break
+			}
+		}
+		if !matchesBlob {
+			continue
+		}
+		clipStreamer := ""
+		if verifiedSourceDID != "" && ((meta != nil && meta.IsClip) || (rec.IsClip != nil && *rec.IsClip) || verifiedSourceDID != v.RepoDID) {
+			clipStreamer = verifiedSourceDID
+		} else {
+			clipStreamer = v.SourceStreamerDID
+		}
+		if clipStreamer == "" && rec.IsClip != nil && *rec.IsClip {
+			clipStreamer = v.RepoDID
+		}
+		if clipStreamer == "" {
+			hasFullVOD = true
+			rootUngated[v.URI] = true
+			rootSourceDID[v.URI] = v.RepoDID
+			if v.RepoDID == did {
+				return nil
+			}
+			continue
+		}
+		anyRootClip = true
+		rootSourceDID[v.URI] = clipStreamer
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, clipStreamer)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		rootUngated[v.URI] = !gated
+	}
+	didHasMatching := false
+	didHasUngated := false
+	for _, v := range videos {
+		if v.RepoDID != did {
+			continue
+		}
+		if ungated, ok := rootUngated[v.URI]; ok {
+			didHasMatching = true
+			if ungated {
+				didHasUngated = true
+			}
+			continue
+		}
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceClip == nil {
+			continue
+		}
+		parentURI := rec.Source.MediaDefs_SourceClip.Video
+		if pNorm, nerr := s.normalizeURI(ctx, parentURI); nerr == nil {
+			parentURI = pNorm.String()
+		}
+		parentAllowed, ok := rootUngated[parentURI]
+		if !ok {
+			continue
+		}
+		didHasMatching = true
+		if !parentAllowed {
+			continue
+		}
+		govDID := rootSourceDID[parentURI]
+		if govDID == "" {
+			govDID = v.SourceStreamerDID
+		}
+		if govDID == "" {
+			didHasUngated = true
+			continue
+		}
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, govDID)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		if !gated {
+			didHasUngated = true
+		}
+	}
+	if didHasUngated {
+		return nil
+	}
+	if didHasMatching || (anyRootClip && !hasFullVOD) {
+		return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
 	}
 	return nil
 }
@@ -346,6 +531,11 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 		if clip.Start < 0 || clip.End <= clip.Start {
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceClip bounds must be 0 <= start < end")
 		}
+		if parentATURI, err := syntax.ParseATURI(clip.Video); err == nil {
+			if err := s.gateVideo(ctx, parentATURI.String(), parentATURI.Authority().String()); err != nil {
+				return nil, err
+			}
+		}
 		parentRec, err := s.loadVideoRecord(ctx, clip.Video)
 		if err != nil {
 			return nil, err
@@ -434,6 +624,12 @@ func (s *Server) fetchMetafile(ctx context.Context, cid string) (*vod.Metafile, 
 	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			fmt.Sprintf("malformed metafile for cid %s: %v", cid, err))
+	}
+	if meta.ClippingPolicy == "" || !meta.HasSegmentClippingPolicies() {
+		if br, berr := s.playbackStore.Open(ctx, vod.BlobsPrefix+cid+".mp4"); berr == nil {
+			vod.PopulateMetafileFromReader(ctx, br, br.Size(), &meta)
+			_ = br.Close()
+		}
 	}
 	return &meta, nil
 }

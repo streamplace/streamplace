@@ -3,6 +3,7 @@ package spxrpc
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 
 	"github.com/labstack/echo/v4"
@@ -18,7 +19,7 @@ type videoPlayback struct {
 	queryStart, queryEnd, start, end *int64
 }
 
-func (s *Server) gateVideo(uri, did string) error {
+func (s *Server) gateVideo(ctx context.Context, uri, did string) error {
 	if labeled, err := s.recordLabeled(uri); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	} else if labeled {
@@ -28,6 +29,9 @@ func (s *Server) gateVideo(uri, did string) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	} else if banned {
 		return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+	}
+	if err := s.gateClip(ctx, uri); err != nil {
+		return err
 	}
 	return nil
 }
@@ -64,7 +68,7 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 		return nil, errBadSession
 	}
 	uri, did := aturi.String(), aturi.Authority().String()
-	if err := s.gateVideo(uri, did); err != nil {
+	if err := s.gateVideo(ctx, uri, did); err != nil {
 		return nil, err
 	}
 	session, err := s.resolveSession(ctx, sid, did, sessionClient(c), redirect)
@@ -82,8 +86,49 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	effectiveStart, effectiveEnd := composeClipBounds(resolved.clipStartMS, resolved.clipEndMS, start, end)
+	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.clipStartMS, resolved.clipEndMS, start, end)
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
+}
+
+// composePlaybackBounds maps preview-relative (queryStart, queryEnd) on a #sourceClip
+// through the clip's served segments so playback/export matches HLS preview timestamps.
+func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {
+	if meta == nil || clipEndMS == nil || (queryStart == nil && queryEnd == nil) {
+		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
+	}
+	ref := referenceMetafileTrack(meta)
+	if ref == nil || ref.Timescale == 0 {
+		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
+	}
+	s, e := clipStartMS, *clipEndMS
+	served := collectServedSegments(ref, &s, &e)
+	if len(served) == 0 {
+		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
+	}
+	var totalTicks int64
+	for _, seg := range served {
+		totalTicks += seg.durationTicks
+	}
+	presDurMS := int64(math.Round(float64(totalTicks) * 1e3 / float64(ref.Timescale)))
+	qStart := int64(0)
+	if queryStart != nil && *queryStart > 0 {
+		qStart = *queryStart
+	}
+	qEnd := presDurMS
+	if queryEnd != nil {
+		qEnd = *queryEnd
+	}
+	if qEnd <= qStart {
+		empty := int64(0)
+		return &empty, &empty
+	}
+	origStart, origEnd := mapServedPresentationToOriginalMS(served, ref.Timescale, qStart, qEnd)
+	if origEnd <= origStart {
+		last := served[len(served)-1]
+		empty := int64(math.Round(float64(last.origStartTicks+last.durationTicks) * 1e3 / float64(ref.Timescale)))
+		return &empty, &empty
+	}
+	return &origStart, &origEnd
 }
 
 func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string) (*vod.ServableVideo, error) {
@@ -94,7 +139,7 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	if aturi.Authority().String() != did || aturi.Collection() != videoCollection || aturi.RecordKey().String() != rkey {
 		return nil, errBadSession
 	}
-	if err := s.gateVideo(aturi.String(), did); err != nil {
+	if err := s.gateVideo(ctx, aturi.String(), did); err != nil {
 		return nil, err
 	}
 	// VOD sessions are public-scope and unbound to an HTTP client.

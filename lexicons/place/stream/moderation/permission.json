@@ -21,13 +21,14 @@
               "type": "string",
               "enum": [
                 "ban",
+                "clip",
                 "hide",
                 "livestream.manage",
                 "message.pin",
                 "vod.comment.hide"
               ]
             },
-            "description": "Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata."
+            "description": "Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'clip' allows clipping when restricted to moderators and gating clips, 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata."
           },
           "createdAt": {
             "type": "string",

@@ -26,6 +26,7 @@ import { Switch } from "../ui/switch";
 
 const PERMISSION_OPTIONS = [
   { perm: "ban", key: "ban" },
+  { perm: "clip", key: "clip" },
   { perm: "hide", key: "hide" },
   { perm: "livestream.manage", key: "manage" },
   { perm: "message.pin", key: "pin" },

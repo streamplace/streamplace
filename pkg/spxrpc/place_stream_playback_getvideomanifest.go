@@ -166,7 +166,7 @@ func (s *Server) VideoBootPayload(req *http.Request, uri string, hasTime bool) (
 			}
 			if size > 0 {
 				offset := playback.meta.FlatHeaderSize + segment.Offset
-				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1)
+				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1, true)
 			}
 		}
 		logBytes(payload.Starter.Video.Track, payload.Starter.Video.Key, payload.Starter.Video.Rest)

@@ -629,6 +629,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 				WindowEnd:      t.WindowEnd,
 				ReadMargin:     2 * cli.ViewLogFlushInterval,
 				FetchTrackRefs: fetchTrackRefs,
+				FindCounted:    state.FindCountedViews,
 			})
 		})
 		group.Go(func() error {
@@ -644,6 +645,19 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	a, err := api.MakeStreamplaceAPI(cli, mod, state, noter, mm, ms, b, atsync, d, op, ldb, um, vodStore, viewLog)
 	if err != nil {
 		return err
+	}
+	if cli.ViewCountReportInterval > 0 {
+		counter := viewlog.NewLiveCounter(cli, state)
+		a.ViewCounter = counter
+		group.Go(func() error {
+			counter.Run(ctx, cli.ViewCountReportInterval)
+			return nil
+		})
+	}
+	atsync.ViewCountIndexed = func(ctx context.Context, video string) {
+		if a.XRPCServer != nil {
+			a.XRPCServer.PublishViewCounts(ctx, video)
+		}
 	}
 	// Before any server builds its handler: getBroadcaster reports this
 	// URL, which is how a peer pushing streams here finds the listener.
@@ -950,7 +964,7 @@ func makeVODStore(ctx context.Context, cli *config.CLI) (blob.Store, error) {
 // wireCDNLogIngest installs the CDN access-log ingester when the
 // configured --vod-cdn-provider has a log source, and warns loudly
 // when a CDN is configured without one: segment fetches then bypass
-// the node entirely and every VOD's view count silently reads zero.
+// the node entirely and every VOD's bytes and duration read zero.
 func wireCDNLogIngest(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, vodStore blob.Store, viewLog *viewlog.Writer, ldb localdb.LocalDB, group *TimeoutGroup) error {
 	provider, err := providers.FromConfig(cli)
 	if err != nil {
@@ -960,7 +974,7 @@ func wireCDNLogIngest(ctx context.Context, cli *config.CLI, state *statedb.State
 		return nil
 	}
 	if provider.Logs == nil {
-		log.Warn(ctx, "VOD CDN is configured without an access-log source: segment requests served by the CDN are invisible to view counting, so view counts for CDN-served VODs will be zero. Configure the provider's log ingestion (e.g. --bunny-log-storage-zone) or accept the gap.",
+		log.Warn(ctx, "VOD CDN is configured without an access-log source: segment requests served by the CDN are invisible to this node, so the bytes and duration in view counts for CDN-served VODs will be zero. Configure the provider's log ingestion (e.g. --bunny-log-storage-zone) or accept the gap.",
 			"vod_cdn_url", cli.VODCDNURL, "provider", cli.VODCDNProvider)
 		return nil
 	}

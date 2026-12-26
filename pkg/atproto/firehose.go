@@ -60,6 +60,9 @@ type ATProtoSynchronizer struct {
 	// streamer's livestream record end (see the livestream case in
 	// handleCreateUpdate).
 	LivestreamEnded func(ctx context.Context, streamerDID string)
+	// ViewCountIndexed, if set, is called when a view count of a video
+	// arrives on the firehose.
+	ViewCountIndexed func(ctx context.Context, videoURI string)
 
 	// Liveness, written concurrently by every relay consumer (unix nanos).
 	// lastSeen is the last reception; lastEvent is the newest event stamp,

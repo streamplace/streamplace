@@ -10,6 +10,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	glex "github.com/streamplace/glex/runtime"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
@@ -65,7 +66,40 @@ func (m *DBModel) UpsertMediaViewCount(ctx context.Context, rec placestream.Medi
 		Record:    buf.Bytes(),
 		IndexedAt: aqtime.FromTime(time.Now().UTC()).Time().UTC(),
 	}
-	return m.DB.WithContext(ctx).Save(row).Error
+	// Reporters rewrite these in place, so relays can deliver an older version
+	// after a newer one, or both at once. Replace only the version compared to.
+	db := m.DB.WithContext(ctx)
+	for {
+		res := db.Clauses(clause.OnConflict{DoNothing: true}).Create(row)
+		if res.Error != nil || res.RowsAffected == 1 {
+			return res.Error
+		}
+		var current MediaViewCount
+		err := db.Take(&current, "uri = ?", row.URI).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			continue // deleted since the insert
+		}
+		if err != nil {
+			return fmt.Errorf("read current view count: %w", err)
+		}
+		// One that doesn't decode is worth replacing whatever its age.
+		if prev, err := current.ToRecord(); err == nil && reportedAt(prev).After(reportedAt(&rec)) {
+			return nil
+		}
+		res = db.Model(&MediaViewCount{}).Where("uri = ? AND cid = ?", row.URI, current.CID).Select("*").Updates(row)
+		if res.Error != nil || res.RowsAffected == 1 {
+			return res.Error
+		}
+	}
+}
+
+// reportedAt is when the reporter wrote rec, zero if it doesn't say.
+func reportedAt(rec *placestream.MediaViewCount) time.Time {
+	t, err := aqtime.FromString(rec.IndexedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.Time()
 }
 
 func (m *DBModel) DeleteMediaViewCount(ctx context.Context, uri string) error {

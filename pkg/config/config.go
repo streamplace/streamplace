@@ -209,6 +209,7 @@ type CLI struct {
 	BetaInviteDID              string
 	ViewLogFlushInterval       time.Duration
 	ViewCountAggregateInterval time.Duration
+	ViewCountReportInterval    time.Duration
 	ViewCountAggregateLag      time.Duration
 	VODConcurrency             int
 	MaximumLiveBitrate         int
@@ -1400,6 +1401,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       5 * time.Minute,
 				Destination: &cli.ViewLogFlushInterval,
 				Sources:     urfavecli.EnvVars("SP_VIEW_LOG_FLUSH_INTERVAL"),
+			},
+			&urfavecli.DurationFlag{
+				Name:        "view-count-report-interval",
+				Usage:       "How often this node publishes the views it has counted since the last report, by updating the day's place.stream.media.viewCount record of each video that gained some. Set to 0 to count views only from the view logs, as they are aggregated.",
+				Value:       30 * time.Second,
+				Destination: &cli.ViewCountReportInterval,
+				Sources:     urfavecli.EnvVars("SP_VIEW_COUNT_REPORT_INTERVAL"),
 			},
 			&urfavecli.DurationFlag{
 				Name:        "view-count-aggregate-interval",

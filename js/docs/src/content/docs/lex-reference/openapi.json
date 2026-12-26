@@ -4640,6 +4640,62 @@
         }
       }
     },
+    "/xrpc/place.stream.media.subscribeViewCounts": {
+      "get": {
+        "summary": "Follow a video's view counts as they change. Sends a #viewCounts on connect, then another each time the node indexes a new place.stream.media.viewCount record for the video. Messages are JSON text frames.",
+        "operationId": "place.stream.media.subscribeViewCounts",
+        "tags": ["place.stream.media"],
+        "x-websocket": true,
+        "responses": {
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "VideoNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uri",
+            "in": "query",
+            "required": true,
+            "description": "AT-URI of the place.stream.video record.",
+            "schema": {
+              "type": "string",
+              "description": "AT-URI of the place.stream.video record.",
+              "format": "uri"
+            }
+          }
+        ],
+        "x-websocket-message": {
+          "schema": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/place.stream.media.subscribeViewCounts_viewCounts"
+              }
+            ]
+          }
+        }
+      }
+    },
     "/xrpc/place.stream.media.updateVideo": {
       "post": {
         "summary": "Rewrite a place.stream.video record in place: retitle, redescribe or retag it, or point it at a finished upload's tracks (publishing them if the upload has none yet: the repair for a record published without tracks, or the way to point a record at a re-finalized VOD). Fields left out are kept; an empty description or tag list clears it. The caller must be the record's owner or hold livestream.manage from them; the record is written with the owner's session.",
@@ -9315,6 +9371,20 @@
       },
       "place.stream.video": {
         "description": "Unknown type"
+      },
+      "place.stream.media.subscribeViewCounts_viewCounts": {
+        "type": "object",
+        "description": "A video's current view counts: the whole totals, not a change to them.",
+        "properties": {
+          "uri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "viewCounts": {
+            "$ref": "#/components/schemas/place.stream.media.getVideo_viewCountSummary"
+          }
+        },
+        "required": ["uri", "viewCounts"]
       },
       "place.stream.multistream.target": {
         "description": "Unknown type"

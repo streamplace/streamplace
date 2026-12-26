@@ -69,10 +69,12 @@ export class VodEngine extends EventTarget {
     opts: { startTime?: number } = {},
   ): Promise<VodEngine> {
     let manifest: Manifest;
+    let node: string | undefined;
     if (typeof src === "string") {
       const res = await fetch(src);
       if (!res.ok) throw new Error(`VOD manifest: HTTP ${res.status}`);
       manifest = await res.json();
+      node = res.url;
       // Without a CDN, segment URLs are relative to the node that sent the manifest.
       for (const t of manifest.tracks) t.url = new URL(t.url, res.url).href;
     } else {
@@ -103,7 +105,7 @@ export class VodEngine extends EventTarget {
     );
     if (startTime > 0) video.currentTime = startTime;
     return new VodEngine(
-      { video, mediaSource: ms, sourceBuffers, manifest, appended: {} },
+      { video, mediaSource: ms, sourceBuffers, manifest, appended: {}, node },
       startTime,
     );
   }
@@ -143,6 +145,12 @@ export class VodEngine extends EventTarget {
     const signal = this.listeners.signal;
     this.video.addEventListener("seeking", () => this.seek(), { signal });
     this.video.addEventListener("timeupdate", () => this.wake(), { signal });
+    const onPlaying = () => {
+      if (this.video.paused) return; // a seek also updates the time
+      this.video.removeEventListener("timeupdate", onPlaying);
+      this.countView(s.node ?? location.href);
+    };
+    this.video.addEventListener("timeupdate", onPlaying, { signal });
     // The first source this browser can use; HTTP until MoQ connects.
     const source = s.manifest.sources.find(
       (x) => x.type === "http" || typeof WebTransport === "function",
@@ -158,6 +166,18 @@ export class VodEngine extends EventTarget {
       );
     }
     for (const l of this.lanes) this.run(l).catch((err) => this.fail(err));
+  }
+
+  // Nodes count a view when a session fetches a media playlist. This engine
+  // needs none, so it asks for a minimal one once playback starts.
+  private countView(node: string) {
+    const { uri, sid, tracks } = this.manifest;
+    const query = new URLSearchParams({ uri, sid, track: tracks[0].id });
+    query.set("end", "1");
+    const path = `/xrpc/place.stream.playback.getVideoPlaylist?${query}`;
+    fetch(new URL(path, node)).catch((err) =>
+      console.warn("VOD: could not report the view", err),
+    );
   }
 
   // Pins a video level (an index into `levels`), or -1 for automatic.

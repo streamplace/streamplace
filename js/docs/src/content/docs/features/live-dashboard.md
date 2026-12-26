@@ -29,7 +29,7 @@ All popout pages require you to be logged in. If you aren't, the login flow will
 https://stream.place/widgets/stream-monitor
 ```
 
-Shows the live preview of your ingest feed, connection quality indicator, and stream title. You can toggle between the live feed and a thumbnail snapshot.
+Shows the live preview of your ingest feed, connection quality indicator, and stream title. You can toggle between the live feed and a thumbnail snapshot. **m3u8** copies the public HLS playlist URL (it plays while the livestream is live).
 
 ### Information Widget
 

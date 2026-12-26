@@ -1,12 +1,14 @@
 import { captureError } from "@/lib/log";
 import { getStreamplaceUrl } from "@/lib/streamplace-url";
 import type { LivestreamStore } from "@streamplace/core";
-import { Eye, EyeOff, Radio, Wifi, WifiOff } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Clipboard, Eye, EyeOff, Radio, Wifi, WifiOff } from "lucide-react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { Player } from "../player/player";
+import { liveHlsUrl } from "./live-hls-url";
 
 /**
  * Self-preview video monitor for the dashboard. Shows the streamer's
@@ -46,6 +48,20 @@ export function StreamMonitorWidget({
       `${getStreamplaceUrl()}/api/playback/${encodeURIComponent(user)}/stream.jpg`,
     [user],
   );
+
+  const copyHlsLink = useCallback(() => {
+    const link = liveHlsUrl(getStreamplaceUrl(), user);
+    navigator.clipboard.writeText(link).then(
+      () =>
+        toast.success(
+          t("copied-to-clipboard", { defaultValue: "Copied to clipboard" }),
+        ),
+      () =>
+        toast.error(
+          t("copy-failed", { defaultValue: "Couldn't copy the link" }),
+        ),
+    );
+  }, [t, user]);
 
   const connectionIcon = isLive ? (
     state.websocketConnected ? (
@@ -122,6 +138,17 @@ export function StreamMonitorWidget({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={copyHlsLink}
+            className="flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-xs text-(--color-fg-muted) transition-colors hover:bg-(--color-bg) hover:text-(--color-fg)"
+            title={t("copy-hls-link", {
+              defaultValue: "Copy HLS playlist (.m3u8)",
+            })}
+          >
+            <Clipboard className="size-3.5" />
+            m3u8
+          </button>
           {isLive && (
             <button
               type="button"

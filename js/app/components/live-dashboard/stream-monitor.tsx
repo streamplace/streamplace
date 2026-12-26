@@ -8,6 +8,7 @@ import {
   usePlayerStore,
   useSegmentTiming,
   useTheme,
+  useToast,
   zero,
 } from "@streamplace/components";
 import {
@@ -22,9 +23,17 @@ import { formatHandle } from "@streamplace/core";
 import { DesktopUi } from "components/mobile/desktop-ui";
 import { OfflineCounter } from "components/mobile/offline-counter";
 import { Image } from "expo-image";
-import { Eye, EyeOff, Signal, Wifi, WifiOff } from "lucide-react-native";
+import {
+  Clipboard,
+  Eye,
+  EyeOff,
+  Signal,
+  Wifi,
+  WifiOff,
+} from "lucide-react-native";
 import { type ReactNode, useEffect, useState } from "react";
-import { View } from "react-native";
+import { Clipboard as RNClipboard, Platform, View } from "react-native";
+import { useStreamplaceUrl } from "store/hooks";
 import { useLiveUser } from "../../hooks/useLiveUser";
 import StreamScreen from "./live-selector";
 
@@ -143,6 +152,8 @@ export default function StreamMonitor({
   // Use hook data primarily, fallback to props
   const isLive = propIsLive ?? isUserLive;
   const userProfile = propUserProfile ?? profile;
+  const nodeURL = useStreamplaceUrl();
+  const toast = useToast();
 
   // State for hiding/showing stream and thumbnail rotation
   const [isStreamVisible, setIsStreamVisible] = useState(true);
@@ -237,6 +248,24 @@ export default function StreamMonitor({
         {ls?.record.title || "Stream Title"}
       </Text>
     );
+  };
+
+  const copyHls = async () => {
+    const did = userProfile?.did;
+    if (!did || !nodeURL) return;
+    const link =
+      `${nodeURL.replace(/\/+$/, "")}/xrpc/place.stream.playback.getLivePlaylist` +
+      `?streamer=${encodeURIComponent(did)}&index.m3u8`;
+    try {
+      if (Platform.OS === "web") {
+        await navigator.clipboard.writeText(link);
+      } else {
+        RNClipboard.setString(link);
+      }
+      toast.show("HLS", "Playlist link copied", { duration: 4 });
+    } catch {
+      toast.show("HLS", "Couldn't copy the playlist link", { duration: 4 });
+    }
   };
 
   return (
@@ -336,6 +365,15 @@ export default function StreamMonitor({
               { gap: 8, flexShrink: 0 },
             ]}
           >
+            {userProfile?.did && (
+              <IconButton
+                size="sm"
+                accessibilityLabel="Copy HLS playlist"
+                onPress={copyHls}
+              >
+                <Clipboard size={16} color={textAlphas.dark[3]} />
+              </IconButton>
+            )}
             {isLive && userProfile && (
               <IconButton
                 size="sm"

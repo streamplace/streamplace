@@ -29,6 +29,7 @@ import { colors, spacing } from "@streamplace/components/src/lib/theme/tokens";
 import { SiteTitleLockup, useNodeTitle } from "components/brand/logo";
 import { LogoBrandMenu } from "components/brand/logo-brand-menu";
 import HeaderSearch from "components/header-search";
+import Loading from "components/loading/loading";
 import LoginModal from "components/login/login-modal";
 import PdsHostSelectorModal from "components/login/pds-host-selector-modal";
 import { MobileAppBanner } from "components/mobile-app-banner";
@@ -909,12 +910,8 @@ export default function Shell() {
     opacity: sidebar.animatedScrim.value,
   }));
 
-  if (!hydrated) {
-    return <View />;
-  }
-
-  if ((sessionRestoring || !brandingSettled) && !bootTimedOut) {
-    return <View />;
+  if (!hydrated || ((sessionRestoring || !brandingSettled) && !bootTimedOut)) {
+    return <Loading />;
   }
 
   return (

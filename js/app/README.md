@@ -152,7 +152,9 @@ Production web HTML renders a dependency-free bootstrap spinner before loading
 Expo's scripts. `scripts/bootstrap-web.mjs` runs after normal and Atlas exports:
 it replaces the eager script tags with a hashed, bare DOM bootloader, preserving
 Expo's runtime/common/entry order and asset base URL. React replaces the spinner
-inside `#root` on its first committed render. Failed downloads offer a retry
+inside `#root` on its first committed render; every later loading gate up to the
+Home feed (translations, fonts, session, live streams) renders `Loading`, never
+an empty view. Failed downloads offer a retry
 without replaying successfully loaded scripts. Styles come from design tokens
 at build time; no React, theme provider, fonts, or app modules load to show it.
 Development Metro and installed iOS/Android entrypoints are unchanged.
@@ -196,7 +198,8 @@ UI with `hack/e2e-web-local.sh`.
 
 `bootstrap.spec.ts` runs in Chromium and Firefox: it enforces a sub-1-MB first
 loading payload, holds app downloads to check the visible spinner, then checks
-the handoff to Home and recovery from a failed common-chunk request.
+the handoff to Home, a spinner in every frame until streams appear, and recovery
+from a failed common-chunk request.
 `bootstrap-branding.spec.ts` edits the real node's branding through the admin UI,
 checks spinner/page colors while Expo downloads are held, and restores the
 original branding bundle. This HTML-only bootstrap does not apply to native

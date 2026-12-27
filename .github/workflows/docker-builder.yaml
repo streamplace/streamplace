@@ -1,21 +1,14 @@
 name: docker-builder
 
 # Publishes the pinned builder toolchain image:
-# ghcr.io/streamplace/streamplace:builder-<DOCKERFILE_HASH>, the tag that
-# .gitlab-ci.yml jobs and hack/container.sh (local dev containers) run on,
-# resolved from .ci/dockerfile-hash.yaml. The hash covers every file the
-# image bakes in (build.Dockerfile plus its ADD inputs), so any change
-# publishes a new tag rather than mutating the pinned one.
-#
-# docker.yaml only pushes images on `next` and `v*` tags, but the pinned tag
-# must also exist for branch pipelines (GitLab runs per-branch builds, and a
-# branch that changes a docker/ builder input needs its new hash published
-# before its own jobs can start). This is docker.yaml's builder job split out
-# on its own every-push trigger; the registry build cache makes unchanged
-# Dockerfiles a fast cache hit, and re-pushing an existing tag is idempotent.
+# ghcr.io/streamplace/streamplace:builder-<DOCKERFILE_HASH>, resolved from
+# .ci/dockerfile-hash.yaml. The hash covers every file the image bakes in
+# (build.Dockerfile plus its ADD inputs), so any change publishes a new tag
+# rather than mutating the pinned one.
 
 on:
   push:
+  workflow_dispatch:
 
 concurrency:
   group: docker-builder-${{ github.ref }}
@@ -75,19 +68,3 @@ jobs:
           cache-to:
             type=registry,ref=${{ env.REGISTRY_IMAGE
             }}:builder-buildcache,mode=max
-
-  # Branch pipelines use the immutable builder tag immediately after mirroring.
-  sync:
-    name: sync
-    needs: builder
-    runs-on: ubuntu-slim
-    steps:
-      - uses: kujov/gitlab-sync@2.2.1
-        with:
-          gitlab_url: https://git.stream.place/streamplace/streamplace.git
-          username: streamplace-robot
-          gitlab_pat: ${{ secrets.GITLAB_PAT }}
-          # Force-mirror non-next branches so a concurrency-cancelled rebase does not wedge later pushes.
-          force_push:
-            ${{ github.event.forced || (github.ref_type == 'branch' &&
-            github.ref_name != 'next') }}

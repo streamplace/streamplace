@@ -25,7 +25,7 @@
 //   SP_RELEASE_DID         repo to publish to (default: stream.place)
 //   SP_RELEASE_IDENTIFIER  login identifier (default: SP_RELEASE_DID)
 //
-// Other flag: --repository URL (source clone URL; default git.stream.place).
+// Other flag: --repository URL (source clone URL; default knotless.dev).
 //
 // Whatever deliverables are in DIR are published; checking that a build is
 // complete is the caller's job, since a published version cannot be amended.
@@ -36,29 +36,34 @@
 // even when the release itself is already published.
 import { AtpAgent, AtUri, lexToJson } from "@atproto/api";
 import { execFileSync } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { KNOTLESS_REPO, releaseRkey } from "./knotless-lib.mjs";
 import {
   buildInventory,
   CHANNEL,
   DEFAULT_DID,
   DEFAULT_REPOSITORY,
   gitRevision,
+  KNOTLESS_RELEASE,
   localBlobRef,
   MANIFEST,
   planRelease,
   PROJECT,
   PROJECTS,
   readSchemaDocs,
+  RELEASE_PUBLICATION_RKEY,
   SCHEMA,
+  STANDARD_DOCUMENT,
+  STANDARD_PUBLICATION,
   validateInputs,
   VERSION,
 } from "./release-lib.mjs";
 
 const USAGE = `usage: release.mjs --artifacts DIR --version VERSION --commit FULL_COMMIT --channel CHANNEL
-                  [--changelog URL] [--repository URL] [--dry-run]`;
+                  [--changelog URL] [--notes-file FILE] [--repository URL] [--knotless-repo NAME] [--knotless-repo-key TID] [--knotless-check URI] [--dry-run]`;
 
 const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 const log = (...args) => console.error(...args);
@@ -72,7 +77,11 @@ const { values } = (() => {
         commit: { type: "string" },
         channel: { type: "string" },
         changelog: { type: "string" },
+        "notes-file": { type: "string" },
         repository: { type: "string", default: DEFAULT_REPOSITORY },
+        "knotless-repo": { type: "string", default: "streamplace" },
+        "knotless-repo-key": { type: "string" },
+        "knotless-check": { type: "string" },
         "dry-run": { type: "boolean", default: false },
       },
       strict: true,
@@ -124,28 +133,45 @@ async function getRecord(agent, repo, collection, rkey) {
 async function loadExisting(
   agent,
   did,
-  { version, channel, projects, schemaDocs },
+  { version, channel, projects, schemaDocs, knotlessRepoKey },
 ) {
-  const existing = { projects: {}, versions: {}, channels: {}, schemas: {} };
+  const existing = {
+    projects: {},
+    versions: {},
+    channels: {},
+    schemas: {},
+    knotlessReleases: {},
+    publication: (
+      await getRecord(
+        agent,
+        did,
+        STANDARD_PUBLICATION,
+        RELEASE_PUBLICATION_RKEY,
+      )
+    )?.value,
+    changelogDoc: (
+      await getRecord(agent, did, STANDARD_DOCUMENT, `streamplace-${version}`)
+    )?.value,
+  };
   for (const name of PROJECTS) {
     existing.projects[name] = (
       await getRecord(agent, did, PROJECT, name)
     )?.value;
   }
   for (const { name } of projects) {
-    const v = await getRecord(agent, did, VERSION, `${name}.${version}`);
+    const v = await getRecord(agent, did, VERSION, `${name}:${version}`);
     if (v) {
       const ref = v.value.manifest;
       const uri = ref?.uri && new AtUri(ref.uri);
       if (!uri || uri.host !== did || uri.collection !== MANIFEST) {
         throw new Error(
-          `${name}.${version} refers to a manifest outside this repo`,
+          `${name}:${version} refers to a manifest outside this repo`,
         );
       }
       const m = await getRecord(agent, did, MANIFEST, uri.rkey);
       if (!m || m.cid !== ref.cid) {
         throw new Error(
-          `${name}.${version}'s manifest ${ref.uri} is missing or changed`,
+          `${name}:${version}'s manifest ${ref.uri} is missing or changed`,
         );
       }
       existing.versions[name] = {
@@ -155,8 +181,18 @@ async function loadExisting(
       };
     }
     existing.channels[name] = (
-      await getRecord(agent, did, CHANNEL, `${name}.${channel}`)
+      await getRecord(agent, did, CHANNEL, `${name}:${channel}`)
     )?.value;
+    if (knotlessRepoKey) {
+      const kRkey = releaseRkey({
+        repoKey: knotlessRepoKey,
+        pkg: name,
+        version,
+      });
+      existing.knotlessReleases[name] = (
+        await getRecord(agent, did, KNOTLESS_RELEASE, kRkey)
+      )?.value;
+    }
   }
   await Promise.all(
     schemaDocs.map(async ({ id }) => {
@@ -222,17 +258,24 @@ async function main() {
     `${version}: ${files.length} artifacts in ${projects.map((p) => p.name).join(", ")}, ${schemaDocs.length} lexicon schemas`,
   );
 
+  const notes = values["notes-file"]
+    ? readFileSync(values["notes-file"], "utf8").trim() || undefined
+    : undefined;
   const source = gitRevision({
     repository: values.repository,
     commit,
     ref: tagRef(version, commit),
   });
   const blobs = new Map(files.map((f) => [f.fileName, localBlobRef(f)]));
-  const input = {
+  const publishedAt = new Date().toISOString();
+  const baseInput = {
     did,
     version,
     channel,
     changelog: values.changelog,
+    notes,
+    knotlessCheck: values["knotless-check"],
+    publishedAt,
     source,
     projects,
     schemaDocs,
@@ -244,7 +287,8 @@ async function main() {
 
   if (dryRun) {
     const plan = planRelease({
-      ...input,
+      ...baseInput,
+      knotlessRepoKey: values["knotless-repo-key"],
       blobs,
       existing: { projects: {}, versions: {}, channels: {}, schemas: {} },
     });
@@ -271,6 +315,19 @@ async function main() {
     throw new Error(`logged in as ${agent.did}, but SP_RELEASE_DID is ${did}`);
   }
 
+  // Auto-resolve Knotless repo key on this account so releases also publish dev.knotless.release.
+  let knotlessRepoKey = values["knotless-repo-key"];
+  if (!knotlessRepoKey && values["knotless-repo"]) {
+    const repoRec = await getRecord(
+      agent,
+      did,
+      KNOTLESS_REPO,
+      values["knotless-repo"],
+    );
+    knotlessRepoKey = repoRec?.value?.key;
+  }
+  const input = { ...baseInput, knotlessRepoKey };
+
   // Check immutable records before uploading any artifact.
   const preflight = planRelease({
     ...input,
@@ -280,6 +337,7 @@ async function main() {
       channel,
       projects,
       schemaDocs,
+      knotlessRepoKey,
     }),
   });
   if (preflight.writes.length === 0) {
@@ -324,6 +382,7 @@ async function main() {
       channel,
       projects,
       schemaDocs,
+      knotlessRepoKey,
     }),
   });
   if (plan.created.some((name) => !preflight.created.includes(name))) {

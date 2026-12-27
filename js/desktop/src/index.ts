@@ -138,7 +138,7 @@ if (require("electron-squirrel-startup")) {
             cancelId: 1,
             title: "Error on Bootup",
             message:
-              "Please report to the Streamplace developers at git.stream.place!",
+              "Please report to the Streamplace developers at knotless.dev/stream.place/streamplace!",
             detail: e instanceof Error ? `${e.message}\n${e.stack}` : String(e),
           };
 

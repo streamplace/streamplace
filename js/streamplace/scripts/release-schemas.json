@@ -4,28 +4,28 @@
     {
       "defs": {
         "main": {
-          "description": "A mutable named pointer to a version. Resolve the manifest through the referenced version. The record key is '{projectName}.{channelName}', making uniqueness per (project, name) mechanical and enabling AppView-free resolution. Channel names follow the project-name grammar (lowercase alphanumerics, interior hyphens, no dots). Valid only when same-DID with the referenced project and version.",
+          "description": "A mutable named pointer to a version. Resolve the manifest through the referenced version. The record key is '{projectName}:{channelName}', making uniqueness per (project, name) mechanical and enabling AppView-free resolution. Channel names follow the project-name grammar (lowercase alphanumerics, interior hyphens, no dots). The project name cannot contain colons, but the rkey must contain exactly one colon. Valid only when same-DID with the referenced project and version.",
           "key": "any",
           "record": {
             "properties": {
-              "channel": {
-                "description": "Channel name (e.g. latest, next). Follows the project-name grammar. MUST match the record rkey after the first dot.",
+              "name": {
+                "description": "Channel name (e.g. latest, next). Follows the project-name grammar. MUST match the record rkey after the colon.",
                 "maxLength": 64,
                 "minLength": 1,
                 "type": "string"
               },
               "project": {
-                "description": "The software.release.project this pointer belongs to. Must be same-DID.",
+                "description": "The software.release.project this pointer belongs to. MUST be same-DID.",
                 "format": "at-uri",
                 "type": "string"
               },
               "version": {
-                "description": "Strong reference to the software.release.version this channel currently points to. Must belong to the same project.",
+                "description": "Strong reference to the software.release.version this channel currently points to. MUST belong to the same project.",
                 "ref": "com.atproto.repo.strongRef#main",
                 "type": "ref"
               }
             },
-            "required": ["project", "channel", "version"],
+            "required": ["project", "name", "version"],
             "type": "object"
           },
           "type": "record"
@@ -224,7 +224,7 @@
     {
       "defs": {
         "main": {
-          "description": "An immutable named pointer to a manifest. The record key is '{projectName}.{version}', making uniqueness per (project, version) mechanical and enabling AppView-free resolution. Version strings follow the project-name grammar (lowercase alphanumerics, interior hyphens) but allow dots. Target is never expected to be updated. Valid only when same-DID with the referenced project, and only when target references a manifest of that same project.",
+          "description": "An immutable named pointer to a manifest. The record key is '{projectName}:{version}', making uniqueness per (project, version) mechanical and enabling AppView-free resolution. Version strings follow the project-name grammar (lowercase alphanumerics, interior hyphens) but allow dots. The version string cannot contain colons, but the rkey must contain exactly one colon. Valid only when same-DID with the referenced project, and only when target references a manifest of that same project.",
           "key": "any",
           "record": {
             "properties": {
@@ -234,7 +234,7 @@
                 "type": "string"
               },
               "manifest": {
-                "description": "Strong reference to the software.release.manifest this version stamps. Must belong to the same project.",
+                "description": "Strong reference to the software.release.manifest this version stamps. MUST belong to the same project.",
                 "ref": "com.atproto.repo.strongRef#main",
                 "type": "ref"
               },
@@ -244,7 +244,7 @@
                 "type": "string"
               },
               "version": {
-                "description": "Version string (e.g. v1.0.0, 2026.10.13). Follows the project-name grammar, minus colons. Should match the record rkey after the first dot.",
+                "description": "Version string (e.g. v1.0.0, 2026.10.13). Follows the project-name grammar, minus colons. MUST match the record rkey after the colon.",
                 "maxLength": 64,
                 "type": "string"
               }

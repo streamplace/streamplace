@@ -1,0 +1,69 @@
+name: mirror-github
+
+on:
+  push:
+    refs:
+      - refs/heads/*
+      - refs/tags/v*
+  pull:
+    base:
+      - refs/heads/next
+
+image: debian:stable-slim
+secrets:
+  - GITHUB_SYNC_TOKEN
+
+steps:
+  - name: mirror and dispatch github actions
+    timeout: 10
+    run: |
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq && apt-get install -y -qq --no-install-recommends git curl ca-certificates >/dev/null
+
+      if [ -z "${GITHUB_SYNC_TOKEN:-}" ]; then
+        echo "GITHUB_SYNC_TOKEN not available (untrusted run); skipping GitHub mirror"
+        exit 0
+      fi
+
+      AUTH_URL="https://x-access-token:${GITHUB_SYNC_TOKEN}@github.com/streamplace/streamplace.git"
+      git fetch --unshallow 2>/dev/null || true
+
+      if [ -n "${KNOTLESS_RUN_PULL:-}" ]; then
+        # Mirror PR head to a dedicated ref so GitHub Actions can check it and
+        # report its dev.knotless.check back to this exact Knotless pull.
+        PR_REF="refs/heads/knotless-pr/${KNOTLESS_RUN_SHA}"
+        git push --force "$AUTH_URL" "HEAD:${PR_REF}"
+        DISPATCH_REF="$PR_REF"
+      else
+        if [ "$KNOTLESS_RUN_REF" = "refs/heads/next" ]; then
+          git push "$AUTH_URL" "HEAD:${KNOTLESS_RUN_REF}"
+        else
+          git push --force "$AUTH_URL" "HEAD:${KNOTLESS_RUN_REF}"
+        fi
+        DISPATCH_REF="${KNOTLESS_RUN_REF#refs/heads/}"
+        DISPATCH_REF="${DISPATCH_REF#refs/tags/}"
+      fi
+
+      dispatch() {
+        local workflow="$1"
+        curl -fsSL -X POST \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${GITHUB_SYNC_TOKEN}" \
+          -H "X-GitHub-Api-Version: 2022-11-28" \
+          "https://api.github.com/repos/streamplace/streamplace/actions/workflows/${workflow}/dispatches" \
+          -d "{
+            \"ref\": \"${DISPATCH_REF}\",
+            \"inputs\": {
+              \"knotless_ref\": \"${KNOTLESS_RUN_REF}\",
+              \"knotless_sha\": \"${KNOTLESS_RUN_SHA}\",
+              \"knotless_pull\": \"${KNOTLESS_RUN_PULL:-}\",
+              \"knotless_base\": \"${KNOTLESS_RUN_BASE:-}\"
+            }
+          }"
+      }
+
+      dispatch "build.yaml"
+      if [ "$KNOTLESS_RUN_REF" = "refs/heads/next" ] && [ -z "${KNOTLESS_RUN_PULL:-}" ]; then
+        dispatch "release-stage.yaml"
+      fi

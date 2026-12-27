@@ -4,8 +4,7 @@ import { MonitorDown } from "lucide-react-native";
 import { Linking, ScrollView } from "react-native";
 import GetApps from "../../components/get-apps";
 
-const RELEASES_URL =
-  "https://git.stream.place/streamplace/streamplace/-/releases";
+const RELEASES_URL = "https://knotless.dev/stream.place/streamplace";
 
 function SectionLabel({ children }: { children: string }) {
   const { theme } = useTheme();

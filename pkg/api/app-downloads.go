@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -19,19 +20,27 @@ var (
 	inputRe = regexp.MustCompile(`^streamplace(-desktop)?-([0-9a-z]+)-([0-9a-z]+)\.(.+)$`)
 )
 
-func queryGitlabReal(url string) (io.ReadCloser, error) {
-	req, err := http.Get(url)
+func queryReleasePDSReal(ctx context.Context, rawURL string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	return req.Body, nil
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("PDS returned HTTP %d for %s", resp.StatusCode, rawURL)
+	}
+	return resp.Body, nil
 }
 
-var queryGitlab = queryGitlabReal
+var queryReleasePDS = queryReleasePDSReal
 
 func (a *StreamplaceAPI) HandleAppDownload(ctx context.Context) httprouter.Handle {
 	return func(w http.ResponseWriter, r *http.Request, params httprouter.Params) {
-		log.Log(ctx, "got here")
+		log.Log(ctx, "app download request", "path", r.URL.Path)
 		pathname := r.URL.Path
 		parts := strings.Split(pathname, "/")
 		if len(parts) < 4 {
@@ -39,8 +48,8 @@ func (a *StreamplaceAPI) HandleAppDownload(ctx context.Context) httprouter.Handl
 			return
 		}
 
-		_, branch, file := parts[1], parts[2], parts[3]
-		if branch == "" || file == "" {
+		_, channel, file := parts[1], parts[2], parts[3]
+		if channel == "" || file == "" {
 			apierrors.WriteHTTPBadRequest(w, "usage: /dl/latest/streamplace-linux-arm64.tar.gz", nil)
 			return
 		}
@@ -52,13 +61,18 @@ func (a *StreamplaceAPI) HandleAppDownload(ctx context.Context) httprouter.Handl
 		}
 
 		inputDesktop, inputPlatform, inputArch, inputExt := inputPieces[1], inputPieces[2], inputPieces[3], inputPieces[4]
-		files, err := a.getGitlabPackage(branch)
+		project := "streamplace"
+		if inputDesktop == "-desktop" {
+			project = "streamplace-desktop"
+		}
+
+		files, err := a.getReleaseFiles(r.Context(), project, channel)
 		if err != nil {
-			apierrors.WriteHTTPBadRequest(w, fmt.Sprintf("could not get gitlab package %s", file), err)
+			apierrors.WriteHTTPBadRequest(w, fmt.Sprintf("could not resolve release for %s", file), err)
 			return
 		}
 
-		var foundFile *GitlabFile
+		var foundFile *ReleaseFile
 		for _, f := range files {
 			if f.Desktop == inputDesktop && f.Platform == inputPlatform && f.Architecture == inputArch && f.Extension == inputExt {
 				foundFile = &f
@@ -71,13 +85,13 @@ func (a *StreamplaceAPI) HandleAppDownload(ctx context.Context) httprouter.Handl
 			return
 		}
 
-		http.Redirect(w, r, foundFile.URL(), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, foundFile.DownloadURL, http.StatusTemporaryRedirect)
 	}
 }
 
-type GitlabFile struct {
-	GitLabURL    string
-	Branch       string
+type ReleaseFile struct {
+	DownloadURL  string
+	Channel      string
 	Filename     string
 	Desktop      string
 	Version      string
@@ -89,76 +103,155 @@ type GitlabFile struct {
 	Size         int
 }
 
-func (f GitlabFile) FullVer() string {
+func (f ReleaseFile) FullVer() string {
 	return f.Version + f.Hash
 }
 
-func (f GitlabFile) URL() string {
-	return fmt.Sprintf("%s/packages/generic/%s/%s/%s", f.GitLabURL, f.Branch, f.FullVer(), f.Filename)
+type atprotoRecordEnvelope struct {
+	URI   string          `json:"uri"`
+	CID   string          `json:"cid"`
+	Value json.RawMessage `json:"value"`
 }
 
-func (a *StreamplaceAPI) getGitlabPackage(branch string) ([]GitlabFile, error) {
-	packageURL := fmt.Sprintf("%s/packages?order_by=created_at&sort=desc&package_name=%s", a.CLI.GitLabURL, branch)
+type releaseChannelRecord struct {
+	Version struct {
+		URI string `json:"uri"`
+		CID string `json:"cid"`
+	} `json:"version"`
+}
 
-	packageBody, err := queryGitlab(packageURL)
+type releaseVersionRecord struct {
+	Manifest struct {
+		URI string `json:"uri"`
+		CID string `json:"cid"`
+	} `json:"manifest"`
+}
+
+type releaseManifestRecord struct {
+	Artifacts []struct {
+		Type     string `json:"$type"`
+		FileName string `json:"fileName"`
+		URL      string `json:"url"`
+		Size     int    `json:"size"`
+		Blob     *struct {
+			Ref struct {
+				Link string `json:"$link"`
+			} `json:"ref"`
+			Size int `json:"size"`
+		} `json:"blob"`
+	} `json:"artifacts"`
+}
+
+func parseAtURI(uri string) (did, collection, rkey string, err error) {
+	trimmed := strings.TrimPrefix(uri, "at://")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 3 {
+		return "", "", "", fmt.Errorf("invalid AT-URI: %s", uri)
+	}
+	return parts[0], parts[1], parts[2], nil
+}
+
+func (a *StreamplaceAPI) fetchRecord(ctx context.Context, pds, repo, collection, rkey string, dst any) error {
+	base := strings.TrimRight(pds, "/")
+	q := url.Values{}
+	q.Set("repo", repo)
+	q.Set("collection", collection)
+	q.Set("rkey", rkey)
+	body, err := queryReleasePDS(ctx, fmt.Sprintf("%s/xrpc/com.atproto.repo.getRecord?%s", base, q.Encode()))
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch packages: %w", err)
+		return err
 	}
-	defer packageBody.Close()
-
-	var packages []map[string]any
-	if err := json.NewDecoder(packageBody).Decode(&packages); err != nil {
-		return nil, fmt.Errorf("failed to decode package response: %w", err)
+	defer body.Close()
+	var env atprotoRecordEnvelope
+	if err := json.NewDecoder(body).Decode(&env); err != nil {
+		return fmt.Errorf("failed to decode record %s/%s: %w", collection, rkey, err)
 	}
-	// bs, _ := json.Marshal(packages)
-	// fmt.Println(string(bs))
+	if err := json.Unmarshal(env.Value, dst); err != nil {
+		return fmt.Errorf("failed to unmarshal record %s/%s: %w", collection, rkey, err)
+	}
+	return nil
+}
 
-	if len(packages) == 0 {
-		return nil, fmt.Errorf("package for branch %s not found", branch)
+// getReleaseFiles resolves a software.release channel -> version -> manifest on
+// the configured ATProto PDS, falling back to legacy dot-separated channel keys.
+func (a *StreamplaceAPI) getReleaseFiles(ctx context.Context, project, channel string) ([]ReleaseFile, error) {
+	pds := strings.TrimRight(a.CLI.ReleasePDS, "/")
+	did := a.CLI.ReleaseDID
+	if pds == "" {
+		pds = "https://streamplace.com"
+	}
+	if did == "" {
+		did = "did:plc:rbvrr34edl5ddpuwcubjiost"
 	}
 
-	pkg := packages[0]
-	fileURL := fmt.Sprintf("%s/packages/%v/package_files", a.CLI.GitLabURL, pkg["id"])
-
-	fileBody, err := queryGitlab(fileURL)
+	var ch releaseChannelRecord
+	err := a.fetchRecord(ctx, pds, did, "software.release.channel", fmt.Sprintf("%s:%s", project, channel), &ch)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch files: %w", err)
-	}
-	defer fileBody.Close()
-
-	var files []map[string]any
-	if err := json.NewDecoder(fileBody).Decode(&files); err != nil {
-		return nil, fmt.Errorf("failed to decode file response: %w", err)
+		// Fall back to legacy dot-separated channel rkeys published before the colon spec.
+		if fallbackErr := a.fetchRecord(ctx, pds, did, "software.release.channel", fmt.Sprintf("%s.%s", project, channel), &ch); fallbackErr != nil {
+			return nil, fmt.Errorf("failed to fetch channel %s:%s: %w", project, channel, err)
+		}
 	}
 
-	out := []GitlabFile{}
-	for _, f := range files {
-		filename, ok := f["file_name"].(string)
-		if !ok {
+	vDid, vCol, vRkey, err := parseAtURI(ch.Version.URI)
+	if err != nil {
+		return nil, fmt.Errorf("invalid channel version URI: %w", err)
+	}
+	var ver releaseVersionRecord
+	if err := a.fetchRecord(ctx, pds, vDid, vCol, vRkey, &ver); err != nil {
+		return nil, fmt.Errorf("failed to fetch version %s: %w", ch.Version.URI, err)
+	}
+
+	mDid, mCol, mRkey, err := parseAtURI(ver.Manifest.URI)
+	if err != nil {
+		return nil, fmt.Errorf("invalid version manifest URI: %w", err)
+	}
+	var mani releaseManifestRecord
+	if err := a.fetchRecord(ctx, pds, mDid, mCol, mRkey, &mani); err != nil {
+		return nil, fmt.Errorf("failed to fetch manifest %s: %w", ver.Manifest.URI, err)
+	}
+
+	out := []ReleaseFile{}
+	for _, art := range mani.Artifacts {
+		var dlURL string
+		var size int
+		switch art.Type {
+		case "software.release.defs#blobArtifact":
+			if art.Blob == nil || art.Blob.Ref.Link == "" {
+				continue
+			}
+			q := url.Values{}
+			q.Set("did", mDid)
+			q.Set("cid", art.Blob.Ref.Link)
+			dlURL = fmt.Sprintf("%s/xrpc/com.atproto.sync.getBlob?%s", pds, q.Encode())
+			size = art.Blob.Size
+		case "software.release.defs#httpArtifact":
+			if art.URL == "" {
+				continue
+			}
+			dlURL = art.URL
+			size = art.Size
+		default:
 			continue
 		}
-		pieces := re.FindStringSubmatch(filename)
+
+		pieces := re.FindStringSubmatch(art.FileName)
 		if pieces == nil {
-			// log.Log(ctx, "could not parse filename %s", "filename", filename)
 			continue
 		}
-		size, ok := f["size"].(float64)
-		if !ok {
-			continue
-		}
-		desktop, ver, hash, platform, arch, sha1, ext := pieces[1], pieces[2], pieces[3], pieces[4], pieces[5], pieces[6], pieces[7]
-		out = append(out, GitlabFile{
-			GitLabURL:    a.CLI.GitLabURL,
-			Branch:       branch,
-			Filename:     filename,
+		desktop, v, hash, platform, arch, sha1, ext := pieces[1], pieces[2], pieces[3], pieces[4], pieces[5], pieces[6], pieces[7]
+		out = append(out, ReleaseFile{
+			DownloadURL:  dlURL,
+			Channel:      channel,
+			Filename:     art.FileName,
 			Desktop:      desktop,
-			Version:      ver,
+			Version:      v,
 			Hash:         hash,
 			Platform:     platform,
 			Architecture: arch,
 			SHA1:         sha1,
 			Extension:    ext,
-			Size:         int(size),
+			Size:         size,
 		})
 	}
 	return out, nil

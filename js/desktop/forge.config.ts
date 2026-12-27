@@ -145,7 +145,7 @@ export default async function () {
     makers: [
       new MakerSquirrel({
         iconUrl:
-          "https://git.stream.place/-/project/1/uploads/2e5899ffd2b4799ce661cf9b8675e610/streamplace-logo-256.ico",
+          "https://raw.githubusercontent.com/streamplace/streamplace/next/js/desktop/assets/images/streamplace-logo.ico",
         setupIcon: "./assets/images/streamplace-logo.ico",
       }),
       // @electron-forge/maker-dmg requires hdiutil, so non-macOS hosts build

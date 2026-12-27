@@ -165,21 +165,21 @@ func (a *StreamplaceAPI) HandleWindowsDesktopUpdates(ctx context.Context) httpro
 			return
 		}
 
-		files, err := a.getGitlabPackage(BRANCH)
+		files, err := a.getReleaseFiles(req.Context(), "streamplace-desktop", BRANCH)
 		if err != nil {
-			apierrors.WriteHTTPInternalServerError(w, "could not find gitlab package", err)
+			apierrors.WriteHTTPInternalServerError(w, "could not resolve desktop release", err)
 			return
 		}
 
-		var gitlabFile *GitlabFile
+		var nupkgFile *ReleaseFile
 		for _, f := range files {
 			if f.Extension == "nupkg" {
-				gitlabFile = &f
+				nupkgFile = &f
 				break
 			}
 		}
-		if gitlabFile == nil {
-			apierrors.WriteHTTPInternalServerError(w, "could not find gitlab package", err)
+		if nupkgFile == nil {
+			apierrors.WriteHTTPInternalServerError(w, "could not find windows nupkg artifact", nil)
 			return
 		}
 
@@ -189,9 +189,9 @@ func (a *StreamplaceAPI) HandleWindowsDesktopUpdates(ctx context.Context) httpro
 				fmt.Fprintf(w, "0000000000000000000000000000000000000000 streamplace_desktop-%s-full.nupkg 1", clientVersion)
 				return
 			}
-			fmt.Fprintf(w, "%s streamplace_desktop-%s-full.nupkg %d", gitlabFile.SHA1, gitlabFile.Version, gitlabFile.Size)
+			fmt.Fprintf(w, "%s streamplace_desktop-%s-full.nupkg %d", nupkgFile.SHA1, nupkgFile.Version, nupkgFile.Size)
 			return
 		}
-		http.Redirect(w, req, gitlabFile.URL(), http.StatusTemporaryRedirect)
+		http.Redirect(w, req, nupkgFile.DownloadURL, http.StatusTemporaryRedirect)
 	}
 }

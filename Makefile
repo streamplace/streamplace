@@ -79,26 +79,17 @@ app: install
 app-cached:
 	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; else echo "frontends already built, run make app to rebuild"; fi
 
-.PHONY: ci-ios
-ci-ios: version install app
-	$(MAKE) ios
-	$(MAKE) ci-upload-ios
-
-.PHONY: ci-android
-ci-android: version install android ci-upload-android
-
-.PHONY: ci-android-debug
-ci-android-debug: version install
-	pnpm run app prebuild
-	$(MAKE) android-debug
-	$(MAKE) ci-upload-android-debug
-
-.PHONY: ci-android-release
-ci-android-release: version install
-	pnpm run app prebuild
-	$(MAKE) android-release
-	$(MAKE) ci-upload-android-release
-
+.PHONY: android-release-unsigned
+android-release-unsigned:
+	@if grep -q e2e_network_security_config js/app/android/app/src/main/AndroidManifest.xml; then \
+		echo "js/app/android was prebuilt for e2e (make android-e2e); run 'cd js/app && pnpm run prebuild' before a release build"; \
+		exit 1; \
+	fi
+	export NODE_ENV=production \
+	&& cd ./js/app/android \
+	&& ./gradlew :app:bundleRelease \
+	&& cd - \
+	&& mv ./js/app/android/app/build/outputs/bundle/release/app-release.aab ./bin/streamplace-$(VERSION)-android-release-unsigned.aab
 
 ANDROID_KEYSTORE_PASSWORD?=streamplace
 ANDROID_KEYSTORE_ALIAS?=alias_name
@@ -630,22 +621,16 @@ link-test-windows:
 all:
 	bash hack/all.sh
 
-# ATProto publishing is separate from `release` (the lerna version-cut target).
-# VERSION= (or RELEASE_VERSION=) overrides the version across every producer.
-# RELEASE_ARTIFACTS defaults to bin; RELEASE_DRY_RUN=1 previews without PDS auth.
-.PHONY: release-atproto publish-atproto ci-release-atproto ci-check-release-atproto
+# ATProto publishing + Jumbotron local sign/release workflow.
+.PHONY: release-atproto publish-atproto jumbotron-release
 release-atproto:
 	bash hack/release-atproto.sh build
 
 publish-atproto:
 	bash hack/release-atproto.sh publish
 
-ci-release-atproto:
-	bash hack/release-atproto.sh ci
-
-ci-check-release-atproto:
-	@files="$$($(MAKE) --silent --no-print-directory ci-upload-release-package LIST_PACKAGE_FILES=1 VERSION=v0.0.0)" \
-	&& printf '%s\n' "$$files" | node hack/release-atproto.mjs check "" v0.0.0
+jumbotron-release:
+	bash hack/jumbotron-release.sh
 
 # Split build/sign workflow: build the macOS inputs here, sign them wherever
 # the Developer ID certificate lives, then publish from bin/.
@@ -657,40 +642,6 @@ build-signable:
 .PHONY: sign
 sign:
 	bash hack/sign-release.sh "$(SIGN_INPUT)"
-
-.PHONY: ci
-ci: version install app node-all-platforms ci-upload-node
-
-
-# The darwin binaries are cross-compiled by build-darwin-* and downloaded here.
-# The Electron app is packaged and signed on Linux by the Forge postPackage
-# hook (hack/rcodesign-app.sh); no macOS keychain or util/mac-codesign.sh is
-# involved. The self-test only runs when this target is invoked on macOS, since
-# a darwin binary cannot execute on the Linux builder.
-.PHONY: ci-desktop-darwin
-ci-desktop-darwin: version install
-	for arch in amd64 arm64; do \
-		curl -v --fail-with-body -O "$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/streamplace-$(VERSION)-darwin-$$arch.tar.gz" || exit 1 \
-		&& tar -xzvf streamplace-$(VERSION)-darwin-$$arch.tar.gz \
-		&& if [ "$$(uname -s)" = "Darwin" ]; then \
-			./streamplace --version \
-			&& ./streamplace self-test; \
-		fi \
-		&& mkdir -p build-darwin-$$arch \
-		&& mv ./streamplace ./build-darwin-$$arch/streamplace \
-		&& $(MAKE) ci-download-file download_file=obs-streamplace-$(VERSION)-darwin-$$arch.tar.gz; \
-	done \
-	&& $(MAKE) desktop-darwin
-	$(MAKE) ci-upload-desktop-darwin
-
-.PHONY: ci-upload-desktop-darwin
-ci-upload-desktop-darwin:
-	for arch in amd64 arm64; do \
-		export file=streamplace-desktop-$(VERSION)-darwin-$$arch.zip \
-		&& $(MAKE) ci-upload-file upload_file=$$file \
-		&& export file=streamplace-desktop-$(VERSION)-darwin-$$arch.dmg \
-		&& $(MAKE) ci-upload-file upload_file=$$file; \
-	done
 
 .PHONY: ci-test
 ci-test: app
@@ -950,7 +901,7 @@ link-ffmpeg:
 
 .PHONY: docker
 docker:
-	docker build -f docker/local.Dockerfile -t dist.stream.place/streamplace/streamplace:local .
+	docker build -f docker/local.Dockerfile -t ghcr.io/streamplace/streamplace:local .
 
 .PHONY: docker-build
 docker-build: docker-build-builder docker-build-in-container
@@ -962,7 +913,7 @@ DOCKER_BUILD_OPTS?=
 BUILDER_TARGET?=builder
 .PHONY: docker-build-builder
 docker-build-builder:
-	podman build --target=$(BUILDER_TARGET) --os=linux --arch=amd64 -f docker/build.Dockerfile -t dist.stream.place/streamplace/streamplace:$(BUILDER_TARGET) $(DOCKER_BUILD_OPTS) .
+	podman build --target=$(BUILDER_TARGET) --os=linux --arch=amd64 -f docker/build.Dockerfile -t ghcr.io/streamplace/streamplace:$(BUILDER_TARGET) $(DOCKER_BUILD_OPTS) .
 
 .PHONY: precommit
 precommit: dockerfile-hash-precommit
@@ -997,7 +948,7 @@ golangci-lint-container: docker-build-builder
 # runs a command in the build container, building if necessary
 IN_CONTAINER_CMD?=echo 'usage: make in-container IN_CONTAINER_CMD=\"<command>\"'
 DOCKER_BIN?=podman
-DOCKER_REF?=dist.stream.place/streamplace/streamplace:$(BUILDER_TARGET)
+DOCKER_REF?=ghcr.io/streamplace/streamplace:$(BUILDER_TARGET)
 DOCKER_OPTS?=
 DOCKER_PWD_MOUNT_PATH?=$$(pwd)
 .PHONY: in-container
@@ -1022,18 +973,9 @@ release: install
 	$(MAKE) lexicons
 	pnpm run release
 
-.PHONY: ci-release
-ci-release:
-	go install gitlab.com/gitlab-org/release-cli/cmd/release-cli
-	go run ./pkg/config/git/git.go -release -o release.yml
-	release-cli create-from-file --file release.yml
-
 .PHONY: homebrew
 homebrew:
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-amd64.tar.gz
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-arm64.tar.gz
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-darwin-amd64.tar.gz
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-darwin-arm64.tar.gz
+	rm -rf /tmp/homebrew-streamplace
 	git clone git@github.com:streamplace/homebrew-streamplace.git /tmp/homebrew-streamplace
 	go run ./pkg/config/git/git.go -homebrew -o /tmp/homebrew-streamplace/Formula/streamplace.rb
 
@@ -1047,7 +989,6 @@ ci-homebrew:
 	  UserKnownHostsFile=/dev/null" > ~/.ssh/config
 	echo "$$CI_HOMEBREW_KEY_BASE64" | base64 -d > ~/.ssh/id_ed25519
 	chmod 600 ~/.ssh/id_ed25519
-
 	chmod 600 ~/.ssh/config
 	$(MAKE) homebrew
 	cd /tmp/homebrew-streamplace \
@@ -1113,122 +1054,10 @@ deb-release:
 
 .PHONY: ci-deb-release
 ci-deb-release:
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-amd64.deb
-	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-arm64.deb
-	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-amd64.deb
-	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-arm64.deb
 	echo $$CI_SIGNING_KEY_BASE64 | base64 -d | gpg --import
 	gpg --armor --export | gpg --no-default-keyring --keyring trustedkeys.gpg --import
 	echo '{"S3PublishEndpoints":{"streamplace-releases":{"region":"'$$S3_REGION'","bucket":"'$$S3_BUCKET_NAME'","endpoint":"'$$S3_ENDPOINT'","acl":"public-read","prefix":"debian"}}}' > ~/.aptly.conf
 	$(MAKE) deb-release
-
-#    _____ _____
-#   / ____|_   _|
-#  | |      | |
-#  | |      | |
-#  | |____ _| |_
-#   \_____|_____|
-
-# mostly "do a thing and then gitlab upload the artifact"
-
-.PHONY: ci-upload
-ci-upload: ci-upload-node ci-upload-android
-
-.PHONY: ci-upload-release-package
-ci-upload-release-package: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)) \
-	ci-upload-android-debug ci-upload-android-release ci-upload-desktop-darwin
-
-.PHONY: $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS))
-$(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)): ci-upload-release-node-%: ci-upload-node-% ci-upload-obs-plugin-%
-
-.PHONY: ci-upload-node-linux-amd64
-ci-upload-node-linux-amd64:
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.tar.gz \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.deb \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.deb
-
-.PHONY: ci-upload-node-linux-arm64
-ci-upload-node-linux-arm64:
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.tar.gz \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.deb \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.deb
-
-.PHONY: ci-upload-node-darwin-arm64
-ci-upload-node-darwin-arm64:
-	export file=streamplace-$(VERSION)-darwin-arm64.tar.gz \
-	&& $(MAKE) ci-upload-file upload_file=$$file;
-
-.PHONY: ci-upload-node-darwin-amd64
-ci-upload-node-darwin-amd64:
-	export file=streamplace-$(VERSION)-darwin-amd64.tar.gz \
-	&& $(MAKE) ci-upload-file upload_file=$$file;
-
-.PHONY: ci-upload-node-windows-amd64
-ci-upload-node-windows-amd64:
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-windows-amd64.zip \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.exe \
-	&& sum=$(if $(filter 1,$(LIST_PACKAGE_FILES)),0000000000000000000000000000000000000000,$$(cat bin/streamplace-desktop-$(VERSION)-windows-amd64.nupkg.sha1)) \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-windows-amd64.$$sum.nupkg
-
-.PHONY: ci-upload-node-macos
-ci-upload-node-macos: node-all-platforms-macos
-	for GOOS in darwin; do \
-		for GOARCH in amd64 arm64; do \
-			export file=streamplace-$(VERSION)-$$GOOS-$$GOARCH.tar.gz \
-			&& $(MAKE) ci-upload-file upload_file=$$file; \
-			export file=streamplace-desktop-$(VERSION)-$$GOOS-$$GOARCH.dmg \
-			&& $(MAKE) ci-upload-file upload_file=$$file; \
-			export file=streamplace-desktop-$(VERSION)-$$GOOS-$$GOARCH.zip \
-			&& $(MAKE) ci-upload-file upload_file=$$file; \
-		done \
-	done;
-
-.PHONY: ci-upload-android
-ci-upload-android: android
-	$(MAKE) ci-upload-android-debug \
-	&& $(MAKE) ci-upload-android-release
-
-.PHONY: ci-upload-android-debug
-ci-upload-android-debug:
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-android-debug.apk \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-android-debug.aab
-
-.PHONY: ci-upload-android-release
-ci-upload-android-release:
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-android-release.apk \
-	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-android-release.aab
-
-.PHONY: ci-upload-ios
-ci-upload-ios: ios
-	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-ios-release.xcarchive.tar.gz
-
-.PHONY: $(addprefix ci-upload-obs-plugin-,$(OBS_PLUGIN_TARGETS))
-$(addprefix ci-upload-obs-plugin-,$(OBS_PLUGIN_TARGETS)): ci-upload-obs-plugin-%:
-	$(MAKE) ci-upload-file upload_file=obs-streamplace-$(VERSION)-$*.$(if $(findstring windows,$*),zip,tar.gz)
-
-upload_file?=""
-.PHONY: ci-upload-file
-ci-upload-file:
-ifeq ($(LIST_PACKAGE_FILES),1)
-	@printf '%s\n' "$(upload_file)"
-else
-	curl \
-		--fail-with-body \
-		--header "JOB-TOKEN: $$CI_JOB_TOKEN" \
-		--upload-file bin/$(upload_file) \
-		"$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/$(upload_file)";
-endif
-
-download_file?=""
-.PHONY: ci-download-file
-ci-download-file:
-	curl \
-		--fail-with-body --create-dirs \
-		--header "JOB-TOKEN: $$CI_JOB_TOKEN" \
-		-o bin/$(download_file) \
-		"$$CI_API_V4_URL/projects/$$CI_PROJECT_ID/packages/generic/$(BRANCH)/$(VERSION)/$(download_file)";
 
 .PHONY: c2pa-types
 c2pa-types:

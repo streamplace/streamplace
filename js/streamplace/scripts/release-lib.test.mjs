@@ -185,7 +185,7 @@ describe("validation", () => {
 describe("planRelease", () => {
   const source = {
     $type: "software.release.defs#gitRevision",
-    repository: "https://git.stream.place/streamplace/streamplace.git",
+    repository: "https://knotless.dev/stream.place/streamplace.git",
     commit: { algorithm: "sha1", digest: COMMIT },
   };
   const file = (project, fileName, n) => ({
@@ -193,6 +193,7 @@ describe("planRelease", () => {
     fileName,
     path: fileName,
     size: n,
+    sha256: createHash("sha256").update(fileName).digest("hex"),
     cid: cidOf(fileName),
     mimeType: "application/octet-stream",
     target: { os: "linux", architectures: ["amd64"] },
@@ -226,14 +227,14 @@ describe("planRelease", () => {
   const apply = ({ writes }) => {
     const existing = empty();
     for (const w of writes) {
-      const name = w.value.name ?? w.value.project?.split("/").at(-1);
+      const projectName = w.value.project?.split("/").at(-1);
       if (w.collection === "software.release.project") {
         existing.projects[w.rkey] = w.value;
       } else if (w.collection === "software.release.channel") {
-        existing.channels[name] = w.value;
+        existing.channels[projectName] = w.value;
       } else if (w.collection === "software.release.version") {
         const manifest = writes.find((m) => m.uri === w.value.manifest.uri);
-        existing.versions[name] = {
+        existing.versions[projectName] = {
           record: w.value,
           cid: w.cid,
           manifest: { record: manifest.value, cid: manifest.cid },
@@ -320,14 +321,14 @@ describe("planRelease", () => {
     });
     assert.deepEqual(
       next.writes.filter((w) => w.action === "update").map((w) => w.rkey),
-      PROJECTS.map((p) => `${p}.latest`),
+      PROJECTS.map((p) => `${p}:latest`),
     );
 
     const noChannel = { ...published, channels: {} };
     const restored = run(noChannel);
     assert.deepEqual(
       restored.writes.map((w) => `${w.action} ${w.rkey}`),
-      PROJECTS.map((p) => `create ${p}.latest`),
+      PROJECTS.map((p) => `create ${p}:latest`),
     );
     assert.equal(
       restored.writes[0].value.version.cid,
@@ -342,5 +343,32 @@ describe("planRelease", () => {
       parent: undefined,
     };
     assert.throws(() => run(existing), /project record/);
+  });
+
+  it("publishes site.standard.document changelog and dev.knotless.release together", () => {
+    const plan = run(empty(), {
+      notes: "### Fixed\n\n- terse fix",
+      knotlessRepoKey: "3n5oeg3bdxmxc",
+      publishedAt: "2026-12-27T00:00:00.000Z",
+    });
+    const pub = plan.writes.find(
+      (w) => w.collection === "site.standard.publication",
+    );
+    const doc = plan.writes.find(
+      (w) => w.collection === "site.standard.document",
+    );
+    assert.ok(pub);
+    assert.ok(doc);
+    assert.equal(doc.value.textContent, "### Fixed\n\n- terse fix");
+    const ver = plan.writes.find(
+      (w) => w.collection === "software.release.version",
+    );
+    assert.equal(ver.value.changelog, doc.uri);
+    const kReleases = plan.writes.filter(
+      (w) => w.collection === "dev.knotless.release",
+    );
+    assert.equal(kReleases.length, 2);
+    assert.equal(kReleases[0].value.version, "1.2.3");
+    assert.equal(kReleases[0].value.notes, "### Fixed\n\n- terse fix");
   });
 });

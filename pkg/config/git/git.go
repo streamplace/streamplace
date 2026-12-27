@@ -9,8 +9,8 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"net/url"
 	"os"
-	"sort"
 	"strings"
 	"text/template"
 
@@ -41,35 +41,84 @@ export const buildTime = "%d";
 export const uuid = "%s";
 `
 
-func gitlabURL() string {
-	CI_API_V4_URL := os.Getenv("CI_API_V4_URL") //nolint:all
-	CIProjectID := os.Getenv("CI_PROJECT_ID")
-	CI_API_V4_URL = strings.Replace(CI_API_V4_URL, "https://git.stream.place", "https://git-cloudflare.stream.place", 1)
-	return fmt.Sprintf("%s/projects/%s", CI_API_V4_URL, CIProjectID)
-}
-
-func gitlab(suffix string, dest any) {
-	u := fmt.Sprintf("%s%s", gitlabURL(), suffix)
-
-	req, err := http.Get(u)
-	if err != nil {
-		panic(err)
+func releasePDS() string {
+	if v := os.Getenv("SP_RELEASE_PDS"); v != "" {
+		return strings.TrimRight(v, "/")
 	}
-	if err := json.NewDecoder(req.Body).Decode(dest); err != nil {
-		panic(err)
+	return "https://streamplace.com"
+}
+
+func releaseDID() string {
+	if v := os.Getenv("SP_RELEASE_DID"); v != "" {
+		return v
 	}
+	return "did:plc:rbvrr34edl5ddpuwcubjiost"
 }
 
-func gitlabList(suffix string) []map[string]any {
-	var result []map[string]any
-	gitlab(suffix, &result)
-	return result
-}
+func fetchReleaseBlobURLs(version string) (map[string]string, error) {
+	pds := releasePDS()
+	did := releaseDID()
+	getRec := func(repo, col, rkey string, dst any) error {
+		q := url.Values{}
+		q.Set("repo", repo)
+		q.Set("collection", col)
+		q.Set("rkey", rkey)
+		resp, err := http.Get(fmt.Sprintf("%s/xrpc/com.atproto.repo.getRecord?%s", pds, q.Encode()))
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("getRecord %s/%s: HTTP %d", col, rkey, resp.StatusCode)
+		}
+		var env struct {
+			Value json.RawMessage `json:"value"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil {
+			return err
+		}
+		return json.Unmarshal(env.Value, dst)
+	}
 
-func gitlabDict(suffix string) map[string]any {
-	var result map[string]any
-	gitlab(suffix, &result)
-	return result
+	var ver struct {
+		Manifest struct {
+			URI string `json:"uri"`
+		} `json:"manifest"`
+	}
+	if err := getRec(did, "software.release.version", "streamplace:"+version, &ver); err != nil {
+		return nil, err
+	}
+	parts := strings.Split(strings.TrimPrefix(ver.Manifest.URI, "at://"), "/")
+	if len(parts) != 3 {
+		return nil, fmt.Errorf("invalid manifest URI: %s", ver.Manifest.URI)
+	}
+	var mani struct {
+		Artifacts []struct {
+			Type     string `json:"$type"`
+			FileName string `json:"fileName"`
+			URL      string `json:"url"`
+			Blob     *struct {
+				Ref struct {
+					Link string `json:"$link"`
+				} `json:"ref"`
+			} `json:"blob"`
+		} `json:"artifacts"`
+	}
+	if err := getRec(parts[0], parts[1], parts[2], &mani); err != nil {
+		return nil, err
+	}
+	urls := map[string]string{}
+	for _, art := range mani.Artifacts {
+		if art.Type == "software.release.defs#blobArtifact" && art.Blob != nil && art.Blob.Ref.Link != "" {
+			q := url.Values{}
+			q.Set("did", parts[0])
+			q.Set("cid", art.Blob.Ref.Link)
+			urls[art.FileName] = fmt.Sprintf("%s/xrpc/com.atproto.sync.getBlob?%s", pds, q.Encode())
+		} else if art.Type == "software.release.defs#httpArtifact" && art.URL != "" {
+			urls[art.FileName] = art.URL
+		}
+	}
+	return urls, nil
 }
 
 func makeGit() error {
@@ -77,7 +126,6 @@ func makeGit() error {
 	version := flag.Bool("v", false, "just print version")
 	env := flag.Bool("env", false, "print a bunch of useful environment variables")
 	doBranch := flag.Bool("branch", false, "print branch")
-	doRelease := flag.Bool("release", false, "print release json file")
 	javascript := flag.Bool("js", false, "print code in javascript format")
 	homebrew := flag.Bool("homebrew", false, "print homebrew formula")
 
@@ -100,7 +148,6 @@ func makeGit() error {
 		return err
 	}
 
-	// ... retrieving the HEAD reference
 	ref, err := r.Head()
 	if err != nil {
 		return err
@@ -131,54 +178,7 @@ func makeGit() error {
 		out = branch()
 	} else if *env {
 		StreamplaceBranch := branch()
-		outMap := map[string]string{}
-		outMap["STREAMPLACE_BRANCH"] = StreamplaceBranch
-		outMap["STREAMPLACE_VERSION"] = desc
-		outMap["STREAMPLACE_BRANCH"] = StreamplaceBranch
-		for _, arch := range []string{"amd64", "arm64"} {
-			k := fmt.Sprintf("STREAMPLACE_URL_LINUX_%s", strings.ToUpper(arch))
-			v := fmt.Sprintf("%s/packages/generic/%s/%s/streamplace-%s-linux-%s.tar.gz", gitlabURL(), StreamplaceBranch, desc, desc, arch)
-			outMap[k] = v
-			macK := fmt.Sprintf("STREAMPLACE_URL_DARWIN_%s", strings.ToUpper(arch))
-			macV := fmt.Sprintf("%s/packages/generic/%s/%s/streamplace-%s-darwin-%s.zip", gitlabURL(), StreamplaceBranch, desc, desc, arch)
-			outMap[macK] = macV
-		}
-		outMap["STREAMPLACE_DESKTOP_URL_WINDOWS_AMD64"] = fmt.Sprintf("%s/packages/generic/%s/%s/streamplace-desktop-%s-windows-amd64.exe", gitlabURL(), StreamplaceBranch, desc, desc)
-		for k, v := range outMap {
-			out = out + fmt.Sprintf("%s=%s\n", k, v)
-		}
-	} else if *doRelease {
-		outMap := map[string]any{}
-		outMap["name"] = desc
-		outMap["tag-name"] = desc
-		pkgs := gitlabList(fmt.Sprintf("/packages?order_by=created_at&sort=desc&package_name=%s", branch()))
-		id := pkgs[0]["id"].(float64)
-		pkgFiles := gitlabList(fmt.Sprintf("/packages/%d/package_files", int(id)))
-		outFiles := []string{}
-		sort.Slice(pkgFiles, func(i, j int) bool {
-			s1 := pkgFiles[i]["file_name"].(string)
-			s2 := pkgFiles[j]["file_name"].(string)
-			return s1 < s2
-		})
-		for _, file := range pkgFiles {
-			fileJSON := map[string]string{
-				"name": file["file_name"].(string),
-				"url":  fmt.Sprintf("%s/packages/generic/%s/%s/%s", gitlabURL(), branch(), desc, file["file_name"].(string)),
-			}
-			bs, err := json.Marshal(fileJSON)
-			if err != nil {
-				return err
-			}
-			outFiles = append(outFiles, string(bs))
-		}
-		outMap["assets-link"] = outFiles
-		changelog := gitlabDict(fmt.Sprintf("/repository/changelog?version=%s", desc))
-		outMap["description"] = changelog["notes"]
-		bs, err := json.MarshalIndent(outMap, "", "  ")
-		if err != nil {
-			return err
-		}
-		out = string(bs)
+		out = fmt.Sprintf("STREAMPLACE_BRANCH=%s\nSTREAMPLACE_VERSION=%s\n", StreamplaceBranch, desc)
 	} else if *javascript {
 		out = fmt.Sprintf(tmplJS, desc, ts, u)
 	} else if *homebrew {
@@ -189,12 +189,26 @@ func makeGit() error {
 		linuxAmd64File := fmt.Sprintf("streamplace-%s-linux-amd64.tar.gz", desc)
 		linuxArm64File := fmt.Sprintf("streamplace-%s-linux-arm64.tar.gz", desc)
 
+		urls, err := fetchReleaseBlobURLs(desc)
+		if err != nil {
+			return fmt.Errorf("failed to resolve ATProto release URLs for %s: %w", desc, err)
+		}
+		for _, f := range []string{darwinArm64File, darwinAmd64File, linuxArm64File, linuxAmd64File} {
+			if urls[f] == "" {
+				return fmt.Errorf("missing %s in published ATProto release %s", f, desc)
+			}
+		}
+
 		err = homebrewTmpl.Execute(&bs, Homebrew{
-			Version:     versionNoV,
-			DarwinArm64: getHash(darwinArm64File),
-			DarwinAmd64: getHash(darwinAmd64File),
-			LinuxArm64:  getHash(linuxArm64File),
-			LinuxAmd64:  getHash(linuxAmd64File),
+			Version:        versionNoV,
+			DarwinArm64:    getHash(darwinArm64File),
+			DarwinArm64URL: urls[darwinArm64File],
+			DarwinAmd64:    getHash(darwinAmd64File),
+			DarwinAmd64URL: urls[darwinAmd64File],
+			LinuxArm64:     getHash(linuxArm64File),
+			LinuxArm64URL:  urls[linuxArm64File],
+			LinuxAmd64:     getHash(linuxAmd64File),
+			LinuxAmd64URL:  urls[linuxAmd64File],
 		})
 		if err != nil {
 			return err
@@ -223,7 +237,7 @@ func getHash(fileName string) string {
 	defer f.Close()
 
 	h := sha256.New()
-	buf := make([]byte, 1024*1024) // 1MB buffer
+	buf := make([]byte, 1024*1024)
 
 	for {
 		n, err := f.Read(buf)
@@ -244,26 +258,27 @@ func getHash(fileName string) string {
 }
 
 func branch() string {
-	CICommitTag := os.Getenv("CI_COMMIT_TAG")
-	CICommitBranch := os.Getenv("CI_COMMIT_BRANCH")
-	if CICommitTag != "" {
+	if tag := os.Getenv("CI_COMMIT_TAG"); tag != "" {
 		return "latest"
-	} else if CICommitBranch != "" {
-		return strings.ReplaceAll(CICommitBranch, "/", "-")
-	} else {
-		panic("CI_COMMIT_TAG and CI_COMMIT_BRANCH undefined, can't get branch")
 	}
+	if br := os.Getenv("CI_COMMIT_BRANCH"); br != "" {
+		return strings.ReplaceAll(br, "/", "-")
+	}
+	if ref := os.Getenv("GITHUB_REF_NAME"); ref != "" {
+		if os.Getenv("GITHUB_REF_TYPE") == "tag" {
+			return "latest"
+		}
+		return strings.ReplaceAll(ref, "/", "-")
+	}
+	return "next"
 }
 
-// Git struct wrapps Repository class from go-git to add a tag map used to perform queries when describing.
+// Git wraps Repository to add a tag map for Describe.
 type Git struct {
 	TagsMap map[plumbing.Hash]*plumbing.Reference
 	*git.Repository
 }
 
-// PlainOpen opens a git repository from the given path. It detects if the
-// repository is bare or a normal one. If the path doesn't contain a valid
-// repository ErrRepositoryNotExists is returned
 func PlainOpen(path string) (*Git, error) {
 	r, err := git.PlainOpenWithOptions(path, &git.PlainOpenOptions{DetectDotGit: true})
 	return &Git{
@@ -278,7 +293,7 @@ func (g *Git) getTagMap() error {
 		return err
 	}
 
-	err = tags.ForEach(func(t *plumbing.Reference) error {
+	return tags.ForEach(func(t *plumbing.Reference) error {
 		h, err := g.ResolveRevision(plumbing.Revision(t.Name()))
 		if err != nil {
 			return err
@@ -286,32 +301,24 @@ func (g *Git) getTagMap() error {
 		g.TagsMap[*h] = t
 		return nil
 	})
-
-	return err
 }
 
-// Describe the reference as 'git describe --tags' will do
 func (g *Git) Describe(reference *plumbing.Reference) (string, error) {
 	if os.Getenv("STREAMPLACE_VERSION_OVERRIDE") != "" {
 		return os.Getenv("STREAMPLACE_VERSION_OVERRIDE"), nil
 	}
 
-	// Fetch the reference log
 	cIter, err := g.Log(&git.LogOptions{
-		// From:  reference.Hash(),
 		Order: git.LogOrderCommitterTime,
 	})
 	if err != nil {
 		return "", err
 	}
 
-	// Build the tag map
-	err = g.getTagMap()
-	if err != nil {
+	if err := g.getTagMap(); err != nil {
 		return "", err
 	}
 
-	// Search the tag
 	var tag *plumbing.Reference
 	var count int
 	err = cIter.ForEach(func(c *object.Commit) error {
@@ -330,22 +337,25 @@ func (g *Git) Describe(reference *plumbing.Reference) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if count == 0 && os.Getenv("CI_COMMIT_TAG") != "" {
+	if count == 0 && (os.Getenv("CI_COMMIT_TAG") != "" || os.Getenv("GITHUB_REF_TYPE") == "tag") {
 		return fmt.Sprint(tag.Name().Short()), nil
-	} else {
-		return fmt.Sprintf("%s-%s",
-			tag.Name().Short(),
-			head.Hash().String()[0:8],
-		), nil
 	}
+	return fmt.Sprintf("%s-%s",
+		tag.Name().Short(),
+		head.Hash().String()[0:8],
+	), nil
 }
 
 type Homebrew struct {
-	Version     string
-	DarwinArm64 string
-	DarwinAmd64 string
-	LinuxArm64  string
-	LinuxAmd64  string
+	Version        string
+	DarwinArm64    string
+	DarwinArm64URL string
+	DarwinAmd64    string
+	DarwinAmd64URL string
+	LinuxArm64     string
+	LinuxArm64URL  string
+	LinuxAmd64     string
+	LinuxAmd64URL  string
 }
 
 var homebrewTmpl = template.Must(template.New("homebrew").Parse(`
@@ -357,24 +367,24 @@ class Streamplace < Formula
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://git-cloudflare.stream.place/api/v4/projects/1/packages/generic/latest/v{{.Version}}/streamplace-v{{.Version}}-darwin-arm64.tar.gz"
+      url "{{.DarwinArm64URL}}"
       sha256 "{{.DarwinArm64}}"
     end
 
     if Hardware::CPU.intel?
-      url "https://git-cloudflare.stream.place/api/v4/projects/1/packages/generic/latest/v{{.Version}}/streamplace-v{{.Version}}-darwin-amd64.tar.gz"
+      url "{{.DarwinAmd64URL}}"
       sha256 "{{.DarwinAmd64}}"
     end
   end
 
   on_linux do
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://git-cloudflare.stream.place/api/v4/projects/1/packages/generic/latest/v{{.Version}}/streamplace-v{{.Version}}-linux-arm64.tar.gz"
+      url "{{.LinuxArm64URL}}"
       sha256 "{{.LinuxArm64}}"
     end
 
     if Hardware::CPU.intel?
-      url "https://git-cloudflare.stream.place/api/v4/projects/1/packages/generic/latest/v{{.Version}}/streamplace-v{{.Version}}-linux-amd64.tar.gz"
+      url "{{.LinuxAmd64URL}}"
       sha256 "{{.LinuxAmd64}}"
     end
   end

@@ -5,6 +5,20 @@ on:
   push:
     branches:
       - next
+  workflow_dispatch:
+    inputs:
+      knotless_ref:
+        description: "Knotless ref (e.g. refs/heads/next)"
+        required: false
+      knotless_sha:
+        description: "Knotless commit SHA"
+        required: false
+      knotless_pull:
+        description: "Knotless pull AT-URI (optional)"
+        required: false
+      knotless_base:
+        description: "Knotless base commit SHA (optional)"
+        required: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -77,11 +91,11 @@ jobs:
         with:
           node-version: 26.13.0
 
-      - name: Validate release upload filenames
+      - name: Validate release scripts and changelog tooling
         run: |
           npm install -g corepack@latest && corepack enable
           pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
-          make ci-check-release-atproto
+          node --test js/streamplace/scripts/changelog.test.mjs js/streamplace/scripts/knotless-lib.test.mjs js/streamplace/scripts/ci-artifacts.test.mjs js/streamplace/scripts/release-lib.test.mjs
 
   # Build the Linux node + OBS plugin first and upload them immediately so
   # e2e-web, e2e-desktop, android-e2e, and linux-amd64 (Go tests + lint) all
@@ -1185,3 +1199,65 @@ jobs:
           path: ${{ runner.temp }}/safari-chat/
           retention-days: 7
           if-no-files-found: ignore
+
+  # Reports aggregate GitHub Actions CI status back to Knotless as a
+  # dev.knotless.check record so Knotless commits/PRs remain the source of truth.
+  report-knotless:
+    name: report status to Knotless
+    needs:
+      - plan
+      - plan-tests
+      - release-package
+      - linux-build
+      - linux-amd64
+      - android
+      - linux
+      - e2e-web
+      - bench-vod
+      - e2e-desktop
+      - android-e2e
+      - darwin-arm64
+      - darwin-amd64
+      - ios
+      - e2e-safari-ios
+    if: always() && secrets.SP_CI_PASSWORD != ''
+    runs-on: ubuntu-latest
+    env:
+      SP_CI_PDS: ${{ secrets.SP_CI_PDS }}
+      SP_CI_IDENTIFIER: ${{ secrets.SP_CI_IDENTIFIER }}
+      SP_CI_PASSWORD: ${{ secrets.SP_CI_PASSWORD }}
+      NEEDS_JSON: ${{ toJson(needs) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+      - name: Publish dev.knotless.check
+        run: |
+          set -euo pipefail
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+          eval "$(node -e '
+            const needs = JSON.parse(process.env.NEEDS_JSON);
+            const entries = Object.entries(needs).map(([k, v]) => `${k}: ${v.result}`);
+            const failed = Object.values(needs).some((v) => v.result === "failure");
+            const cancelled = !failed && Object.values(needs).some((v) => v.result === "cancelled");
+            const status = failed ? "failure" : cancelled ? "cancelled" : "success";
+            console.log(`STATUS=${status}`);
+            console.log(`SUMMARY=${JSON.stringify(entries.join("\n"))}`);
+          ')"
+          ARGS=(
+            --workflow github-ci
+            --status "$STATUS"
+            --ref "${{ inputs.knotless_ref || github.ref }}"
+            --commit "${{ inputs.knotless_sha || github.event.pull_request.head.sha || github.sha }}"
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            --log-text "$SUMMARY"
+          )
+          if [ -n "${{ inputs.knotless_pull }}" ]; then
+            ARGS+=(--pull "${{ inputs.knotless_pull }}")
+          fi
+          if [ -n "${{ inputs.knotless_base }}" ]; then
+            ARGS+=(--base-commit "${{ inputs.knotless_base }}")
+          fi
+          node js/streamplace/scripts/knotless-check.mjs "${ARGS[@]}"

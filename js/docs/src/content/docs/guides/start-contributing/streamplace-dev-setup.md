@@ -93,12 +93,12 @@ The Streamplace app will require a local Streamplace node to make any
 substantial changes, so you may want to start by following the Streamplace node
 section. However, if you're only working on front-end changes and you're having
 trouble building the node locally, you can
-[download a production release of Streamplace](https://git.stream.place/streamplace/streamplace/-/releases)
+[download a production release of Streamplace](https://knotless.dev/stream.place/streamplace)
 and configure it to forward to the dev server with a command like:
 
 ```shell
-curl -O https://git-cloudflare.stream.place/api/v4/projects/1/packages/generic/latest/VERSION/streamplace-VERSION-darwin-arm64.tar.gz
-tar -xzvf streamplace-VERSION-darwin-arm64.tar.gz
+curl -fL -o streamplace.tar.gz https://stream.place/dl/latest/streamplace-darwin-arm64.tar.gz
+tar -xzvf streamplace.tar.gz
 ./streamplace --dev-frontend-proxy=http://127.0.0.1:38081
 ```
 

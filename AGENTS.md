@@ -249,6 +249,22 @@ handlers, and `testify/require` in tests.
 
 ## Git and changes
 
+Streamplace's canonical Git repository lives on Knotless
+(`knotless://stream.place/streamplace`); GitHub is a mirror used for heavy CI
+builds and E2E suites.
+
+### Commits and changelogs
+
+Use Conventional Commits (`feat:`, `fix:`, `perf:`, `refactor:`, `chore:`,
+`docs:`, `ci:`, `test:`, `!` for breaking changes). `CHANGELOG.md` is generated
+from these commits by `js/streamplace/scripts/changelog.mjs` and published to
+both Knotless (`dev.knotless.release`) and `release.software`
+(`site.standard.document`).
+
+**Be very terse.** Every commit subject and changelog bullet must be a single
+short line (under ~72 chars) naming only the user-visible change. Do not write
+verbose LLM-style summaries, filler adjectives, or implementation narratives.
+
 Inspect the repository state before you make changes:
 
 ```sh

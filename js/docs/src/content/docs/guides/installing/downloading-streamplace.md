@@ -121,7 +121,8 @@ host networking. So that command would look something like:
 ## Download a binary
 
 Binaries for all platforms are available to download from
-[our GitLab server](https://git.stream.place/streamplace/streamplace/-/releases).
+[our Knotless repository](https://knotless.dev/stream.place/streamplace) or via
+`https://stream.place/dl/latest/<artifact>`.
 
 ## Single-user node with an upstream station
 

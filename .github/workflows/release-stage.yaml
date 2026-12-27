@@ -1,0 +1,472 @@
+name: release-stage
+
+# Triggered by Knotless on pushes to `next` (or manually).
+# 1. If `next` has commits since the latest vX.Y.Z tag and package versions have
+#    not been bumped yet, opens/updates a Knotless release PR (like release-plz).
+# 2. Once that PR is merged into `next` (package version > latest tag), builds
+#    all release targets UNSIGNED (zero signing keys in CI) and stages them as
+#    blobs in the dedicated CI ATProto repo on streamplace.com for local signing
+#    and publishing from Jumbotron.
+
+on:
+  push:
+    branches:
+      - next
+  workflow_dispatch:
+    inputs:
+      knotless_ref:
+        description: "Knotless ref (e.g. refs/heads/next)"
+        required: false
+        default: "refs/heads/next"
+      knotless_sha:
+        description: "Knotless commit SHA"
+        required: false
+      knotless_pull:
+        description: "Knotless pull AT-URI (optional)"
+        required: false
+      knotless_base:
+        description: "Knotless base commit SHA (optional)"
+        required: false
+      force_version:
+        description: "Force staging an explicit vX.Y.Z version"
+        required: false
+
+concurrency:
+  group: release-stage-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  SP_CI_PDS: ${{ secrets.SP_CI_PDS }}
+  SP_CI_IDENTIFIER: ${{ secrets.SP_CI_IDENTIFIER }}
+  SP_CI_PASSWORD: ${{ secrets.SP_CI_PASSWORD }}
+
+jobs:
+  release-pr:
+    name: release-pr
+    runs-on: ubuntu-latest
+    outputs:
+      ready_to_stage: ${{ steps.check.outputs.ready_to_stage }}
+      version: ${{ steps.check.outputs.version }}
+      commit: ${{ steps.check.outputs.commit }}
+      knotless_ref: ${{ steps.ctx.outputs.ref }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Knotless context
+        id: ctx
+        run: |
+          echo "ref=${{ inputs.knotless_ref || github.ref }}" >> "$GITHUB_OUTPUT"
+          echo "sha=${{ inputs.knotless_sha || github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Install release script dependencies
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+
+      - name: Install knotless CLI
+        run: |
+          curl -fsSL https://knotless.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check pending release or open/update Knotless release PR
+        id: check
+        run: |
+          set -euo pipefail
+          COMMIT="${{ steps.ctx.outputs.sha }}"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          if [ -n "${{ inputs.force_version }}" ]; then
+            echo "ready_to_stage=true" >> "$GITHUB_OUTPUT"
+            echo "version=${{ inputs.force_version }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OUT=$(node js/streamplace/scripts/release-pr.mjs)
+          echo "$OUT"
+          STATE=$(echo "$OUT" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).state)')
+          VERSION=$(echo "$OUT" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).version || "")')
+          if [ "$STATE" = "ready-to-stage" ]; then
+            echo "ready_to_stage=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready_to_stage=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Report release-pr check to Knotless
+        if: always() && secrets.SP_CI_PASSWORD != ''
+        run: |
+          STATUS="${{ job.status }}"
+          [ "$STATUS" = "success" ] || STATUS="failure"
+          node js/streamplace/scripts/knotless-check.mjs \
+            --workflow release-pr \
+            --status "$STATUS" \
+            --ref "${{ steps.ctx.outputs.ref }}" \
+            --commit "${{ steps.ctx.outputs.sha }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+  stage-linux:
+    name: stage (${{ matrix.target }})
+    needs: release-pr
+    if: needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-amd64, linux-arm64]
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache native and Go build artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/sp-ci
+          key:
+            sp-ci-${{ matrix.target }}-${{ hashFiles('subprojects/*.wrap',
+            'Cargo.lock', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            sp-ci-${{ matrix.target }}-${{ hashFiles('subprojects/*.wrap', 'Cargo.lock', 'go.sum') }}-
+            sp-ci-${{ matrix.target }}-
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build ${{ matrix.target }} deliverables
+        env:
+          STREAMPLACE_VERSION_OVERRIDE: ${{ needs.release-pr.outputs.version }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          CI_COMMIT_TAG: ${{ needs.release-pr.outputs.version }}
+        run: |
+          bash hack/ci-in-container.sh "make version && make ${{ matrix.target }} && make obs-plugin-${{ matrix.target }} && make desktop-${{ matrix.target }} && make pkg-${{ matrix.target }}"
+
+      - name: Upload staged artifacts to CI ATProto repo
+        env:
+          V: ${{ needs.release-pr.outputs.version }}
+          T: ${{ matrix.target }}
+        run: |
+          node js/streamplace/scripts/ci-artifacts.mjs upload \
+            --version "$V" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --target "$T" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "bin/streamplace-${V}-${T}.tar.gz" \
+            "bin/streamplace-${V}-${T}.deb" \
+            "bin/streamplace-desktop-${V}-${T}.AppImage" \
+            "bin/streamplace-desktop-${V}-${T}.deb"
+
+  stage-windows:
+    name: stage (windows-amd64)
+    needs: release-pr
+    if: needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build windows-amd64 deliverables
+        env:
+          STREAMPLACE_VERSION_OVERRIDE: ${{ needs.release-pr.outputs.version }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          CI_COMMIT_TAG: ${{ needs.release-pr.outputs.version }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y podman
+          sudo curl -fsSL -o /usr/bin/crun https://github.com/containers/crun/releases/download/1.30.1/crun-1.30.1-linux-amd64
+          sudo chmod +x /usr/bin/crun
+          IMAGE="ghcr.io/streamplace/streamplace:builder-$(sed -n 's/^[[:space:]]*DOCKERFILE_HASH:[[:space:]]*//p' .ci/dockerfile-hash.yaml | head -1)"
+          podman pull "$IMAGE"
+          podman run --rm -v "$PWD:/app" -w /app \
+            -e STREAMPLACE_VERSION_OVERRIDE="$VERSION" \
+            -e VERSION="$VERSION" \
+            -e CI_COMMIT_TAG="$VERSION" \
+            -e CI=true \
+            "$IMAGE" bash -c "make version && make windows-amd64 && make obs-plugin-windows-amd64 && make desktop-windows-amd64"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - name: Upload staged windows artifacts to CI ATProto repo
+        env:
+          V: ${{ needs.release-pr.outputs.version }}
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+          SUM=$(cat "bin/streamplace-desktop-${V}-windows-amd64.nupkg.sha1")
+          node js/streamplace/scripts/ci-artifacts.mjs upload \
+            --version "$V" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --target windows-amd64 \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "bin/streamplace-${V}-windows-amd64.zip" \
+            "bin/streamplace-desktop-${V}-windows-amd64.exe" \
+            "bin/streamplace-desktop-${V}-windows-amd64.${SUM}.nupkg" \
+            "bin/streamplace-desktop-${V}-windows-amd64.nupkg.sha1"
+
+  stage-darwin-unsigned:
+    name: stage (darwin unsigned sign-input)
+    needs: release-pr
+    if: needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build unsigned darwin sign-input tarball
+        env:
+          STREAMPLACE_VERSION_OVERRIDE: ${{ needs.release-pr.outputs.version }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          CI_COMMIT_TAG: ${{ needs.release-pr.outputs.version }}
+        run: |
+          bash hack/ci-in-container.sh "make build-signable"
+
+      - name: Upload unsigned sign-input tarball to CI ATProto repo
+        env:
+          V: ${{ needs.release-pr.outputs.version }}
+        run: |
+          node js/streamplace/scripts/ci-artifacts.mjs upload \
+            --version "$V" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --target darwin-sign-input \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "dist/streamplace-${V}-sign-input.tar.gz"
+
+  stage-android-unsigned:
+    name: stage (android unsigned)
+    needs: release-pr
+    if: needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Maximize build space
+        run: |
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-linux-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-linux-
+
+      - name: Cache Android SDK, NDK, and Gradle
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cache/sp-android-sdk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key:
+            android-gradle-x64-${{ hashFiles('js/app/package.json',
+            'js/app/app.config.ts', 'pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            android-gradle-x64-${{ hashFiles('js/app/package.json', 'js/app/app.config.ts', 'pnpm-lock.yaml') }}-
+            android-gradle-x64-
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build Android debug and unsigned release AAB
+        env:
+          STREAMPLACE_VERSION_OVERRIDE: ${{ needs.release-pr.outputs.version }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          CI_COMMIT_TAG: ${{ needs.release-pr.outputs.version }}
+          SP_PRODUCTION_RELEASE: "true"
+        run: |
+          bash hack/ci-in-container.sh "make version install && pnpm run app prebuild && make android-debug && make android-release-unsigned"
+
+      - name: Upload Android artifacts to CI ATProto repo
+        env:
+          V: ${{ needs.release-pr.outputs.version }}
+        run: |
+          node js/streamplace/scripts/ci-artifacts.mjs upload \
+            --version "$V" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --target android-unsigned \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "bin/streamplace-${V}-android-debug.apk" \
+            "bin/streamplace-${V}-android-debug.aab" \
+            "bin/streamplace-${V}-android-release-unsigned.aab"
+
+  stage-ios:
+    name: stage (ios unsigned archive)
+    needs: release-pr
+    if: needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.3"
+
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.6"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-darwin-arm64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-darwin-arm64-
+
+      - name: Build unsigned iOS release archive
+        env:
+          STREAMPLACE_VERSION_OVERRIDE: ${{ needs.release-pr.outputs.version }}
+          VERSION: ${{ needs.release-pr.outputs.version }}
+          CI_COMMIT_TAG: ${{ needs.release-pr.outputs.version }}
+          SP_PRODUCTION_RELEASE: "true"
+          NODE_OPTIONS: "--max_old_space_size=4096"
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store" --global
+          make version install app ios
+
+      - name: Upload iOS archive to CI ATProto repo
+        env:
+          V: ${{ needs.release-pr.outputs.version }}
+        run: |
+          node js/streamplace/scripts/ci-artifacts.mjs upload \
+            --version "$V" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --target ios \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            "bin/streamplace-${V}-ios-release.xcarchive.tar.gz"
+
+  report-staged:
+    name: report staged release to Knotless
+    needs:
+      - release-pr
+      - stage-linux
+      - stage-windows
+      - stage-darwin-unsigned
+      - stage-android-unsigned
+      - stage-ios
+    if: always() && needs.release-pr.outputs.ready_to_stage == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 26.13.0
+      - name: Report release-stage check to Knotless
+        if: secrets.SP_CI_PASSWORD != ''
+        env:
+          RESULTS: >-
+            ${{ needs.stage-linux.result }},${{ needs.stage-windows.result
+            }},${{ needs.stage-darwin-unsigned.result }},${{
+            needs.stage-android-unsigned.result }},${{ needs.stage-ios.result }}
+        run: |
+          npm install -g corepack@latest && corepack enable
+          pnpm install --filter streamplace --frozen-lockfile --ignore-scripts
+          STATUS="success"
+          MSG="Staged ${{ needs.release-pr.outputs.version }} (${{ needs.release-pr.outputs.commit }}). Sign & publish from Jumbotron: make jumbotron-release VERSION=${{ needs.release-pr.outputs.version }}"
+          if [ "$RESULTS" != "success,success,success,success,success" ]; then
+            STATUS="failure"
+            MSG="Staging failed ($RESULTS)"
+          fi
+          node js/streamplace/scripts/knotless-check.mjs \
+            --workflow release-stage \
+            --status "$STATUS" \
+            --ref "${{ needs.release-pr.outputs.knotless_ref }}" \
+            --commit "${{ needs.release-pr.outputs.commit }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --log-text "$MSG"
+          [ "$STATUS" = "success" ]

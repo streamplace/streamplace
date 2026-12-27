@@ -72,7 +72,8 @@ type CLI struct {
 	EthPassword                string
 	FirebaseServiceAccount     string
 	FirebaseServiceAccountFile string
-	GitLabURL                  string
+	ReleasePDS                 string
+	ReleaseDID                 string
 	HTTPAddr                   string
 	HTTPInternalAddr           string
 	HTTPSAddr                  string
@@ -471,11 +472,18 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Sources:     urfavecli.EnvVars("SP_FIREBASE_SERVICE_ACCOUNT_FILE"),
 			},
 			&urfavecli.StringFlag{
-				Name:        "gitlab-url",
-				Usage:       "gitlab url for generating download links",
-				Value:       "https://git.stream.place/api/v4/projects/1",
-				Destination: &cli.GitLabURL,
-				Sources:     urfavecli.EnvVars("SP_GITLAB_URL"),
+				Name:        "release-pds",
+				Usage:       "ATProto PDS URL used to resolve software.release.* download records",
+				Value:       "https://streamplace.com",
+				Destination: &cli.ReleasePDS,
+				Sources:     urfavecli.EnvVars("SP_RELEASE_PDS"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "release-did",
+				Usage:       "ATProto DID whose software.release.* records serve downloads",
+				Value:       "did:plc:rbvrr34edl5ddpuwcubjiost",
+				Destination: &cli.ReleaseDID,
+				Sources:     urfavecli.EnvVars("SP_RELEASE_DID"),
 			},
 			&urfavecli.StringFlag{
 				Name:        "eth-keystore-path",

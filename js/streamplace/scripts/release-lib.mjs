@@ -4,7 +4,7 @@
 import { schemas } from "@atproto/api";
 import { jsonToLex as nativeJsonToLex } from "@atproto/lex";
 import { encode } from "@atproto/lex-cbor";
-import { Lexicons, jsonToLex } from "@atproto/lexicon";
+import { jsonToLex, Lexicons } from "@atproto/lexicon";
 import { CID } from "multiformats/cid";
 import * as Digest from "multiformats/hashes/digest";
 import { createHash } from "node:crypto";
@@ -13,17 +13,26 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual as sameValue } from "node:util";
+import {
+  buildKnotlessReleaseRecord,
+  KNOTLESS_RELEASE,
+  releaseRkey,
+} from "./knotless-lib.mjs";
 import { readLexiconDocs } from "./lexicon-docs.mjs";
 
 export const DEFAULT_DID = "did:plc:rbvrr34edl5ddpuwcubjiost";
 export const DEFAULT_REPOSITORY =
-  "https://git.stream.place/streamplace/streamplace.git";
+  "https://knotless.dev/stream.place/streamplace.git";
 
 const NS = "software.release";
 export const PROJECT = `${NS}.project`;
 export const MANIFEST = `${NS}.manifest`;
 export const VERSION = `${NS}.version`;
 export const CHANNEL = `${NS}.channel`;
+export const STANDARD_PUBLICATION = "site.standard.publication";
+export const STANDARD_DOCUMENT = "site.standard.document";
+export const RELEASE_PUBLICATION_RKEY = "streamplace-releases";
+export { KNOTLESS_RELEASE };
 
 const BLOB_ARTIFACT = `${NS}.defs#blobArtifact`;
 const GIT_REVISION = `${NS}.defs#gitRevision`;
@@ -220,13 +229,14 @@ export async function buildInventory({ dir, version }) {
 
   const hashed = [];
   for (const { project, entry, path, rule } of files) {
-    const { size, cid } = await hashFile(path);
+    const { size, sha256, cid } = await hashFile(path);
     if (size === 0) throw new Error(`${entry} is empty`);
     hashed.push({
       project,
       fileName: entry,
       path,
       size,
+      sha256,
       cid,
       mimeType: rule.mimeType,
       target: rule.os
@@ -248,7 +258,7 @@ const RAW = 0x55;
 const DAG_CBOR = 0x71;
 const SHA2_256 = 0x12;
 
-/** Streams a file once, returning its size and blob CID (CIDv1, raw, sha-256). */
+/** Streams a file once, returning its size, hex SHA-256, and blob CID (CIDv1, raw, sha-256). */
 async function hashFile(path) {
   const hash = createHash("sha256");
   let size = 0;
@@ -256,9 +266,11 @@ async function hashFile(path) {
     hash.update(chunk);
     size += chunk.length;
   }
+  const digest = hash.digest();
   return {
     size,
-    cid: CID.createV1(RAW, Digest.create(SHA2_256, hash.digest())),
+    sha256: digest.toString("hex"),
+    cid: CID.createV1(RAW, Digest.create(SHA2_256, digest)),
   };
 }
 
@@ -320,8 +332,24 @@ const versionRecord = (did, name, version, manifest, changelog) => ({
 const channelRecord = (did, name, channel, versionRef) => ({
   $type: CHANNEL,
   project: atUri(did, PROJECT, name),
-  channel,
+  name: channel,
   version: versionRef,
+});
+
+const standardPublicationRecord = () => ({
+  $type: STANDARD_PUBLICATION,
+  url: "https://stream.place",
+  name: "Streamplace Releases",
+  description: "Release notes for Streamplace.",
+});
+
+const standardDocumentRecord = (did, version, notes, publishedAt) => ({
+  $type: STANDARD_DOCUMENT,
+  site: atUri(did, STANDARD_PUBLICATION, RELEASE_PUBLICATION_RKEY),
+  path: `/releases/${version}`,
+  title: `Streamplace ${version}`,
+  textContent: notes,
+  publishedAt,
 });
 
 // Strong references in one atomic write require canonical record CIDs up front.
@@ -455,6 +483,10 @@ export function planRelease({
   version,
   channel,
   changelog,
+  notes,
+  knotlessRepoKey,
+  knotlessCheck,
+  publishedAt = new Date().toISOString(),
   source,
   projects,
   blobs,
@@ -463,7 +495,7 @@ export function planRelease({
 }) {
   const writes = [];
   const created = [];
-  const notes = [];
+  const notesLog = [];
   const push = (action, collection, rkey, value) => {
     writes.push({
       action,
@@ -479,6 +511,30 @@ export function planRelease({
     validateRecord(value);
     return push(action, collection, rkey, value);
   };
+
+  // Publish terse release notes as a site.standard.document when provided.
+  let effectiveChangelog = changelog;
+  if (notes) {
+    if (!existing.publication) {
+      push(
+        "create",
+        STANDARD_PUBLICATION,
+        RELEASE_PUBLICATION_RKEY,
+        standardPublicationRecord(),
+      );
+    }
+    const docRkey = `streamplace-${version}`;
+    const docUri = atUri(did, STANDARD_DOCUMENT, docRkey);
+    if (!existing.changelogDoc) {
+      push(
+        "create",
+        STANDARD_DOCUMENT,
+        docRkey,
+        standardDocumentRecord(did, version, notes, publishedAt),
+      );
+    }
+    if (!effectiveChangelog) effectiveChangelog = docUri;
+  }
 
   for (const name of PROJECTS) {
     const want = projectRecord(did, name);
@@ -496,8 +552,8 @@ export function planRelease({
   }
 
   for (const { name, files } of projects) {
-    const versionKey = `${name}.${version}`;
-    const channelKey = `${name}.${channel}`;
+    const versionKey = `${name}:${version}`;
+    const channelKey = `${name}:${channel}`;
     const projectUri = atUri(did, PROJECT, name);
     const have = existing.versions[name];
     let versionRef;
@@ -510,9 +566,9 @@ export function planRelease({
       if (have.record.project !== projectUri) {
         problems.push(`version record belongs to ${have.record.project}`);
       }
-      if (changelog && have.record.changelog !== changelog) {
+      if (effectiveChangelog && have.record.changelog !== effectiveChangelog) {
         problems.push(
-          `changelog is ${have.record.changelog}, not ${changelog}`,
+          `changelog is ${have.record.changelog}, not ${effectiveChangelog}`,
         );
       }
       if (problems.length > 0) {
@@ -524,7 +580,9 @@ export function planRelease({
         uri: atUri(did, VERSION, versionKey),
         cid: have.cid,
       };
-      notes.push(`${versionKey} is already published with identical contents`);
+      notesLog.push(
+        `${versionKey} is already published with identical contents`,
+      );
     } else {
       const tid = newTid();
       const manifest = write(
@@ -549,19 +607,43 @@ export function planRelease({
           name,
           version,
           { uri: manifest.uri, cid: manifest.cid },
-          changelog,
+          effectiveChangelog,
         ),
       );
       versionRef = { uri: record.uri, cid: record.cid };
       created.push(name);
     }
 
+    // Mirror immutable release into Knotless reusing the exact same PDS blobs.
+    if (knotlessRepoKey) {
+      const kRkey = releaseRkey({
+        repoKey: knotlessRepoKey,
+        pkg: name,
+        version,
+      });
+      if (!existing.knotlessReleases?.[name]) {
+        const kRecord = buildKnotlessReleaseRecord({
+          repoKey: knotlessRepoKey,
+          pkg: name,
+          version,
+          commit: source.commit.digest,
+          check: knotlessCheck,
+          notes,
+          files: files.map((f) => ({
+            fileName: f.fileName,
+            size: f.size,
+            sha256: f.sha256,
+            blob: blobs.get(f.fileName),
+          })),
+          createdAt: publishedAt,
+        });
+        push("create", KNOTLESS_RELEASE, kRkey, kRecord);
+      }
+    }
+
     const channelHave = existing.channels[name];
     if (channelHave) {
-      if (
-        channelHave.project !== projectUri ||
-        channelHave.channel !== channel
-      ) {
+      if (channelHave.project !== projectUri || channelHave.name !== channel) {
         throw new Error(
           `channel record ${channelKey} in the repo does not match: ${JSON.stringify(channelHave)}`,
         );
@@ -579,7 +661,7 @@ export function planRelease({
         channelHave.version?.uri === versionRef.uri
           ? "already points here"
           : "points elsewhere, left unchanged";
-      notes.push(`${channelKey} ${note}`);
+      notesLog.push(`${channelKey} ${note}`);
     } else {
       write(
         "update",
@@ -596,5 +678,5 @@ export function planRelease({
     if (!have) push("create", SCHEMA, doc.id, want);
     else if (!sameValue(have, want)) push("update", SCHEMA, doc.id, want);
   }
-  return { writes, created, notes };
+  return { writes, created, notes: notesLog };
 }

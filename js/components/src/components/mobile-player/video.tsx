@@ -608,13 +608,19 @@ export function HLSPlayer(props: VideoProps) {
           const allowed = allowedHlsAutoLevels(levelInfos);
           hls.autoLevelCapping = allowed ? allowed[allowed.length - 1] : -1;
         }
-        hls.currentLevel = -1;
+        // Setting hls.currentLevel always flushes the MSE video buffer, so only
+        // write it when actually leaving a manual pin.
+        if (hls.manualLevel !== -1) {
+          hls.currentLevel = -1;
+        }
       } else {
         hls.autoLevelCapping = -1;
         if (isInitial) {
           hls.startLevel = pinned;
+          hls.loadLevel = pinned;
+        } else if (hls.manualLevel !== pinned) {
+          hls.currentLevel = pinned;
         }
-        hls.currentLevel = pinned;
       }
     },
     [setHasHighQualityVariant],

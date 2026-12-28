@@ -6,6 +6,8 @@ import { I18nextProvider } from "react-i18next";
 interface I18nProviderProps {
   children: ReactNode;
   i18n: i18n;
+  /** Shown until translations load. */
+  fallback?: ReactNode;
 }
 
 /**
@@ -13,7 +15,11 @@ interface I18nProviderProps {
  * The actual i18n instance should be configured at the app level
  * Waits for i18next to be initialized AND language loaded to prevent FOUC
  */
-export function I18nProvider({ children, i18n }: I18nProviderProps) {
+export function I18nProvider({
+  children,
+  i18n,
+  fallback = null,
+}: I18nProviderProps) {
   const [isReady, setIsReady] = useState(false);
 
   useEffect(() => {
@@ -63,7 +69,7 @@ export function I18nProvider({ children, i18n }: I18nProviderProps) {
   }, [i18n, isReady]);
 
   if (!isReady) {
-    return null;
+    return fallback;
   }
 
   return <I18nextProvider i18n={i18n}>{children}</I18nextProvider>;

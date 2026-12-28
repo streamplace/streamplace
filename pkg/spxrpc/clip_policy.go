@@ -241,6 +241,8 @@ func (s *Server) effectiveVideoRangeClippingPolicy(ctx context.Context, ownerDID
 	if ref == nil || len(ref.Segments) == 0 {
 		return streamerDID, basePolicy
 	}
+	// The summary covers the segments that declare a policy. The others have the default.
+	basePolicy = constants.DefaultClippingPolicy
 	if !strictRange {
 		perm := ""
 		for _, seg := range ref.Segments {

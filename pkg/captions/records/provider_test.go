@@ -159,14 +159,14 @@ func TestProviderTracks(t *testing.T) {
 	f.video(videoURI, nil)
 
 	// Alice's own captions, in two chunks, make one track.
-	f.transcript(fixtureVersion{repo: alice, rkey: "a1", media: videoURI, lang: "EN", source: "human", chunks: [][]transcript.Word{words("hello", "world"), shifted(words("again"), 60_000)}})
+	own := f.transcript(fixtureVersion{repo: alice, rkey: "a1", media: videoURI, lang: "EN", source: "human", chunks: [][]transcript.Word{words("hello", "world"), shifted(words("again"), 60_000)}})
 	// Another source, another language, and a translation are each their own track.
 	f.transcript(fixtureVersion{repo: alice, rkey: "a3", media: videoURI, lang: "en", source: "imported", chunks: [][]transcript.Word{words("imported")}})
 	f.transcript(fixtureVersion{repo: alice, rkey: "a4", media: videoURI, lang: "es", translated: true, source: "human", chunks: [][]transcript.Word{words("hola")}})
 	// The node's captions of her video are shown too.
 	f.transcript(fixtureVersion{repo: nodeDID, rkey: "n1", media: videoURI, lang: "en", source: "auto", chunks: [][]transcript.Word{words("robot")}})
-	// A stranger's transcripts naming her video are not.
-	f.transcript(fixtureVersion{repo: bob, rkey: "b1", media: videoURI, lang: "en", source: "human", chunks: [][]transcript.Word{words("spam")}})
+	// A stranger's transcripts naming her video are not, and don't replace hers.
+	f.transcript(fixtureVersion{repo: bob, rkey: "b1", media: videoURI, lang: "en", source: "human", derivedFrom: own, chunks: [][]transcript.Word{words("spam")}})
 	// Transcripts of other videos are not.
 	f.transcript(fixtureVersion{repo: alice, rkey: "x1", media: "at://did:plc:alice/place.stream.video/other", lang: "fr", source: "human", chunks: [][]transcript.Word{words("non")}})
 

@@ -161,7 +161,7 @@ func (m *DBModel) GetMediaTrackByURI(ctx context.Context, uri string) (*MediaTra
 }
 
 // TrackBlobs returns the CIDs of the distinct blobs holding a video's source
-// tracks, in track order. Tracks this node hasn't indexed are left out.
+// tracks, in track order, or none if this node hasn't indexed all of the tracks.
 func (m *DBModel) TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error) {
 	var blobs []string
 	for _, ref := range tracks {
@@ -169,7 +169,10 @@ func (m *DBModel) TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrong
 		if err != nil {
 			return nil, err
 		}
-		if t != nil && t.Blob != "" && !slices.Contains(blobs, t.Blob) {
+		if t == nil || t.Blob == "" {
+			return nil, nil
+		}
+		if !slices.Contains(blobs, t.Blob) {
 			blobs = append(blobs, t.Blob)
 		}
 	}

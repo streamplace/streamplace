@@ -70,7 +70,14 @@ func TestHandleCreateUpdateIndexesMuxlTracks(t *testing.T) {
 		"content": map[string]any{"$type": "ing.dasl.muxl.track#somethingElse"},
 		"media":   audio,
 	})
-	blobs, err := mod.TrackBlobs(ctx, []comatproto.RepoStrongRef{{Uri: unknown}, {Uri: uri}, {Uri: "at://" + repo + "/" + constants.MUXL_TRACK + "/3mvmissing22a"}})
+	blobs, err := mod.TrackBlobs(ctx, []comatproto.RepoStrongRef{{Uri: uri}})
 	require.NoError(t, err)
 	require.Equal(t, []string{"bafkr4iaudio"}, blobs)
+
+	// A video missing any of its tracks isn't one this node can play.
+	for _, missing := range []string{unknown, "at://" + repo + "/" + constants.MUXL_TRACK + "/3mvmissing22a"} {
+		blobs, err := mod.TrackBlobs(ctx, []comatproto.RepoStrongRef{{Uri: uri}, {Uri: missing}})
+		require.NoError(t, err)
+		require.Empty(t, blobs)
+	}
 }

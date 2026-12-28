@@ -190,19 +190,13 @@ func (a *StreamplaceAPI) resolveVideoContentBlobs(ctx context.Context, rawURI st
 }
 
 // trackBlobs resolves the blobs of a sourceTracks bundle via the local index.
-// Every track must be indexed, or the transfer would quietly miss one.
 func (a *StreamplaceAPI) trackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error) {
 	if len(tracks) == 0 {
 		return nil, fmt.Errorf("video record has no tracks")
 	}
-	for _, ref := range tracks {
-		track, err := a.Model.GetMediaTrackByURI(ctx, ref.Uri)
-		if err != nil {
-			return nil, fmt.Errorf("get track %s: %w", ref.Uri, err)
-		}
-		if track == nil || track.Blob == "" {
-			return nil, fmt.Errorf("track %s not indexed or has no blob", ref.Uri)
-		}
+	blobs, err := a.Model.TrackBlobs(ctx, tracks)
+	if err == nil && len(blobs) == 0 {
+		err = fmt.Errorf("not every track of the video is indexed locally")
 	}
-	return a.Model.TrackBlobs(ctx, tracks)
+	return blobs, err
 }

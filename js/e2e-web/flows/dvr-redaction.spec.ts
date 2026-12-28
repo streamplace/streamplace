@@ -75,6 +75,13 @@ async function setDistribution(
 // streamer's repo to have it.
 async function publishCaption(page: Page, text: string) {
   const now = Date.now();
+  const cue = (text: string, startMs: number) => ({
+    id: `dvr-${startMs}`,
+    startTime: new Date(startMs).toISOString(),
+    endTime: new Date(startMs + 2000).toISOString(),
+    text,
+    final: true,
+  });
   const response = await page.request.post(
     `${HTTPS_URL}/xrpc/place.stream.caption.pushCaptions`,
     {
@@ -84,15 +91,8 @@ async function publishCaption(page: Page, text: string) {
         streamer: DID,
         language: "en",
         source: "human",
-        cues: [
-          {
-            id: `dvr-${now}`,
-            startTime: new Date(now).toISOString(),
-            endTime: new Date(now + 3000).toISOString(),
-            text,
-            final: true,
-          },
-        ],
+        // The newest cue is held back for a while, in case it gets longer.
+        cues: [cue(text, now), cue("And so on.", now + 3000)],
       },
     },
   );
@@ -222,6 +222,8 @@ test.describe("live DVR and media redaction", () => {
     // 1. Publish a clip of the stream's own tracks, then redact the stream, and confirm the clip stays playable.
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
     await expectPlaying(page);
+    // By the time a caption is in a record, the last 15 seconds are too.
+    await publishCaption(page, `Opening words ${Date.now()}`);
 
     const liveClipBtn = page.getByTestId("live-clip-button").first();
     await expect(liveClipBtn).toBeVisible({ timeout: 30_000 });
@@ -235,6 +237,7 @@ test.describe("live DVR and media redaction", () => {
       )
       .toBeGreaterThan(1);
 
+    await page.getByTestId("clip-preset-15s").click();
     const chapterClipTitle = `Chapter resilient clip ${Date.now()}`;
     await page
       .locator(

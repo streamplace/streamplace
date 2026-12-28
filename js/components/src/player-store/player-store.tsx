@@ -74,7 +74,11 @@ export const makePlayerStore = (id?: string): StoreApi<PlayerState> => {
     },
     hasHighQualityVariant: false,
     setHasHighQualityVariant: (hasHighQualityVariant: boolean) =>
-      set(() => ({ hasHighQualityVariant })),
+      set((state) =>
+        state.hasHighQualityVariant === hasHighQualityVariant
+          ? state
+          : { hasHighQualityVariant },
+      ),
     protocol: PlayerProtocol.WEBRTC,
     setProtocol: (protocol: PlayerProtocol) => {
       storage.setItem(PROTOCOL_STORAGE_KEY, protocol).catch(console.error);

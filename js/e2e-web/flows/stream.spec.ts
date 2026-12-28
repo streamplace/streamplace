@@ -184,3 +184,66 @@ test("stream: the streamer's own HLS video survives a resize", async ({
   await sessionPlaylist;
   await expectVideoSurvivesResize(page);
 });
+
+// Live segment updates must not trigger hls.js immediateLevelSwitch() buffer
+// flushes across the active playhead, which stalls Chromium video decoding.
+test("stream: live HLS playback does not flush the active video buffer", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("player-protocol", "hls");
+    const w = window as Window & {
+      __activeBufferFlushes?: { start: number; end: number; time: number }[];
+    };
+    w.__activeBufferFlushes = [];
+    const origRemove = SourceBuffer.prototype.remove;
+    SourceBuffer.prototype.remove = function (start: number, end: number) {
+      const video = document.querySelector("video");
+      if (
+        video &&
+        video.currentTime > 0 &&
+        start <= video.currentTime &&
+        end >= video.currentTime
+      ) {
+        w.__activeBufferFlushes!.push({ start, end, time: video.currentTime });
+      }
+      return origRemove.call(this, start, end);
+    };
+  });
+
+  await page.goto("/");
+  const card = page.getByTestId("home-stream-card").first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  await card.click();
+
+  const video = page.locator("video").first();
+  await expect(video).toBeVisible({ timeout: 30_000 });
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0.5);
+
+  const startTime = await video.evaluate(
+    (v: HTMLVideoElement) => v.currentTime,
+  );
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(startTime + 3.5);
+
+  const flushes = await page.evaluate(
+    () =>
+      (
+        window as Window & {
+          __activeBufferFlushes?: {
+            start: number;
+            end: number;
+            time: number;
+          }[];
+        }
+      ).__activeBufferFlushes ?? [],
+  );
+  expect(flushes).toEqual([]);
+});

@@ -461,7 +461,7 @@ func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
 	case captionTrack != "":
 		// The subtitle playlist is clip-local like the media playlists:
 		// segment times and cue offsets count from the clip's start.
-		body, err = s.vodSubtitlePlaylist(ctx, meta, uri, captionTrack, playback.resolved.clipStartMS, effectiveStartMS, effectiveEndMS)
+		body, err = s.vodSubtitlePlaylist(ctx, meta, uri, captionTrack, playedMS(meta, playback.resolved.clipStartMS), effectiveStartMS, effectiveEndMS)
 		if err != nil {
 			return err
 		}
@@ -912,10 +912,14 @@ func mediaPlaylist(meta *vod.Metafile, trackID, ownerDID, sid string, c vodCDN, 
 	if discontinuitySeq > 0 {
 		lines = append(lines, fmt.Sprintf("#EXT-X-DISCONTINUITY-SEQUENCE:%d", discontinuitySeq))
 	}
-	lines = append(lines,
-		fmt.Sprintf(`#EXT-X-MAP:URI=%q`, blobURL(c, ownerDID, t.InitCID, sid, expires)),
-		"",
-	)
+	initMap := func(init string) string {
+		return fmt.Sprintf(`#EXT-X-MAP:URI=%q`, blobURL(c, ownerDID, init, sid, expires))
+	}
+	first := t.InitCID
+	if len(segments) > 0 {
+		first = t.Init(segments[0])
+	}
+	lines = append(lines, initMap(first), "")
 	bURL := blobURL(c, ownerDID, t.BlobCID, sid, expires)
 	for i, seg := range segments {
 		// A segment whose decode time reset (a concatenated reconnect/restart)
@@ -924,6 +928,9 @@ func mediaPlaylist(meta *vod.Metafile, trackID, ownerDID, sid string, c vodCDN, 
 		// is folded into EXT-X-DISCONTINUITY-SEQUENCE above, not an inline tag.
 		if seg.Discontinuity && i > 0 {
 			lines = append(lines, "#EXT-X-DISCONTINUITY")
+		}
+		if i > 0 && t.Init(seg) != t.Init(segments[i-1]) {
+			lines = append(lines, initMap(t.Init(seg)))
 		}
 		durSec := float64(seg.DurationTicks) / float64(t.Timescale)
 		lines = append(lines,

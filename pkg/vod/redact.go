@@ -38,7 +38,8 @@ type Redaction struct {
 	cert, key []byte
 }
 
-// Replacement is what became of a blob, and the range redacted on its timeline.
+// Replacement is what became of a blob, and the range redacted in terms of how
+// long it had played.
 type Replacement struct {
 	Tracks         []TrackBlob
 	StartMS, EndMS int64
@@ -176,9 +177,9 @@ func (r *Redaction) Blob(ctx context.Context, mm *media.MediaManager, cid string
 			continue
 		}
 		if n == 0 {
-			done.StartMS = s.startMS
+			done.StartMS = s.playedMS
 		}
-		done.EndMS = s.endMS
+		done.EndMS = s.playedMS + s.endMS - s.startMS
 		n++
 	}
 	if n == 0 {
@@ -209,7 +210,8 @@ type gopSpan struct {
 	off, size      int64
 	seg            MetafileSegment
 	startMS, endMS int64
-	exact          bool // startMS isn't rounded down
+	exact          bool  // startMS isn't rounded down
+	playedMS       int64 // the durations of the GoPs before it
 }
 
 func gopSpans(meta *Metafile) []gopSpan {
@@ -241,6 +243,7 @@ func gopSpans(meta *Metafile) []gopSpan {
 		}
 		spans[i].startMS, spans[i].endMS = ticksMS(start, timing.Timescale), ticksMS(start+seg.DurationTicks, timing.Timescale)
 		spans[i].exact = start*1000%uint64(max(timing.Timescale, 1)) == 0
+		spans[i].playedMS = ticksMS(at, timing.Timescale)
 		at += seg.DurationTicks
 	}
 	return spans

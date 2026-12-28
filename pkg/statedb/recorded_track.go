@@ -129,9 +129,10 @@ func (state *StatefulDB) IdleRecordedSessions(ctx context.Context, before time.T
 }
 
 // EndedRecordedSessions lists recordings that ended before a time and still
-// have parts.
+// have parts, or objects that were only recorded for DVR.
 func (state *StatefulDB) EndedRecordedSessions(ctx context.Context, before time.Time) ([]RecordedTrack, error) {
-	return state.recordedSessions(ctx, "ended_at < ? AND uri IN (SELECT track_uri FROM recorded_track_parts)", before)
+	return state.recordedSessions(ctx, `ended_at < ? AND (uri IN (SELECT track_uri FROM recorded_track_parts)
+		OR session IN (SELECT session FROM s3_segments WHERE dvr_only AND session <> ''))`, before)
 }
 
 func (state *StatefulDB) recordedSessions(ctx context.Context, where string, args ...any) ([]RecordedTrack, error) {

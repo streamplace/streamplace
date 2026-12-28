@@ -27,7 +27,7 @@ func (w *Writer) Redact(ctx context.Context, streamer string, livestreams []stri
 	}
 	var errs []error
 	for _, uri := range livestreams {
-		refs, err := w.Rewrite(ctx, streamer, uri, nil, from.UnixMilli(), to.UnixMilli())
+		refs, err := w.Rewrite(ctx, streamer, uri, nil, from.UnixMilli(), to.UnixMilli(), false)
 		errs = append(errs, err)
 		if s != nil {
 			s.relink(refs)
@@ -101,12 +101,13 @@ func cutWords(words []transcript.Word, fromMs, toMs int64, coarse bool) []transc
 // Rewrite brings the transcripts of media up to date with its audio, in every
 // repo this node can write to: the streamer's and its own. The words that
 // overlap [fromMs, toMs) of the media's timeline go, if there are any such
-// times, and a transcript of the track audio names gets its latest record.
+// times, and those after it move up when shorten says that the media lost the
+// whole range. A transcript of the track audio names gets its latest record.
 //
 // Records are rewritten in place, earlier versions included, so nothing with
 // the words in it stays behind. It returns what became of each record that
 // changed: nil for one that had nothing left in it and was deleted.
-func (w *Writer) Rewrite(ctx context.Context, streamer, media string, audio *comatproto.RepoStrongRef, fromMs, toMs int64) (map[string]*comatproto.RepoStrongRef, error) {
+func (w *Writer) Rewrite(ctx context.Context, streamer, media string, audio *comatproto.RepoStrongRef, fromMs, toMs int64, shorten bool) (map[string]*comatproto.RepoStrongRef, error) {
 	refs := map[string]*comatproto.RepoStrongRef{}
 	rows, err := w.cfg.Index.GetTamlTranscriptsByMedia(ctx, media)
 	if err != nil {
@@ -117,21 +118,21 @@ func (w *Writer) Rewrite(ctx context.Context, streamer, media string, audio *com
 		if !target.Node && row.RepoDID != streamer {
 			continue
 		}
-		if err := w.rewrite(ctx, target, row, audio, fromMs, toMs, refs); err != nil {
+		if err := w.rewrite(ctx, target, row, audio, fromMs, toMs, shorten, refs); err != nil {
 			return refs, err
 		}
 	}
 	return refs, nil
 }
 
-func (w *Writer) rewrite(ctx context.Context, target Target, row *model.TamlTranscript, audio *comatproto.RepoStrongRef, fromMs, toMs int64, refs map[string]*comatproto.RepoStrongRef) error {
+func (w *Writer) rewrite(ctx context.Context, target Target, row *model.TamlTranscript, audio *comatproto.RepoStrongRef, fromMs, toMs int64, shorten bool, refs map[string]*comatproto.RepoStrongRef) error {
 	rec, err := row.ToRecord()
 	if err != nil {
 		return err
 	}
 	changed := false
 	if fromMs < toMs {
-		if err := w.cutChunks(ctx, target, &rec, fromMs, toMs, refs); err != nil {
+		if err := w.cutChunks(ctx, target, &rec, fromMs, toMs, shorten, refs); err != nil {
 			return err
 		}
 	}
@@ -170,9 +171,8 @@ func (w *Writer) rewrite(ctx context.Context, target Target, row *model.TamlTran
 	return err
 }
 
-// cutChunks rewrites the chunks of rec that have words in [fromMs, toMs), and
-// notes in refs what became of them.
-func (w *Writer) cutChunks(ctx context.Context, target Target, rec *ingdasl.TamlTranscript, fromMs, toMs int64, refs map[string]*comatproto.RepoStrongRef) error {
+// cutChunks rewrites the chunks of rec that [fromMs, toMs) changes, and notes in refs what became of them.
+func (w *Writer) cutChunks(ctx context.Context, target Target, rec *ingdasl.TamlTranscript, fromMs, toMs int64, shorten bool, refs map[string]*comatproto.RepoStrongRef) error {
 	uris := make([]string, 0, len(rec.Chunks))
 	for _, ref := range rec.Chunks {
 		if _, done := refs[ref.Uri]; !done {
@@ -197,7 +197,7 @@ func (w *Writer) cutChunks(ctx context.Context, target Target, rec *ingdasl.Taml
 		}
 		words := transcript.Decode(transcript.Compact{Text: chunk.Text, StartMs: chunk.StartMs, Timings: chunk.Timings, TokenLengths: chunk.TokenLengths})
 		kept := cutWords(words, fromMs, toMs, coarse)
-		if len(kept) == len(words) {
+		if len(kept) == len(words) && (!shorten || len(words) == 0 || words[len(words)-1].EndMs <= fromMs) {
 			continue
 		}
 		if len(kept) == 0 {
@@ -206,6 +206,11 @@ func (w *Writer) cutChunks(ctx context.Context, target Target, rec *ingdasl.Taml
 				return err
 			}
 			continue
+		}
+		for i := range kept {
+			if shorten && kept[i].StartMs >= fromMs {
+				kept[i].StartMs, kept[i].EndMs = kept[i].StartMs-(toMs-fromMs), kept[i].EndMs-(toMs-fromMs)
+			}
 		}
 		var compact transcript.Compact
 		if len(chunk.TokenLengths) > 0 {

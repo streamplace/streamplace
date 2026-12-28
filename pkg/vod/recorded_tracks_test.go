@@ -10,6 +10,7 @@ import (
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
@@ -260,6 +261,39 @@ func TestRedactFinishedTracks(t *testing.T) {
 	require.Equal(t, f.at(2).UnixMilli(), audio.Segments[1].WallStartMs)
 	last := f.pds.writes[len(f.pds.writes)-1]
 	require.Equal(t, after[1].CID, last["value"].(map[string]any)["content"].(map[string]any)["cid"])
+
+	// Black frames come from another encoder, so they need their own init.
+	f.redact(constants.RedactModeVideo, f.at(2), f.at(3))
+	_, meta, err = f.read(f.tracks()[0].CID)
+	require.NoError(t, err)
+	picture := meta.Tracks["1"]
+	require.Empty(t, picture.Segments[0].InitCID)
+	require.NotEmpty(t, picture.Segments[1].InitCID)
+	_, err = readWholeBlob(ctx, f.r.Store, BlobsPrefix+picture.Segments[1].InitCID+".mp4")
+	require.NoError(t, err)
+
+	// What was only recorded for DVR still goes away.
+	ended, err := f.r.State.EndedRecordedSessions(ctx, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Len(t, ended, 1)
+	require.NoError(t, f.r.DropObjects(ctx, recordedDID, ended[0].Session))
+	_, err = f.files.Open(ctx, "one.m4s")
+	require.ErrorIs(t, err, blob.ErrNotFound)
+	ended, err = f.r.State.EndedRecordedSessions(ctx, time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	require.Empty(t, ended)
+}
+
+// Once media is cut out, a time of the track isn't how long it has played.
+func TestPlayedMS(t *testing.T) {
+	after := uint64(4000)
+	track := MetafileTrack{Type: "video", Timescale: 1000, Segments: []MetafileSegment{{DurationTicks: 2000}, {DurationTicks: 2000, StartTicks: &after}}}
+	for at, played := range map[int64]int64{0: 0, 1500: 1500, 2000: 2000, 3000: 2000, 4000: 2000, 5000: 3000, 9000: 4000} {
+		require.Equal(t, played, track.PlayedMS(at), at)
+	}
+	v := &videoCaptionView{clock: &track}
+	cues := []captions.TimedCue{{Text: "after the cut", Start: 2500 * time.Millisecond, End: 3500 * time.Millisecond}}
+	require.Equal(t, []captions.TimedCue{{Text: "after the cut", Start: 500 * time.Millisecond, End: 1500 * time.Millisecond}}, v.clip(cues, 4000, 6000))
 }
 
 func TestRecordedRange(t *testing.T) {

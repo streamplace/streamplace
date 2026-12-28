@@ -1645,7 +1645,7 @@ func finishTranscripts(ctx context.Context, mod model.Model, mm *media.MediaMana
 		}
 		audio := &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: t.URI, Cid: t.RecordCID}
 		for _, ls := range streams {
-			if _, err := w.Rewrite(ctx, did, ls.URI, audio, 0, 0); err != nil {
+			if _, err := w.Rewrite(ctx, did, ls.URI, audio, 0, 0, false); err != nil {
 				log.Warn(ctx, "could not finish a livestream's transcripts", "livestream", ls.URI, "error", err)
 			}
 		}

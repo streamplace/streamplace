@@ -126,6 +126,32 @@ type MetafileSegment struct {
 	WallStartMs int64 `json:"wallStartMs,omitempty"`
 	// ClippingPolicy records this segment's S2PA-burned clipping policy ("everyone", "mods", "off").
 	ClippingPolicy string `json:"clippingPolicy,omitempty"`
+	// InitCID is the segment's init blob, when it isn't the track's.
+	InitCID string `json:"initCid,omitempty"`
+}
+
+// Init is the CID of the init blob that seg, one of the track's, decodes with.
+func (t MetafileTrack) Init(seg MetafileSegment) string {
+	return cmp.Or(seg.InitCID, t.InitCID)
+}
+
+// PlayedMS is how long the track plays before atMS of its original timeline.
+// The two differ once media was cut out.
+func (t MetafileTrack) PlayedMS(atMS int64) int64 {
+	var played uint64
+	for _, seg := range t.Segments {
+		start := played
+		if seg.StartTicks != nil {
+			start = *seg.StartTicks
+		}
+		if startMS := ticksMS(start, t.Timescale); atMS <= startMS {
+			break
+		} else if atMS < ticksMS(start+seg.DurationTicks, t.Timescale) {
+			return ticksMS(played, t.Timescale) + atMS - startMS
+		}
+		played += seg.DurationTicks
+	}
+	return ticksMS(played, t.Timescale)
 }
 
 // metafileBuilder consumes the rich event stream from the muxl
@@ -141,7 +167,8 @@ type metafileBuilder struct {
 	store blob.Store
 
 	catalog       *muxl.MuxlCatalog
-	trackInitCIDs map[string]string // trackID -> initCID
+	trackInitCIDs map[string]string // trackID -> initCID of its first segment
+	latestInits   map[string]string // trackID -> latest initCID
 	trackSegments map[string][]MetafileSegment
 
 	runningOffset int64 // bytes written to the concatenated output so far
@@ -177,6 +204,7 @@ func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder 
 		ctx:           ctx,
 		store:         store,
 		trackInitCIDs: map[string]string{},
+		latestInits:   map[string]string{},
 		trackSegments: map[string][]MetafileSegment{},
 		clocks:        map[string]*trackClock{},
 		textConfigs:   map[string]muxl.TextTrack{},
@@ -295,7 +323,7 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			if err != nil {
 				return fmt.Errorf("write init blob for track %s: %w", tid, err)
 			}
-			b.trackInitCIDs[tid] = cid
+			b.latestInits[tid] = cid
 		}
 	case "segment", "signed-segment":
 		var wall int64
@@ -354,6 +382,11 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 				FirstDecodeTicks: tfdt,
 				DecodeTimeKnown:  known,
 				ClippingPolicy:   segPolicy,
+			}
+			if init := b.latestInits[tid]; b.trackInitCIDs[tid] == "" {
+				b.trackInitCIDs[tid] = init
+			} else if init != b.trackInitCIDs[tid] {
+				entry.InitCID = init
 			}
 			if config, ok := b.textConfigs[tid]; ok {
 				entry.CaptionLanguage = config.Language

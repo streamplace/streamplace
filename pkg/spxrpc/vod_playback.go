@@ -115,6 +115,14 @@ func hasSegments(meta *vod.Metafile, startMS, endMS *int64) bool {
 	return len(segs) > 0
 }
 
+// playedMS is how long a video plays before atMS of its original timeline.
+func playedMS(meta *vod.Metafile, atMS int64) int64 {
+	if ref := referenceMetafileTrack(meta); ref != nil {
+		return ref.PlayedMS(atMS)
+	}
+	return atMS
+}
+
 // composePlaybackBounds translates presentation-timeline query bounds (start, end)
 // onto the parent blob's original timeline for #sourceClip records and jump-cut VODs.
 func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {

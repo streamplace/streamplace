@@ -72,6 +72,9 @@ type Provider struct {
 	NodeDID string
 	// Recording is optional; see above.
 	Recording Recording
+	// PlayedMS, when set, is how long a video plays before atMS of the timeline
+	// clips of it refer to. Its transcripts count what plays.
+	PlayedMS func(ctx context.Context, video string, atMS int64) (int64, error)
 	// CueOptions sets how words are grouped into display cues; zero is the
 	// default.
 	CueOptions transcript.CueOptions
@@ -193,8 +196,14 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 			} else if parentRec != nil {
 				trustTracks(parentRec)
 			}
-			v.clipStart = time.Duration(clip.Start) * time.Millisecond
-			v.clipEnd = time.Duration(clip.End) * time.Millisecond
+			for ms, to := range map[int64]*time.Duration{clip.Start: &v.clipStart, clip.End: &v.clipEnd} {
+				if p.PlayedMS != nil {
+					if ms, err = p.PlayedMS(ctx, clip.Video, ms); err != nil {
+						return nil, fmt.Errorf("place clip: %w", err)
+					}
+				}
+				*to = time.Duration(ms) * time.Millisecond
+			}
 			subjects = append(subjects, struct {
 				uri   string
 				class int

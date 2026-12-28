@@ -102,7 +102,11 @@ func GenerateStoryboard(ctx context.Context, store blob.Store, cid string) error
 		picks[k] = seg
 	}
 
-	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+video.InitCID+".mp4")
+	init := commonInit(video)
+	for k, pick := range picks {
+		picks[k] = nearestWithInit(video, pick, init)
+	}
+	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+init+".mp4")
 	if err != nil {
 		return fmt.Errorf("read init blob: %w", err)
 	}
@@ -204,6 +208,32 @@ func storyboardTileSize(width, height uint32) (int, int) {
 		return storyboardTile, scaled(height, width)
 	}
 	return scaled(width, height), storyboardTile
+}
+
+// commonInit is the init blob most of a track's segments decode with.
+func commonInit(t *MetafileTrack) string {
+	counts, best := map[string]int{}, t.InitCID
+	for _, seg := range t.Segments {
+		init := t.Init(seg)
+		if counts[init]++; counts[init] > counts[best] {
+			best = init
+		}
+	}
+	return best
+}
+
+// nearestWithInit is the last segment up to i that decodes with init, or else
+// the first one after it. One decoder makes the whole storyboard.
+func nearestWithInit(t *MetafileTrack, i int, init string) int {
+	for j := i; j >= 0; j-- {
+		if t.Init(t.Segments[j]) == init {
+			return j
+		}
+	}
+	for i < len(t.Segments)-1 && t.Init(t.Segments[i]) != init {
+		i++
+	}
+	return i
 }
 
 // writeKeyframes writes a video-only fMP4 to w: the track's init, then the

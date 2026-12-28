@@ -197,6 +197,23 @@ func TestMediaPlaylist_Discontinuity(t *testing.T) {
 	require.Less(t, discIdx, flaggedSeg, "discontinuity must come right before the flagged segment")
 }
 
+// Each stretch of a track that needs its own init segment maps it.
+func TestMediaPlaylist_InitChange(t *testing.T) {
+	meta := reconnectVideoMetafile()
+	meta.Tracks["1"].Segments[1].InitCID = "bafyblackinit"
+	pl, err := mediaPlaylist(meta, "1", fixtureDID, fixtureSID, vodCDN{}, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, 3, strings.Count(pl, "#EXT-X-MAP:"), "and maps the old one again after it")
+	black := strings.Index(pl, "bafyblackinit")
+	require.Greater(t, black, strings.Index(pl, "#EXT-X-BYTERANGE:2000@100"))
+	require.Less(t, black, strings.Index(pl, "#EXT-X-BYTERANGE:1800@2100"))
+
+	start := int64(1000)
+	pl, err = mediaPlaylist(meta, "1", fixtureDID, fixtureSID, vodCDN{}, &start, nil)
+	require.NoError(t, err)
+	require.Contains(t, pl[:strings.Index(pl, "#EXTINF")], "bafyblackinit")
+}
+
 func TestMediaPlaylist_DiscontinuityTrimmedToBoundary(t *testing.T) {
 	start := int64(1000) // ms — segment index 1 (the boundary) starts at 1s
 	pl, err := mediaPlaylist(reconnectVideoMetafile(), "1", fixtureDID, fixtureSID, vodCDN{}, &start, nil)

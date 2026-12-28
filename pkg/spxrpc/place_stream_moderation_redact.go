@@ -378,7 +378,7 @@ func (rd *redaction) transcripts(ctx context.Context, videos []touchedVideo) err
 		if row, err := rd.s.model.GetMediaTrackByURI(ctx, v.audio); err == nil && row != nil {
 			audio = &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: row.URI, Cid: row.CID}
 		}
-		_, err := w.Rewrite(ctx, rd.DID, v.uri, audio, lost.StartMS, lost.EndMS)
+		_, err := w.Rewrite(ctx, rd.DID, v.uri, audio, lost.StartMS, lost.EndMS, rd.Mode == constants.RedactModeBoth)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

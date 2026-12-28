@@ -126,13 +126,19 @@ func (s *Server) readPlaybackBytes(ctx context.Context, cid string, offset, size
 func (s *Server) loadInits(ctx context.Context, parts *vodParts) error {
 	parts.initOnce.Do(func() {
 		parts.inits = make(map[string]string, len(parts.meta.Tracks))
-		for id, track := range parts.meta.Tracks {
-			data, err := s.readPlaybackBytes(ctx, track.InitCID, 0, -1)
-			if err != nil {
-				parts.initErr = err
-				return
+		for _, track := range parts.meta.Tracks {
+			for _, seg := range track.Segments {
+				cid := track.Init(seg)
+				if _, ok := parts.inits[cid]; ok {
+					continue
+				}
+				data, err := s.readPlaybackBytes(ctx, cid, 0, -1)
+				if err != nil {
+					parts.initErr = err
+					return
+				}
+				parts.inits[cid] = base64.StdEncoding.EncodeToString(data)
 			}
-			parts.inits[id] = base64.StdEncoding.EncodeToString(data)
 		}
 	})
 	if parts.initErr != nil {

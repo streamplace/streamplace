@@ -10345,6 +10345,13 @@
             "type": "string",
             "description": "Base64 initialization segment."
           },
+          "inits": {
+            "type": "array",
+            "description": "Initialization segments that replace `init` partway through the track, in order.",
+            "items": {
+              "$ref": "#/components/schemas/place.stream.playback.getVideoManifest_init"
+            }
+          },
           "url": {
             "type": "string"
           },
@@ -10384,6 +10391,21 @@
           "sizes",
           "durations"
         ]
+      },
+      "place.stream.playback.getVideoManifest_init": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "description": "Index in the track's segments of the first one that needs it.",
+            "minimum": 0
+          },
+          "init": {
+            "type": "string",
+            "description": "Base64 initialization segment."
+          }
+        },
+        "required": ["from", "init"]
       },
       "place.stream.playback.getVideoManifest_source": {
         "type": "object",

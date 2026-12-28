@@ -108,7 +108,7 @@ func TestRewriteFinishedTranscripts(t *testing.T) {
 	}
 
 	now := &comatproto.RepoStrongRef{LexiconTypeID: old.LexiconTypeID, Uri: old.Uri, Cid: "bafynew"}
-	refs, err := h.w.Rewrite(ctx, streamer, video, now, 600, 900)
+	refs, err := h.w.Rewrite(ctx, streamer, video, now, 600, 900, false)
 	require.NoError(t, err)
 	uri := func(repo, rkey string) string { return recordURI(repo, "ing.dasl.taml.transcript", rkey) }
 	require.Equal(t, map[string]string{
@@ -124,6 +124,23 @@ func TestRewriteFinishedTranscripts(t *testing.T) {
 	for _, c := range only(h.repos.snapshot(), "ing.dasl.taml.chunk") {
 		require.Equal(t, []int64{500, -2500, 500}, c.chunk().Timings, "the words around the cut keep their times")
 	}
+}
+
+// Cutting a range out of the media moves what follows it up.
+func TestRewriteClosesTheGap(t *testing.T) {
+	f := newFixture(t)
+	h := newHarness(t, func(c *Config) { c.Index = f.m })
+	const video = "at://" + streamer + "/place.stream.video/3vod"
+	f.video(video, nil)
+	f.transcript(fixtureVersion{repo: streamer, rkey: "3a", media: video, lang: "en", source: "human", chunks: [][]transcript.Word{
+		{{Text: "Hello", StartMs: 0, EndMs: 500}, {Text: "secret.", StartMs: 1500, EndMs: 2000}},
+		{{Text: "Bye.", StartMs: 5000, EndMs: 5500}},
+	}})
+	_, err := h.w.Rewrite(context.Background(), streamer, video, nil, 1000, 3000, true)
+	require.NoError(t, err)
+	cues, err := f.provider(nil).Cues(context.Background(), video, TrackID(streamer, "en", "captions", "human"))
+	require.NoError(t, err)
+	require.Equal(t, map[string][2]int64{"Hello": {0, 500}, "Bye.": {3000, 3500}}, cueTimes(cues))
 }
 
 // With timings only as fine as a caption, any word of it could be the one.

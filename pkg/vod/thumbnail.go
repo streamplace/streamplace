@@ -84,7 +84,7 @@ func generateThumbnailAt(ctx context.Context, store blob.Store, cid string, meta
 	)
 
 	readStart := time.Now()
-	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+video.InitCID+".mp4")
+	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+video.Init(seg)+".mp4")
 	if err != nil {
 		return nil, fmt.Errorf("read init blob: %w", err)
 	}

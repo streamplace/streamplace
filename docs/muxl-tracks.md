@@ -78,12 +78,14 @@ video: its audio, its picture, or both.
 
 - The recording's objects are rewritten without the range, and the tracks made
   of them are published again under the same record keys. What follows the cut
-  keeps its place on the timeline. A track with nothing left loses its record.
+  keeps its place on the timeline that clips refer to (`startTicks`), though it
+  plays sooner. Silence and black frames can need an init segment of their own
+  (`initCid` on a segment). A track with nothing left loses its record.
 - Clips refer to the records, so they lose the range too. A clip with nothing
   left isn't found.
 - Cutting audio takes the words spoken in the range out of the transcripts of
   the stream, the video and the clips' own tracks, and drops caption tracks'
-  cues.
+  cues. A video's transcripts count what plays, so words after a cut move up.
 - Replaced blobs are deleted from storage. Copies in a CDN, in browsers and on
   other nodes are out of reach, and so are clip thumbnails in other people's
   repos.

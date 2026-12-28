@@ -98,9 +98,7 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 		chunk := ingdasl.TamlChunk{Transcript: "at://did:plc:alice/ing.dasl.taml.transcript/" + rkey, Text: "The mastered text", Timings: []int64{100, 100, 200}, CreatedAt: "2026-09-30T00:00:00Z"}
 		require.NoError(t, m.UpsertTamlChunk(ctx, chunk, syntax.ATURI(chunkURI)))
 		rec := ingdasl.TamlTranscript{
-			Media: ingdasl.TamlTranscript_Media{TamlTranscript_HostedMedia: &ingdasl.TamlTranscript_HostedMedia{Record: video, Audio: ingdasl.TamlTranscript_Audio{
-				Pin: ingdasl.TamlTranscript_Audio_Pin{TamlTranscript_HostPin: &ingdasl.TamlTranscript_HostPin{Id: "audio"}},
-			}}},
+			Media:    ingdasl.TamlTranscript_Media{TamlTranscript_HostedMedia: &ingdasl.TamlTranscript_HostedMedia{Record: video}},
 			Language: "EN", Chunks: []comatproto.RepoStrongRef{{Uri: chunkURI, Cid: "bafy"}}, CreatedAt: "2026-09-30T00:00:00Z",
 		}
 		if method != "" {

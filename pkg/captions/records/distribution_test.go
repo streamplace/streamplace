@@ -44,7 +44,7 @@ func TestDistributionWriterFinalFlushPDSRetry(t *testing.T) {
 	cue.End = t0.Add(3 * time.Second)
 	h.hub.PublishCanonical(streamer, autoTrack, cue)
 	h.w.StopSession(streamer)
-	require.Len(t, pds.calls, 3, "the chunk twice, then its version")
+	require.Len(t, pds.calls, 3, "the chunk twice, then its transcript")
 	require.Equal(t, pds.calls[0].Rkey, pds.calls[1].Rkey, "a retry overwrites, rather than duplicating")
 	rec := pds.calls[1].Record.Val.(*ingdasl.TamlChunk)
 	require.Equal(t, streamer, pds.calls[1].Repo)
@@ -67,7 +67,7 @@ func TestDistributionRelayWritesOnlyOwnSidecar(t *testing.T) {
 	say(h, upstream, "other", 2000, "must not copy upstream records")
 	h.w.StopSession(streamer)
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 2, "the node's chunk and its version")
+	require.Len(t, calls, 2, "the node's chunk and its transcript")
 	for _, c := range calls {
 		require.Equal(t, Target{Repo: nodeDID, Node: true}, c.target)
 	}
@@ -105,7 +105,7 @@ func TestDistributionWriterSettlesCanonicalCueAfterSilence(t *testing.T) {
 	h.advance(DefaultFlushInterval)
 	h.flushed()
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 1, "silence must not indefinitely defer the last canonical cue")
+	require.Len(t, calls, 2, "silence must not indefinitely defer the last canonical cue")
 	require.Equal(t, "Last speech", calls[0].chunk().Text)
 	h.w.StopSession(streamer)
 	require.Len(t, only(h.repos.snapshot(), constants.TAML_CHUNK), 1, "session flush does not duplicate the settled cue")

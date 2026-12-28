@@ -1,11 +1,11 @@
 {
   "lexicon": 1,
   "id": "ing.dasl.taml.transcript",
-  "description": "TAML 0.20 (draft release candidate, 18 December 2026). Provisional copy until DASL publishes the lexicons.",
+  "description": "TAML 0.21 (draft release candidate, 22 December 2026), with the audio named by a plain strongRef instead of a pin. Provisional copy until DASL publishes the lexicons.",
   "defs": {
     "main": {
       "type": "record",
-      "description": "One version of a transcript in one language, listing its chunks. A published version is never changed: a correction is a new record whose derivedFrom names the version it corrects.",
+      "description": "One version of a transcript in one language, listing its chunks. A finished version is never changed: a correction is a new record whose derivedFrom names the version it corrects. The transcript of a stream that is still live is one version, rewritten as it grows.",
       "key": "tid",
       "record": {
         "type": "object",
@@ -14,7 +14,7 @@
           "media": {
             "type": "union",
             "refs": ["#hostedMedia", "#fileMedia"],
-            "description": "What the transcript is of, with a pin for the audio."
+            "description": "What the transcript is of."
           },
           "originMs": {
             "type": "integer",
@@ -53,28 +53,17 @@
     "hostedMedia": {
       "type": "object",
       "description": "Media that a host has a record for.",
-      "required": ["record", "audio"],
+      "required": ["record"],
       "properties": {
         "record": {
           "type": "string",
           "format": "at-uri",
           "description": "The host's record for the recording. The DID it begins with is the recording's owner."
         },
-        "audio": { "type": "ref", "ref": "#audio" }
-      }
-    },
-    "audio": {
-      "type": "object",
-      "required": ["pin"],
-      "properties": {
-        "record": {
-          "type": "string",
-          "format": "at-uri",
-          "description": "The host's record for the audio track."
-        },
-        "pin": {
-          "type": "union",
-          "refs": ["#trackPin", "#filePin", "#hostPin"]
+        "audio": {
+          "type": "ref",
+          "ref": "com.atproto.repo.strongRef",
+          "description": "The host's record for the audio track the timings were measured against, such as an ing.dasl.muxl.track. Its CID changes when the audio does. Absent when the track has no record."
         }
       }
     },
@@ -91,30 +80,6 @@
         "mimeType": { "type": "string" },
         "size": { "type": "integer" },
         "url": { "type": "string", "format": "uri" }
-      }
-    },
-    "trackPin": {
-      "type": "object",
-      "description": "The BDASL CID of the DRISL-encoded list of the CIDs of the audio track's MUXL canonical segments, in time order.",
-      "required": ["trackCid"],
-      "properties": {
-        "trackCid": { "type": "string", "format": "cid" }
-      }
-    },
-    "filePin": {
-      "type": "object",
-      "description": "The BLAKE3 (BDASL) CID of a file's bytes.",
-      "required": ["cid"],
-      "properties": {
-        "cid": { "type": "string", "format": "cid" }
-      }
-    },
-    "hostPin": {
-      "type": "object",
-      "description": "A value the host declares and changes when the audio changes.",
-      "required": ["id"],
-      "properties": {
-        "id": { "type": "string" }
       }
     },
     "speaker": {

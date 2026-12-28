@@ -84,7 +84,7 @@ them (erase-nondisplayed-memory clears the back buffer).
 
 ## TAML transcripts
 
-Transcripts are [TAML 0.20](https://gist.github.com/maboa/d6f7fa98e9457ad99dc4c9d402458e99)
+Transcripts are [TAML 0.21](https://gist.github.com/maboa/fd7f9dcd6f70f53eefb5b86ab2f62ea8)
 records: an `ing.dasl.taml.transcript` record is one version of a transcript
 in one language, and lists its `ing.dasl.taml.chunk` records by strong
 reference. A chunk holds:
@@ -103,13 +103,11 @@ For example, `startMs: 1000`, `text: "Hello world"`, and
 
 The transcript's `media` names the livestream or video record it transcribes.
 For a livestream, `originMs` is the wall-clock start of the session's first
-segment in Unix milliseconds, and the audio is pinned with a `trackPin` over
-the session's audio segments. For a video, offsets count from the start of the
-video, and the audio is pinned by its `place.stream.media.track` record.
+segment in Unix milliseconds. For a video, offsets count from the start of the
+video. `media.audio` is a strong reference to the audio track's record.
 
-Live sessions write a chunk every minute and a new transcript version, listing
-every chunk so far with `derivedFrom` naming the previous version, every ten
-minutes and when the session ends. A VOD caption import is one commit of its
+A live session rewrites its transcript in place every 30 seconds, along with
+the chunk that new words are going into. A VOD caption import is one commit of its
 chunks and a new version of the owner's current transcript in that language.
 Conformance details and open questions are in
 [`docs/taml.md`](https://github.com/streamplace/streamplace/blob/main/docs/taml.md).

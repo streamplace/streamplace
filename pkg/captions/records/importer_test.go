@@ -158,8 +158,8 @@ func TestImportRecordFields(t *testing.T) {
 	require.Nil(t, rec.TranslatedFrom)
 	media := rec.Media.TamlTranscript_HostedMedia
 	require.Equal(t, videoURI, media.Record)
-	require.Equal(t, audio, *media.Audio.Record)
-	require.Equal(t, "bafyaudiotrack", media.Audio.Pin.TamlTranscript_HostPin.Id, "pinned by the audio track record")
+	require.Equal(t, audio, media.Audio.Uri)
+	require.Equal(t, "bafyaudiotrack", media.Audio.Cid, "the audio track record the video lists")
 	require.Nil(t, rec.Provenance.Method, "TAML has no method for captions from a file")
 	require.Equal(t, "sentence", *rec.Provenance.TimingGranularity)
 	require.Equal(t, "Streamplace", rec.Provenance.Producer.Name)

@@ -1,7 +1,7 @@
 {
   "lexicon": 1,
   "id": "ing.dasl.taml.chunk",
-  "description": "TAML 0.20 (draft release candidate, 18 December 2026). Provisional copy until DASL publishes the lexicons.",
+  "description": "TAML 0.21 (draft release candidate, 22 December 2026). Provisional copy until DASL publishes the lexicons.",
   "defs": {
     "main": {
       "type": "record",

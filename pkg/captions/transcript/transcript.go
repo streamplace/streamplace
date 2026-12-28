@@ -1,5 +1,5 @@
 // Package transcript converts between timed words and the text and timings of
-// a TAML 0.20 chunk (ing.dasl.taml.chunk; see docs/taml.md).
+// a TAML 0.21 chunk (ing.dasl.taml.chunk; see docs/taml.md).
 //
 // Text is Unicode NFC. Tokens are separated by exactly one U+0020, unless the
 // chunk carries tokenLengths, which give each token's length in bytes, with

@@ -3,6 +3,8 @@ package s3
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -75,10 +77,7 @@ func copyObject(ctx context.Context, client copyAPI, bucket, srcKey, dstKey stri
 	contentType := aws.ToString(head.ContentType)
 	span.SetAttributes(attribute.Int64("size_bytes", size))
 
-	// CopySource is "bucket/key"; keep it unescaped to match what the rest
-	// of the codebase already sends (our keys are content hashes, UUIDs and
-	// DIDs that the endpoint accepts raw).
-	copySource := bucket + "/" + srcKey
+	copySource := copySourceFor(bucket, srcKey)
 
 	if size <= maxCopyObjectSize {
 		if _, err := client.CopyObject(ctx, &s3.CopyObjectInput{
@@ -99,6 +98,13 @@ func copyObject(ctx context.Context, client copyAPI, bucket, srcKey, dstKey stri
 		return err
 	}
 	return nil
+}
+
+// copySourceFor builds the x-amz-copy-source value. The SDK sends it verbatim and
+// S3 URL-decodes it, so a raw '+' in a key (tusd upload IDs) would become a space.
+func copySourceFor(bucket, key string) string {
+	escaped := strings.ReplaceAll(url.QueryEscape(bucket+"/"+key), "+", "%20")
+	return strings.ReplaceAll(escaped, "%2F", "/")
 }
 
 // multipartCopy copies an over-5-GiB object by opening a multipart upload at

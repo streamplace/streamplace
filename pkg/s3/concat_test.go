@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,9 +71,7 @@ func (f *fakeConcatS3) UploadPart(_ context.Context, in *awss3.UploadPartInput, 
 }
 
 func (f *fakeConcatS3) UploadPartCopy(_ context.Context, in *awss3.UploadPartCopyInput, _ ...func(*awss3.Options)) (*awss3.UploadPartCopyOutput, error) {
-	// CopySource is "bucket/key"; strip the bucket prefix.
-	src := aws.ToString(in.CopySource)
-	key := src[strings.Index(src, "/")+1:]
+	key := decodeCopySource(aws.ToString(in.CopySource))
 	b, ok := f.objects[key]
 	if !ok {
 		return nil, fmt.Errorf("copy from missing object %s", key)
@@ -120,6 +119,16 @@ func (f *fakeConcatS3) AbortMultipartUpload(_ context.Context, _ *awss3.AbortMul
 // CopyObject is required to satisfy copyAPI (embedded in concatAPI) but unused.
 func (f *fakeConcatS3) CopyObject(_ context.Context, _ *awss3.CopyObjectInput, _ ...func(*awss3.Options)) (*awss3.CopyObjectOutput, error) {
 	return nil, errors.New("unexpected CopyObject")
+}
+
+// decodeCopySource returns the key S3 reads from x-amz-copy-source: it
+// URL-decodes the header (so a raw '+' becomes a space) and drops the bucket.
+func decodeCopySource(src string) string {
+	decoded, err := url.QueryUnescape(src)
+	if err != nil {
+		return ""
+	}
+	return decoded[strings.Index(decoded, "/")+1:]
 }
 
 func parseRange(r string, total int) (int64, int64) {
@@ -198,6 +207,15 @@ func TestConcatWithHeader(t *testing.T) {
 				"c": filled('c', 6*mb),
 			},
 			order: []string{"a", "b", "c"},
+		},
+		{
+			// tusd upload IDs contain '+'; a window past the first copies with
+			// UploadPartCopy, whose CopySource must be URL-encoded.
+			name: "key with plus copies server-side",
+			objects: map[string][]byte{
+				"vod-staging/01a29afe-e885-76cd-9df8-9b24bed95e1e+92f0a3f1-7e36-45d0-9fc9-b78e3b117146.mp4": filled('a', 40*mb),
+			},
+			order: []string{"vod-staging/01a29afe-e885-76cd-9df8-9b24bed95e1e+92f0a3f1-7e36-45d0-9fc9-b78e3b117146.mp4"},
 		},
 	}
 

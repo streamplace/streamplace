@@ -16,7 +16,7 @@ import (
 type Livestream struct {
 	URI        string    `json:"uri" gorm:"primaryKey;column:uri"`
 	CID        string    `json:"cid" gorm:"column:cid"`
-	CreatedAt  time.Time `json:"createdAt" gorm:"column:created_at;index:idx_repo_created,priority:2"`
+	CreatedAt  time.Time `json:"createdAt" gorm:"column:created_at;index:idx_repo_created,priority:2;index:idx_livestreams_created"`
 	Livestream *[]byte   `json:"livestream"`
 	RepoDID    string    `json:"repoDID" gorm:"column:repo_did;index:idx_repo_created,priority:1"`
 	Repo       *Repo     `json:"repo,omitempty" gorm:"foreignKey:DID;references:RepoDID"`
@@ -154,4 +154,44 @@ func (m *DBModel) GetLatestLivestreams(limit int, before *time.Time, dids []stri
 	}
 
 	return recentLivestreams, nil
+}
+
+type AnnouncedLivestreamsQuery struct {
+	Limit int
+	// Before and BeforePostCID are where the previous page ended.
+	Before        time.Time
+	BeforePostCID string
+	// HiddenLabels on the account, livestream, or post leave it out.
+	HiddenLabels []string
+	// LatestOf, when non-nil, keeps only the latest livestream of each of these repos.
+	LatestOf []string
+}
+
+// ListAnnouncedLivestreams returns livestreams announced by a Bluesky post of
+// the streamer's own, newest first and at most one per post.
+func (m *DBModel) ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLivestreamsQuery) ([]Livestream, error) {
+	newer := m.DB.Table("livestreams AS newer").Select("1").
+		Where("newer.repo_did = livestreams.repo_did").
+		Where("(newer.created_at, newer.uri) > (livestreams.created_at, livestreams.uri)")
+	query := m.DB.WithContext(ctx).
+		Where("(livestreams.created_at, livestreams.post_cid) < (?, ?)", q.Before.UTC(), q.BeforePostCID).
+		Where("livestreams.post_uri LIKE 'at://' || livestreams.repo_did || '/app.bsky.feed.post/%'").
+		Where("NOT EXISTS (?)", m.activeLabels(time.Now()).Select("1").
+			Where("labels.uri IN (livestreams.repo_did, livestreams.uri, livestreams.post_uri) AND labels.val IN ?", q.HiddenLabels))
+	if q.LatestOf != nil {
+		query = query.Where("livestreams.repo_did IN ?", q.LatestOf)
+	} else {
+		newer = newer.Where("newer.post_uri = livestreams.post_uri")
+		// exclude scumb.ag for now (so my dev streams don't show up)
+		query = query.Where("livestreams.repo_did != ?", "did:plc:dkh4rwafdcda4ko7lewe43ml")
+	}
+	var livestreams []Livestream
+	err := query.Where("NOT EXISTS (?)", newer).
+		Order("livestreams.created_at DESC, livestreams.post_cid DESC").
+		Limit(q.Limit).
+		Find(&livestreams).Error
+	if err != nil {
+		return nil, fmt.Errorf("error listing announced livestreams: %w", err)
+	}
+	return livestreams, nil
 }

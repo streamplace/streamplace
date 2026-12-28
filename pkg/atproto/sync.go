@@ -545,7 +545,7 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		ls := &model.Livestream{
 			CID:        cid,
 			URI:        aturi.String(),
-			CreatedAt:  createdAt,
+			CreatedAt:  createdAt.UTC(), // compared as text, so the zone matters
 			Livestream: recCBOR,
 			RepoDID:    userDID,
 		}
@@ -1059,6 +1059,9 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		log.Debug(ctx, "indexed media view count",
 			"uri", aturi.String(), "video", rec.Video, "count", rec.Count, "reporter", userDID)
+		if !isFirstSync && atsync.ViewCountIndexed != nil {
+			atsync.ViewCountIndexed(ctx, rec.Video)
+		}
 
 	case *placestream.VodComment:
 		repo, err := atsync.SyncBlueskyRepoCached(ctx, userDID)

@@ -133,6 +133,7 @@ function setup() {
   });
   const video = Object.assign(new EventTarget(), {
     currentTime: 0,
+    paused: true,
     removeAttribute() {},
     load() {},
   });
@@ -176,6 +177,30 @@ it("appends segments at their manifest start, 30 s ahead, after the boot's", asy
   );
   s.sb.video.appends.forEach((a, i) => expect(a.at).toBeCloseTo((i + 1) * 2));
   s.sb.audio.appends.forEach((a, i) => expect(a.at).toBeCloseTo(i * 2));
+});
+
+it("reports a view once, when playback starts", async () => {
+  const s = setup();
+  engine = s.engine;
+  await until(() => s.sb.video.appends.length === 15);
+  const fetched = vi.fn(async (_url: URL) => new Response());
+  vi.stubGlobal("fetch", fetched);
+  const video = Object.assign(s.video, { paused: true });
+  video.dispatchEvent(new Event("timeupdate"));
+  expect(fetched).not.toHaveBeenCalled();
+  video.paused = false;
+  video.dispatchEvent(new Event("timeupdate"));
+  video.dispatchEvent(new Event("timeupdate"));
+  expect(fetched).toHaveBeenCalledTimes(1);
+  const url = fetched.mock.calls[0][0];
+  expect(url.origin).toBe(location.origin);
+  expect(url.pathname).toBe("/xrpc/place.stream.playback.getVideoPlaylist");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    uri: "at://did:plc:a/place.stream.video/r",
+    sid: "s",
+    track: "v0",
+    end: "1",
+  });
 });
 
 it("refetches from the segment a seek lands in", async () => {
@@ -245,6 +270,7 @@ it("caps automatic ABR upgrades at 1080p until auto-cap is lifted", async () => 
   });
   const video = Object.assign(new EventTarget(), {
     currentTime: 0,
+    paused: true,
     removeAttribute() {},
     load() {},
   });
@@ -295,6 +321,7 @@ it("still plays a 4K-only VOD when auto-cap is enabled", async () => {
   });
   const video = Object.assign(new EventTarget(), {
     currentTime: 0,
+    paused: true,
     removeAttribute() {},
     load() {},
   });
@@ -343,6 +370,7 @@ it("caps automatic ABR upgrades below a 1080p120 track until auto-cap is lifted"
   });
   const video = Object.assign(new EventTarget(), {
     currentTime: 0,
+    paused: true,
     removeAttribute() {},
     load() {},
   });

@@ -75,4 +75,7 @@ type Event struct {
 	// Range fields are zero, the aggregator prorates it across the
 	// blob's tracks by byte share instead of intersecting a range.
 	BytesSent int64 `json:"bytes_sent,omitempty"`
+	// Starter marks media inlined in a video page's HTML. Link unfurlers
+	// fetch it too, so it earns bytes but not a view.
+	Starter bool `json:"starter,omitempty"`
 }

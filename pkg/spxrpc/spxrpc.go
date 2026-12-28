@@ -42,6 +42,7 @@ type Server struct {
 	OGImageCache    *cache.Cache
 	LiveUsersCache  *cache.Cache
 	GameSearchCache *cache.Cache
+	TypeaheadCache  *cache.Cache
 	ScoreCache      *cache.Cache
 	accountDates    *cache.Cache
 	accountLookups  singleflight.Group
@@ -77,7 +78,15 @@ type Server struct {
 	VideoCaptions captions.VideoCaptions
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
-	MoqURL   func() string
+	MoqURL func() string
+	// ViewCounter counts VOD views as playback starts; nil when live
+	// counting is off.
+	ViewCounter *viewlog.LiveCounter
+	// WebsocketLimiter caps a client's open websockets; nil for no cap.
+	WebsocketLimiter interface {
+		AddConnection(ip string) bool
+		RemoveConnection(ip string)
+	}
 	vodCache vodPartsCache
 }
 
@@ -113,6 +122,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		OGImageCache:    cache.New(5*time.Minute, 10*time.Minute),
 		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
 		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
+		TypeaheadCache:  cache.New(60*time.Second, 2*time.Minute),
 		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
 		accountDates:    cache.New(24*time.Hour, time.Hour),
 		accountSlots:    semaphore.NewWeighted(maxAccountLookups),
@@ -157,6 +167,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	})
 	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.handleComAtprotoSyncSubscribeRepos)
 	e.GET("/xrpc/place.stream.live.subscribeSegments", s.handlePlaceStreamLiveSubscribeSegments)
+	e.GET("/xrpc/place.stream.media.subscribeViewCounts", s.handlePlaceStreamMediaSubscribeViewCounts)
 	e.POST("/xrpc/com.atproto.space.confirmRegistration", s.handleComAtprotoSpaceConfirmRegistration)
 	e.POST("/xrpc/com.atproto.space.notifySpaceUpdate", s.handleComAtprotoSpaceNotifySpaceUpdate)
 	// Reports select a labeler and attach evidence before forwarding to the PDS.

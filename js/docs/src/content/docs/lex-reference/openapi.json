@@ -305,6 +305,67 @@
         ]
       }
     },
+    "/xrpc/app.bsky.actor.searchActorsTypeahead": {
+      "get": {
+        "summary": "Find actor suggestions for a prefix search term. Expected use is for auto-completion during text field entry. Does not require auth.",
+        "operationId": "app.bsky.actor.searchActorsTypeahead",
+        "tags": ["app.bsky.actor"],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "actors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/app.bsky.actor.defs_profileViewBasic"
+                      }
+                    }
+                  },
+                  "required": ["actors"]
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Search query prefix; not a full query string.",
+            "schema": {
+              "type": "string",
+              "description": "Search query prefix; not a full query string."
+            }
+          },
+          {
+            "name": "term",
+            "in": "query",
+            "required": false,
+            "description": "DEPRECATED: use 'q' instead.",
+            "schema": {
+              "type": "string",
+              "description": "DEPRECATED: use 'q' instead."
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ]
+      }
+    },
     "/xrpc/app.bsky.feed.getFeedSkeleton": {
       "get": {
         "summary": "Get a skeleton of a feed provided by a feed generator. Auth is optional, depending on provider requirements, and provides the DID of the requester. Implemented by Feed Generator Service.",
@@ -4934,6 +4995,62 @@
                 "required": ["uploadId"]
               }
             }
+          }
+        }
+      }
+    },
+    "/xrpc/place.stream.media.subscribeViewCounts": {
+      "get": {
+        "summary": "Follow a video's view counts as they change. Sends a #viewCounts on connect, then another each time the node indexes a new place.stream.media.viewCount record for the video. Messages are JSON text frames.",
+        "operationId": "place.stream.media.subscribeViewCounts",
+        "tags": ["place.stream.media"],
+        "x-websocket": true,
+        "responses": {
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "message"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "oneOf": [
+                        {
+                          "const": "VideoNotFound"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "uri",
+            "in": "query",
+            "required": true,
+            "description": "AT-URI of the place.stream.video record.",
+            "schema": {
+              "type": "string",
+              "description": "AT-URI of the place.stream.video record.",
+              "format": "uri"
+            }
+          }
+        ],
+        "x-websocket-message": {
+          "schema": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/place.stream.media.subscribeViewCounts_viewCounts"
+              }
+            ]
           }
         }
       }
@@ -9712,6 +9829,20 @@
       },
       "place.stream.video": {
         "description": "Unknown type"
+      },
+      "place.stream.media.subscribeViewCounts_viewCounts": {
+        "type": "object",
+        "description": "A video's current view counts: the whole totals, not a change to them.",
+        "properties": {
+          "uri": {
+            "type": "string",
+            "format": "uri"
+          },
+          "viewCounts": {
+            "$ref": "#/components/schemas/place.stream.media.getVideo_viewCountSummary"
+          }
+        },
+        "required": ["uri", "viewCounts"]
       },
       "place.stream.multistream.target": {
         "description": "Unknown type"

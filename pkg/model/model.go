@@ -61,7 +61,6 @@ type Model interface {
 
 	CreateFeedPost(ctx context.Context, post *FeedPost) error
 	ListFeedPosts() ([]FeedPost, error)
-	ListFeedPostsByType(feedType string, limit int, after int64) ([]FeedPost, error)
 	GetFeedPost(uri string) (*FeedPost, error)
 	GetReplies(repoDID string) ([]appbsky.FeedDefs_PostView, error)
 
@@ -70,6 +69,7 @@ type Model interface {
 	GetLatestLivestreamForRepo(repoDID string) (*Livestream, error)
 	GetLivestreamByPostURI(postURI string) (*Livestream, error)
 	GetLatestLivestreams(limit int, before *time.Time, dids []string) ([]Livestream, error)
+	ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLivestreamsQuery) ([]Livestream, error)
 
 	CreateTeleport(ctx context.Context, tp *Teleport) error
 	GetLatestTeleportForRepo(repoDID string) (*Teleport, error)

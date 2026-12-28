@@ -93,6 +93,8 @@ var StatefulDBModels = []any{
 	Upload{},
 	DraftVideo{},
 	CDNLogPart{},
+	CountedView{},
+	ViewCountWindow{},
 	Lease{},
 	AccessGrant{},
 }

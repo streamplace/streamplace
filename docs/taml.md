@@ -36,7 +36,8 @@ token encoding in `pkg/captions/transcript`, records in
   [muxl-tracks.md](muxl-tracks.md#livestreams)). Without them, a VOD made of the stream has the
   captions in its recording's caption track, and no transcript.
 - **Clips.** A clip with tracks of its own has a transcript of its own, with the
-  words spoken in it.
+  words spoken in it. A clip that refers to the stream's own tracks shows the
+  caption track among them; captions a node added by itself don't show on it.
 - **Redaction.** Cutting audio removes the words spoken in the range from every
   transcript of it, in place. Keeping the old version, as §6 asks of
   corrections, would keep what was taken out.

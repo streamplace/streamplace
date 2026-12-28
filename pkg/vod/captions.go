@@ -80,14 +80,15 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 				out.cues[track.ID] = clipCaptionCues(parent.cues[track.ID], time.Duration(clip.Start)*time.Millisecond, time.Duration(clip.End)*time.Millisecond)
 			}
 		} else if src := rec.Source.MediaDefs_SourceTracks; src != nil {
-			blobs, err := p.Model.TrackBlobs(ctx, src.Tracks)
-			if err != nil {
+			if err := p.readTracks(ctx, src.Tracks, uri, out); err != nil {
 				return nil, err
 			}
-			for _, cid := range blobs {
-				if err := p.readMuxl(ctx, cid, uri, out); err != nil {
-					return nil, err
-				}
+		} else if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil && len(clip.Tracks) > 0 {
+			if err := p.readTracks(ctx, clip.Tracks, clip.Tracks[0].Uri, out); err != nil {
+				return nil, err
+			}
+			for id, cues := range out.cues {
+				out.cues[id] = clipCaptionCues(cues, time.Duration(clip.Start)*time.Millisecond, time.Duration(clip.End)*time.Millisecond)
 			}
 		}
 	}
@@ -117,6 +118,19 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 	}
 	sort.Slice(out.tracks, func(i, j int) bool { return out.tracks[i].ID < out.tracks[j].ID })
 	return out, nil
+}
+
+func (p *VideoCaptions) readTracks(ctx context.Context, tracks []comatproto.RepoStrongRef, uri string, out *videoCaptionView) error {
+	blobs, err := p.Model.TrackBlobs(ctx, tracks)
+	if err != nil {
+		return err
+	}
+	for _, cid := range blobs {
+		if err := p.readMuxl(ctx, cid, uri, out); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *VideoCaptions) readMuxl(ctx context.Context, cid, uri string, out *videoCaptionView) error {

@@ -75,18 +75,8 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlobs(ctx, uri)
+	resolved, meta, err := s.resolvePlayable(ctx, uri, did)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
-		return nil, err
-	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobs)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.gateClipPolicy(ctx, uri, did, resolved, meta); err != nil {
 		return nil, err
 	}
 	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.clipStartMS, resolved.clipEndMS, start, end)
@@ -94,6 +84,23 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 		return nil, echo.NewHTTPError(http.StatusNotFound, "ClipRedacted")
 	}
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
+}
+
+// resolvePlayable finds the media of did's video at uri, and refuses media that
+// can't be shown there.
+func (s *Server) resolvePlayable(ctx context.Context, uri, did string) (*resolvedVideo, *vod.Metafile, error) {
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
+		return nil, nil, err
+	}
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return resolved, meta, s.gateClipPolicy(ctx, uri, did, resolved, meta)
 }
 
 // hasSegments reports whether there is anything to play in [startMS, endMS). The
@@ -190,18 +197,8 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlobs(ctx, aturi.String())
+	_, meta, err := s.resolvePlayable(ctx, aturi.String(), did)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
-		return nil, err
-	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobs)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.gateClipPolicy(ctx, aturi.String(), did, resolved, meta); err != nil {
 		return nil, err
 	}
 	out := &vod.ServableVideo{OwnerDID: did, SID: session.ID, Tracks: make(map[string]vod.ServableTrack, len(meta.Tracks))}

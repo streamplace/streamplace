@@ -66,14 +66,11 @@ func (s *Server) resolveCaptionSource(ctx context.Context, streamer, video strin
 	if _, err := s.loadVideoRecord(ctx, uri); err != nil {
 		return captionSource{}, err
 	}
-	resolved, err := s.resolveVideoBlobs(ctx, uri)
+	_, _, err = s.resolvePlayable(ctx, uri, aturi.Authority().String())
 	var he *echo.HTTPError
-	if err == nil {
-		err = s.gateVideoBlob(ctx, resolved.blobs...)
-	} else if errors.As(err, &he) && (he.Code == http.StatusNotFound || he.Code == http.StatusUnprocessableEntity) {
-		err = nil // a video can have transcripts without its media being here
-	}
-	if err != nil {
+	missing := errors.As(err, &he) && (he.Code == http.StatusNotFound || he.Code == http.StatusUnprocessableEntity)
+	// A video can have transcripts without its media being here.
+	if err != nil && !missing {
 		return captionSource{}, err
 	}
 	return captionSource{video: uri}, nil

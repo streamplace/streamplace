@@ -1,0 +1,59 @@
+appId: ${APP_ID}
+onFlowComplete:
+  - runScript:
+      file: dvr.js
+      env:
+        DVR_STEP: "off"
+---
+# Web counterpart: dvr-redaction.spec.ts.
+- runScript:
+    file: dvr.js
+    env:
+      DVR_STEP: "on"
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 30000
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test stream.*"
+    timeout: 30000
+# The app shows the bar once a segment made with DVR on arrives; then let
+# enough of the stream build up to rewind into.
+- extendedWaitUntil:
+    visible:
+      text: "Live DVR position"
+    timeout: 60000
+- repeat:
+    while:
+      true: ${output.dvrPublished !== true}
+    times: 15
+    commands:
+      - runScript:
+          file: dvr.js
+          env:
+            DVR_STEP: check
+      - waitForAnimationToEnd:
+          timeout: 5000
+- assertTrue: ${output.dvrPublished}
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          text: "Live DVR position"
+          point: "20%,50%"
+      - extendedWaitUntil:
+          visible:
+            id: "player-live-badge"
+          timeout: 15000
+- takeScreenshot: dvr-rewound
+- tapOn:
+    id: "player-live-badge"
+- extendedWaitUntil:
+    notVisible:
+      id: "player-live-badge"
+    timeout: 20000
+- takeScreenshot: dvr-live

@@ -71,3 +71,72 @@ test("bootstrap: retry a failed common chunk without replaying Metro", async ({
   expect(attempts).toBe(2);
   expect(runtimeRequests).toBe(1);
 });
+
+const LIVE_USERS = /\/xrpc\/place\.stream\.live\.getLiveUsers/;
+
+// Native renders the same loading gates, but Maestro cannot delay requests.
+test("bootstrap: a spinner stays up until streams appear", async ({ page }) => {
+  await page.addInitScript(() => {
+    let started = false;
+    (window as any).blankFrames = 0;
+    const sample = () => {
+      const shown = [
+        ...document.querySelectorAll(
+          '[role="progressbar"], [data-testid="home-stream-card"]',
+        ),
+      ].some((el) => el.checkVisibility() && el.getBoundingClientRect().width);
+      if (shown) started = true;
+      else if (started) (window as any).blankFrames++;
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+
+  // One delayed request per gate between the HTML spinner and the feed.
+  const delayed = new Set<string>();
+  for (const [gate, url] of Object.entries({
+    translations: /\/locales\/.*\.json/,
+    fonts: /Geist-Regular.*\.ttf/,
+    session: /\/oauth\/downstream\/client-metadata\.json/,
+    streams: LIVE_USERS,
+  })) {
+    await page.context().route(url, async (route) => {
+      delayed.add(gate);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await route.continue();
+    });
+  }
+  await page.goto("/");
+  await expect(page.getByTestId("home-stream-card").first()).toBeVisible();
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+
+  expect([...delayed].sort()).toEqual([
+    "fonts",
+    "session",
+    "streams",
+    "translations",
+  ]);
+  expect(await page.evaluate(() => (window as any).blankFrames)).toBe(0);
+});
+
+test("home: streams stay on screen while a failed refresh retries", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const card = page.getByTestId("home-stream-card").first();
+  await expect(card).toBeVisible();
+
+  await page
+    .context()
+    .route(LIVE_USERS, (route) => route.fulfill({ status: 503 }));
+  await expect(page.getByText(/error fetching the latest/)).toBeVisible();
+
+  // Hold the next poll so the feed is both failed and loading.
+  await page.context().unrouteAll();
+  const retrying = Promise.withResolvers<void>();
+  await page.context().route(LIVE_USERS, () => retrying.resolve());
+  await retrying.promise;
+  await expect(page.locator('[role="progressbar"]')).toHaveCount(0);
+  expect(await card.isVisible()).toBe(true);
+  await page.context().unrouteAll({ behavior: "ignoreErrors" });
+});

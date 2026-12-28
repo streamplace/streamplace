@@ -1,6 +1,5 @@
 import {
   ACTIVITY_LABEL_DISPLAY,
-  Skeleton,
   Text,
   useBrandingAsset,
   useDefaultStreamer,
@@ -17,6 +16,7 @@ import { EmptyState } from "components/empty-state";
 import ErrorBox from "components/error/error";
 import StreamCardHorizontal, { StreamCardSize } from "components/home/cards";
 import LiveDot from "components/home/live-dot";
+import Loading from "components/loading/loading";
 import PullToRefreshScrollView from "components/pull-to-refresh";
 import { Image } from "expo-image";
 import useAvatars from "hooks/useAvatars";
@@ -154,66 +154,6 @@ function HomeScreenItem({
   );
 }
 
-function StreamCardSkeleton() {
-  return (
-    <View style={{ flex: 1, gap: spacing[3] }}>
-      <Skeleton
-        radius="lg"
-        height={undefined}
-        style={{ aspectRatio: 16 / 9 }}
-      />
-      <View style={{ flexDirection: "row", gap: spacing[3] }}>
-        <Skeleton shape="circle" width={40} />
-        <View style={{ flex: 1, gap: spacing[2] }}>
-          <Skeleton shape="text" width="85%" />
-          <Skeleton shape="text" width="45%" />
-        </View>
-      </View>
-    </View>
-  );
-}
-
-// Full-page skeleton grid matching the real column layout so nothing
-// shifts when data arrives.
-function HomeSkeletonGrid() {
-  const { width } = useWindowDimensions();
-  const cols = getHomeScreenCols(width);
-  const rows = 3;
-  return (
-    <Container>
-      <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: spacing[3],
-          marginVertical: spacing[8],
-        }}
-      >
-        <Skeleton shape="circle" width={12} />
-        <Skeleton shape="text" width={180} height={20} />
-      </View>
-      {Array(rows)
-        .fill(null)
-        .map((_, r) => (
-          <View
-            key={r}
-            style={{
-              flexDirection: "row",
-              gap: spacing[6],
-              marginBottom: spacing[6],
-            }}
-          >
-            {Array(cols)
-              .fill(null)
-              .map((_, c) => (
-                <StreamCardSkeleton key={c} />
-              ))}
-          </View>
-        ))}
-    </Container>
-  );
-}
-
 export default function HomeScreen({
   contentContainerStyle = {},
 }: {
@@ -272,18 +212,11 @@ export default function HomeScreen({
     return <MobileStream route={{ params: { user: defaultStreamer } }} />;
   }
 
-  if (liveUsersError) {
-    if (liveUsersLoading) {
-      return <HomeSkeletonGrid />;
-    }
-    if (!segments) {
+  if (segments === null) {
+    if (liveUsersError && !liveUsersLoading) {
       return <ErrorBox onRetry={refreshLiveUsers} />;
     }
-  }
-
-  if (segments === null) {
-    // Only show loading if not using mock data and no segments yet
-    return <HomeSkeletonGrid />;
+    return <Loading />;
   }
 
   let cols = getHomeScreenCols(width);

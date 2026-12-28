@@ -6,11 +6,13 @@ import {
 import * as Sentry from "@sentry/react-native";
 import {
   BrandedThemeProvider,
+  getMetaContent,
   I18nProvider,
   PortalHost,
   ThemeProvider,
   StreamplaceProvider as ZustandStreamplaceProvider,
 } from "@streamplace/components";
+import Loading from "components/loading/loading";
 import * as Font from "expo-font";
 import { useFonts } from "expo-font";
 import BlueskyProvider from "features/bluesky/blueskyProvider";
@@ -68,6 +70,10 @@ const SPDarkTheme = {
   },
 };
 
+// Boot spinners above BrandedThemeProvider still use the node's primary color.
+const primary = getMetaContent("primaryColor")?.data;
+const bootColors = primary ? { primary } : undefined;
+
 function ProviderInner({
   children,
   linking,
@@ -100,10 +106,11 @@ function ProviderInner({
       <NavigationContainer theme={SPDarkTheme} linking={linking}>
         <ThemeProvider
           forcedTheme="dark"
+          colorTheme={bootColors}
           paintDocument={false}
           portalHost={isWeb}
         >
-          <I18nProvider i18n={i18n}>
+          <I18nProvider i18n={i18n} fallback={<Loading />}>
             <StreamplaceProvider>
               <BlueskyProvider>
                 <NewStreamplaceProvider>
@@ -180,7 +187,7 @@ export const FontProvider = ({ children }: { children: React.ReactNode }) => {
   }, [later]);
 
   if (!fontLoaded && !fontError) {
-    return null;
+    return <Loading />;
   }
 
   return <>{children}</>;

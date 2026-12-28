@@ -142,7 +142,7 @@ func (s *Server) serveLiveSubtitleSegment(c echo.Context, streamer, trackID, seg
 	if w == nil {
 		return echo.NewHTTPError(http.StatusNotFound, "StreamNotLive")
 	}
-	sess, err := s.verifySession(ctx, sid, did, requestClient(c))
+	sess, err := s.verifySession(ctx, sid, did, s.requestClient(c))
 	if err != nil {
 		return err
 	}

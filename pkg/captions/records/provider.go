@@ -209,6 +209,9 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 		// whatever its source: an owner's correction replaces auto captions.
 		superseded := map[string]bool{}
 		for _, row := range rows {
+			if !trusted[row.RepoDID] {
+				continue
+			}
 			if rec, err := row.ToRecord(); err == nil && rec.DerivedFrom != nil {
 				superseded[rec.DerivedFrom.Uri] = true
 			}

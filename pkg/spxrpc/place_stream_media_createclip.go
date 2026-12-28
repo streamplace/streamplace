@@ -108,6 +108,14 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 		return nil, err
 	}
 
+	// This node evidently has the video, but listings of the clip only find that
+	// out from an indexed origin.
+	for _, tr := range meta.Tracks {
+		if err := s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), tr.BlobCID, meta.FlatHeaderSize+tr.BlobSize, "video/mp4"); err != nil {
+			log.Warn(ctx, "createClip: failed to index the video's origin", "blob", tr.BlobCID, "error", err)
+		}
+	}
+
 	// Flatten clip-of-clip onto the root sourceTracks video so playback stays 1-hop.
 	rootURI := uri
 	absStart := startMS

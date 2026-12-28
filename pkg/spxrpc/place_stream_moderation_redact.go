@@ -230,8 +230,10 @@ func (rd *redaction) run(ctx context.Context) error {
 			}
 		}
 	}
+	// The range counts from the start of that video only. The others have the
+	// same media if they were streamed then, or share a blob replaced above.
+	rd.Hit = vod.HitWallClock(rd.from, rd.to)
 	if !rd.from.IsZero() {
-		rd.Hit = vod.HitWallClock(rd.from, rd.to)
 		if err := rd.Stream(ctx, s.mm, rd.from, rd.to); err != nil {
 			return err
 		}
@@ -240,7 +242,7 @@ func (rd *redaction) run(ctx context.Context) error {
 		}
 	}
 	for i := range videos {
-		if rd.Hit != nil && videos[i].uri != rd.video && strings.HasPrefix(videos[i].uri, "at://"+rd.DID+"/") {
+		if videos[i].uri != rd.video && strings.HasPrefix(videos[i].uri, "at://"+rd.DID+"/") {
 			if err := rd.redactVideo(ctx, &videos[i]); err != nil {
 				return err
 			}

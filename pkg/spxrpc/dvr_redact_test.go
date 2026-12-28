@@ -697,6 +697,25 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		},
 	}, parse(vodLateClipURI)))
 
+	// Another upload of the streamer's, which has nothing to do with it.
+	otherCID, _ := buildStoredVODFromSegments(t, store, threeSegs[:2])
+	otherTrackURI := "at://" + streamerDID + "/place.stream.media.track/3lothertr1"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: otherCID, TrackId: "1", MediaType: "video"},
+		},
+	}, parse(otherTrackURI)))
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title:     "Another VOD",
+		CreatedAt: t0.Format(time.RFC3339),
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				LexiconTypeID: "place.stream.media.defs#sourceTracks",
+				Tracks:        []comatproto.RepoStrongRef{{Uri: otherTrackURI, Cid: "bafyothertr1"}},
+			},
+		},
+	}, parse("at://"+streamerDID+"/place.stream.video/3lothervod1")))
+
 	// 5a. Audio redaction on GOP 0 rewrites blob, purges unredacted blob, and ripples out to VOD + clips.
 	audioStartMS, audioEndMS := int64(0), seg0MS-50
 	audioRedactOut, err := s.handlePlaceStreamModerationRedactMedia(authCtx(modSess), &placestream.ModerationRedactMedia_Input{
@@ -710,6 +729,9 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, int64(1), audioRedactOut.RedactedSegments)
 	_, err = store.Open(ctx, vod.BlobsPrefix+vodCID+".mp4")
 	require.ErrorIs(t, err, blob.ErrNotFound, "original unredacted VOD blob must be deleted from storage")
+	other, err := store.Open(ctx, vod.BlobsPrefix+otherCID+".mp4")
+	require.NoError(t, err, "a range of one video must not be cut out of another")
+	require.NoError(t, other.Close())
 	reqOldBlob := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(streamerDID)+"&cid="+url.QueryEscape(vodCID)+".m4s", nil)
 	recOldBlob := httptest.NewRecorder()
 	require.Equal(t, http.StatusNotFound, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(reqOldBlob, recOldBlob))).Code)

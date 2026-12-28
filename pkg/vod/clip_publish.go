@@ -16,7 +16,6 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
-	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
@@ -104,9 +103,10 @@ func (r *Recordings) PublishLiveClip(ctx context.Context, in LiveClipInput) (*Pu
 			return nil, err
 		}
 	}
-	tracks, err := publishTracks(ctx, streamerClient, in.StreamerDID, r.SigningKey(in.StreamerDID), blobs, nil)
+	// A redaction of the stream only finds clips that have these records.
+	tracks, err := publishMuxlTracks(ctx, streamerClient, in.StreamerDID, r.SigningKey(in.StreamerDID), blobs, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("publish the clip's tracks for the streamer: %w", err)
 	}
 	if err := r.remember(ctx, in.StreamerDID, in.Clip, tracks); err != nil {
 		return nil, err
@@ -141,9 +141,6 @@ func (r *Recordings) remember(ctx context.Context, did string, clip *Clip, track
 	now := time.Now().UTC()
 	var rows []*statedb.RecordedTrack
 	for _, t := range tracks {
-		if _, ok := t.Record.(*ingdasl.MuxlTrack); !ok {
-			continue
-		}
 		meta, err := readMetafile(ctx, r.Store, t.Blob.CID)
 		if err != nil {
 			return err

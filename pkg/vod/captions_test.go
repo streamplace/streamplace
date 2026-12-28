@@ -127,4 +127,11 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 	got, err = p.Cues(ctx, clip, "canonical-auto-en")
 	require.NoError(t, err)
 	require.Equal(t, []captions.TimedCue{{ID: "archived", Text: "The mastered text", End: wantEnd - wantStart - 100*time.Millisecond}}, got)
+
+	// Without the media, there are still its transcripts.
+	remote, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	tracks, err = (&VideoCaptions{Model: m, Store: remote, Records: &records.Provider{Store: m}}).Tracks(ctx, video)
+	require.NoError(t, err)
+	require.NotEmpty(t, tracks)
 }

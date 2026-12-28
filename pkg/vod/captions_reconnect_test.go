@@ -95,7 +95,7 @@ func reconnectCaptionFixture(t *testing.T, changeLanguage bool) (*videoCaptionVi
 	require.Len(t, tracks, 3)
 	out := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
 	for _, track := range tracks {
-		require.NoError(t, (&VideoCaptions{Store: store}).readMuxl(ctx, track.CID, "at://did:plc:alice/place.stream.video/vod", out))
+		require.NoError(t, (&VideoCaptions{Store: store}).addArchived(ctx, track.CID, "did:plc:alice", out))
 	}
 	return out, captionTicks(source[0].Durations["1"]+source[1].Durations["1"], scale) + 100*time.Millisecond
 }

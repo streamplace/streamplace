@@ -314,7 +314,7 @@ func (a *StreamplaceAPI) streamKeyStreamer(ctx context.Context, key string) (str
 	if err != nil {
 		return "", err.Error()
 	}
-	ms, err := a.MakeMediaSigner(ctx, key)
+	ms, err := a.makeMediaSigner(ctx, key, true)
 	if err != nil {
 		return "", "This stream key isn't valid. Copy a fresh one from your Streamplace dashboard."
 	}
@@ -337,7 +337,7 @@ func (a *StreamplaceAPI) HandleFMP4Ingest(ctx context.Context) httprouter.Handle
 			errors.WriteHTTPUnauthorized(w, err.Error(), err)
 			return
 		}
-		mediaSigner, err := a.MakeMediaSigner(r.Context(), key)
+		mediaSigner, err := a.makeMediaSigner(r.Context(), key, true)
 		if err != nil {
 			errors.WriteHTTPUnauthorized(w, "invalid authorization key", err)
 			return

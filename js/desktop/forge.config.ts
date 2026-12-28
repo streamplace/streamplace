@@ -176,6 +176,9 @@ export default async function () {
       new WebpackPlugin({
         mainConfig,
         packageSourceMaps: true,
+        // Forge's default, plus blob: workers for the capture window's WASM AAC encoder.
+        devContentSecurityPolicy:
+          "default-src 'self' 'unsafe-inline' data:; script-src 'self' 'unsafe-eval' 'unsafe-inline' data:; worker-src 'self' blob:",
         renderer: {
           config: rendererConfig,
           entryPoints: [

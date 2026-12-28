@@ -23,6 +23,13 @@ func (a *StreamplaceAPI) resolveIngestKey(ctx context.Context, key string) (stri
 }
 
 func (a *StreamplaceAPI) MakeMediaSigner(ctx context.Context, keyStr string) (media.MediaSigner, error) {
+	return a.makeMediaSigner(ctx, keyStr, false)
+}
+
+// makeMediaSigner authenticates a stream key. With pdsProof (the internal
+// listener), an upstream node takes an account with no local login on its
+// PDS's word, and indexes it until ctx ends.
+func (a *StreamplaceAPI) makeMediaSigner(ctx context.Context, keyStr string, pdsProof bool) (media.MediaSigner, error) {
 	if len(keyStr) < 2 || keyStr[0] != 'z' {
 		return nil, fmt.Errorf("invalid authorization key (not a multibase base58btc string)")
 	}
@@ -60,6 +67,17 @@ func (a *StreamplaceAPI) MakeMediaSigner(ctx context.Context, keyStr string) (me
 	did := string(didBytes)
 
 	if did != "" {
+		if pdsProof {
+			// Each request holds the account itself, however many overlap.
+			if err := a.ATSync.AuthorizeStreamKey(ctx, did, pub.DIDKey()); err != nil {
+				return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
+			}
+		} else if loggedIn, err := a.ATSync.LoggedIn(ctx, did); err != nil {
+			return nil, fmt.Errorf("could not resolve streamplace key: %w", err)
+		} else if !loggedIn {
+			// Another request's hold makes did indexable, not a public ingest.
+			return nil, fmt.Errorf("could not resolve streamplace key: %w: %s", atproto.ErrRepoNotLocal, did)
+		}
 		repo, err := a.ATSync.SyncBlueskyRepo(ctx, did, a.Model)
 		if err != nil {
 			return nil, fmt.Errorf("could not resolve streamplace key: %w", err)

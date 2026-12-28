@@ -2,6 +2,7 @@ import type {
   CaptureConfig,
   StreamWebsiteCaptureBridge,
 } from "./capture-bridge";
+import { runFmp4 } from "./capture-fmp4";
 import { forceStereoOpusSdp } from "./stream-website-config";
 
 declare global {
@@ -22,7 +23,7 @@ interface StatsSnapshot {
 }
 
 function createSilentAudioTrack(): {
-  track: MediaStreamTrack;
+  track: MediaStreamAudioTrack;
   cleanup: () => void;
 } {
   const ctx = new AudioContext({ sampleRate: 48000 });
@@ -197,8 +198,7 @@ async function run(): Promise<void> {
   }
 
   let audioTrack = stream.getAudioTracks()[0];
-  let silentFallback: { track: MediaStreamTrack; cleanup: () => void } | null =
-    null;
+  let silentFallback: ReturnType<typeof createSilentAudioTrack> | null = null;
   if (!audioTrack) {
     bridge.log(
       "warn",
@@ -245,6 +245,13 @@ async function run(): Promise<void> {
       bridge.fatal("Captured video track ended");
     }
   });
+
+  if (config.transport === "fmp4") {
+    const stop = new AbortController();
+    window.addEventListener("beforeunload", () => stop.abort());
+    await runFmp4(bridge, config, videoTrack, audioTrack, stop.signal);
+    return;
+  }
 
   const connect = async (): Promise<void> => {
     if (stopped) return;

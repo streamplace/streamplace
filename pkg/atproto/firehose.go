@@ -77,6 +77,11 @@ type ATProtoSynchronizer struct {
 	// sweeping is held for the length of a sweep, so the periodic ticker
 	// cannot start a second one on top of the first.
 	sweeping sync.Mutex
+
+	// streamKeys counts, per DID, the open requests whose stream key the DID's
+	// PDS vouched for (AuthorizeStreamKey). Never persisted.
+	streamKeyMu sync.Mutex
+	streamKeys  map[string]int
 }
 
 func (atsync *ATProtoSynchronizer) markSeen() {

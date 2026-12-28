@@ -18,7 +18,7 @@ func init() {
 	glex.RegisterType("ing.dasl.taml.transcript", &TamlTranscript{})
 }
 
-// One version of a transcript in one language, listing its chunks. A published version is never changed: a correction is a new record whose derivedFrom names the version it corrects.
+// One version of a transcript in one language, listing its chunks. A finished version is never changed: a correction is a new record whose derivedFrom names the version it corrects. The transcript of a stream that is still live is one version, rewritten as it grows.
 type TamlTranscript struct {
 	LexiconTypeID string `json:"$type,omitempty"`
 	// chunks: The chunk records in time order.
@@ -28,7 +28,7 @@ type TamlTranscript struct {
 	DerivedFrom *comatproto.RepoStrongRef `json:"derivedFrom,omitempty"`
 	// language: BCP 47 language of the text.
 	Language string `json:"language"`
-	// media: What the transcript is of, with a pin for the audio.
+	// media: What the transcript is of.
 	Media TamlTranscript_Media `json:"media"`
 	// originMs: The point on the media's timeline that a chunk's startMs 0 refers to. Default 0.
 	OriginMs   *int64                     `json:"originMs,omitempty"`
@@ -66,7 +66,7 @@ func (t *TamlTranscript) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
 
-// What the transcript is of, with a pin for the audio.
+// What the transcript is of.
 type TamlTranscript_Media struct {
 	TamlTranscript_FileMedia   *TamlTranscript_FileMedia
 	TamlTranscript_HostedMedia *TamlTranscript_HostedMedia
@@ -161,143 +161,6 @@ func (t *TamlTranscript_Media) UnmarshalCBOR(b []byte) error {
 	}
 }
 
-// TamlTranscript_Audio is a "audio" in the ing.dasl.taml.transcript schema.
-type TamlTranscript_Audio struct {
-	LexiconTypeID string                   `json:"$type,omitempty"`
-	Pin           TamlTranscript_Audio_Pin `json:"pin"`
-	// record: The host's record for the audio track.
-	Record *string `json:"record,omitempty"`
-}
-
-// RecordTypeID implements glex.Record.
-func (t *TamlTranscript_Audio) RecordTypeID() string { return "ing.dasl.taml.transcript#audio" }
-
-func (t *TamlTranscript_Audio) MarshalCBOR(w io.Writer) error {
-	if t == nil {
-		_, err := w.Write(cbg.CborNull)
-		return err
-	}
-	// stamp $type on a copy so marshal never mutates the record
-	cp := *t
-	cp.LexiconTypeID = "ing.dasl.taml.transcript#audio"
-	return glex.MarshalCBOR(w, &cp)
-}
-
-func (t *TamlTranscript_Audio) UnmarshalCBOR(r io.Reader) error {
-	return glex.UnmarshalCBOR(r, t)
-}
-
-type TamlTranscript_Audio_Pin struct {
-	TamlTranscript_FilePin  *TamlTranscript_FilePin
-	TamlTranscript_HostPin  *TamlTranscript_HostPin
-	TamlTranscript_TrackPin *TamlTranscript_TrackPin
-	// Raw preserves a variant whose $type is not in this union's generated
-	// set, so unrecognized variants still round-trip losslessly through
-	// decode/re-encode. Nil when a known variant is set.
-	Raw *glex.RawRecord
-}
-
-// MarshalJSON emits the set variant, stamped with its $type, per the atproto
-// union wire format. The value receiver stamps a copy, so the variant is
-// never mutated and both TamlTranscript_Audio_Pin and *TamlTranscript_Audio_Pin marshal correctly.
-func (t TamlTranscript_Audio_Pin) MarshalJSON() ([]byte, error) {
-	if t.TamlTranscript_FilePin != nil {
-		cp := *t.TamlTranscript_FilePin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#filePin"
-		return json.Marshal(&cp)
-	}
-	if t.TamlTranscript_HostPin != nil {
-		cp := *t.TamlTranscript_HostPin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#hostPin"
-		return json.Marshal(&cp)
-	}
-	if t.TamlTranscript_TrackPin != nil {
-		cp := *t.TamlTranscript_TrackPin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#trackPin"
-		return json.Marshal(&cp)
-	}
-	if t.Raw != nil {
-		if t.Raw.Encoding != "json" {
-			return nil, fmt.Errorf("cannot marshal raw %s record as JSON in union TamlTranscript_Audio_Pin", t.Raw.Encoding)
-		}
-		return t.Raw.Bytes, nil
-	}
-	return nil, fmt.Errorf("cannot marshal empty union TamlTranscript_Audio_Pin as JSON")
-}
-
-func (t *TamlTranscript_Audio_Pin) UnmarshalJSON(b []byte) error {
-	typ, err := glex.TypeExtract(b)
-	if err != nil {
-		return err
-	}
-
-	switch typ {
-	case "ing.dasl.taml.transcript#filePin":
-		t.TamlTranscript_FilePin = new(TamlTranscript_FilePin)
-		return json.Unmarshal(b, t.TamlTranscript_FilePin)
-	case "ing.dasl.taml.transcript#hostPin":
-		t.TamlTranscript_HostPin = new(TamlTranscript_HostPin)
-		return json.Unmarshal(b, t.TamlTranscript_HostPin)
-	case "ing.dasl.taml.transcript#trackPin":
-		t.TamlTranscript_TrackPin = new(TamlTranscript_TrackPin)
-		return json.Unmarshal(b, t.TamlTranscript_TrackPin)
-	default:
-		t.Raw = &glex.RawRecord{Type: typ, Encoding: "json", Bytes: append([]byte(nil), b...)}
-		return nil
-	}
-}
-
-// MarshalCBOR implements drisl.Marshaler, emitting the set variant (stamped
-// with its $type) per the atproto union wire format. go-dasl invokes this
-// when the union appears inside another record, so nested unions serialize
-// correctly.
-func (t TamlTranscript_Audio_Pin) MarshalCBOR() ([]byte, error) {
-	if t.TamlTranscript_FilePin != nil {
-		cp := *t.TamlTranscript_FilePin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#filePin"
-		return glex.MarshalCBORBytes(&cp)
-	}
-	if t.TamlTranscript_HostPin != nil {
-		cp := *t.TamlTranscript_HostPin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#hostPin"
-		return glex.MarshalCBORBytes(&cp)
-	}
-	if t.TamlTranscript_TrackPin != nil {
-		cp := *t.TamlTranscript_TrackPin
-		cp.LexiconTypeID = "ing.dasl.taml.transcript#trackPin"
-		return glex.MarshalCBORBytes(&cp)
-	}
-	if t.Raw != nil {
-		if t.Raw.Encoding != "cbor" {
-			return nil, fmt.Errorf("cannot marshal raw %s record as CBOR in union TamlTranscript_Audio_Pin", t.Raw.Encoding)
-		}
-		return t.Raw.Bytes, nil
-	}
-	return nil, fmt.Errorf("cannot marshal empty union TamlTranscript_Audio_Pin as CBOR")
-}
-
-func (t *TamlTranscript_Audio_Pin) UnmarshalCBOR(b []byte) error {
-	typ, err := glex.CborTypeExtract(b)
-	if err != nil {
-		return err
-	}
-
-	switch typ {
-	case "ing.dasl.taml.transcript#filePin":
-		t.TamlTranscript_FilePin = new(TamlTranscript_FilePin)
-		return glex.UnmarshalCBORBytes(b, t.TamlTranscript_FilePin)
-	case "ing.dasl.taml.transcript#hostPin":
-		t.TamlTranscript_HostPin = new(TamlTranscript_HostPin)
-		return glex.UnmarshalCBORBytes(b, t.TamlTranscript_HostPin)
-	case "ing.dasl.taml.transcript#trackPin":
-		t.TamlTranscript_TrackPin = new(TamlTranscript_TrackPin)
-		return glex.UnmarshalCBORBytes(b, t.TamlTranscript_TrackPin)
-	default:
-		t.Raw = &glex.RawRecord{Type: typ, Encoding: "cbor", Bytes: append([]byte(nil), b...)}
-		return nil
-	}
-}
-
 // TamlTranscript_FileMedia is a "fileMedia" in the ing.dasl.taml.transcript schema.
 //
 // Media with no host record, such as a local recording.
@@ -328,64 +191,13 @@ func (t *TamlTranscript_FileMedia) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
 
-// TamlTranscript_FilePin is a "filePin" in the ing.dasl.taml.transcript schema.
-//
-// The BLAKE3 (BDASL) CID of a file's bytes.
-type TamlTranscript_FilePin struct {
-	LexiconTypeID string `json:"$type,omitempty"`
-	Cid           string `json:"cid"`
-}
-
-// RecordTypeID implements glex.Record.
-func (t *TamlTranscript_FilePin) RecordTypeID() string { return "ing.dasl.taml.transcript#filePin" }
-
-func (t *TamlTranscript_FilePin) MarshalCBOR(w io.Writer) error {
-	if t == nil {
-		_, err := w.Write(cbg.CborNull)
-		return err
-	}
-	// stamp $type on a copy so marshal never mutates the record
-	cp := *t
-	cp.LexiconTypeID = "ing.dasl.taml.transcript#filePin"
-	return glex.MarshalCBOR(w, &cp)
-}
-
-func (t *TamlTranscript_FilePin) UnmarshalCBOR(r io.Reader) error {
-	return glex.UnmarshalCBOR(r, t)
-}
-
-// TamlTranscript_HostPin is a "hostPin" in the ing.dasl.taml.transcript schema.
-//
-// A value the host declares and changes when the audio changes.
-type TamlTranscript_HostPin struct {
-	LexiconTypeID string `json:"$type,omitempty"`
-	Id            string `json:"id"`
-}
-
-// RecordTypeID implements glex.Record.
-func (t *TamlTranscript_HostPin) RecordTypeID() string { return "ing.dasl.taml.transcript#hostPin" }
-
-func (t *TamlTranscript_HostPin) MarshalCBOR(w io.Writer) error {
-	if t == nil {
-		_, err := w.Write(cbg.CborNull)
-		return err
-	}
-	// stamp $type on a copy so marshal never mutates the record
-	cp := *t
-	cp.LexiconTypeID = "ing.dasl.taml.transcript#hostPin"
-	return glex.MarshalCBOR(w, &cp)
-}
-
-func (t *TamlTranscript_HostPin) UnmarshalCBOR(r io.Reader) error {
-	return glex.UnmarshalCBOR(r, t)
-}
-
 // TamlTranscript_HostedMedia is a "hostedMedia" in the ing.dasl.taml.transcript schema.
 //
 // Media that a host has a record for.
 type TamlTranscript_HostedMedia struct {
-	LexiconTypeID string               `json:"$type,omitempty"`
-	Audio         TamlTranscript_Audio `json:"audio"`
+	LexiconTypeID string `json:"$type,omitempty"`
+	// audio: The host's record for the audio track the timings were measured against, such as an ing.dasl.muxl.track. Its CID changes when the audio does. Absent when the track has no record.
+	Audio *comatproto.RepoStrongRef `json:"audio,omitempty"`
 	// record: The host's record for the recording. The DID it begins with is the recording's owner.
 	Record string `json:"record"`
 }
@@ -499,31 +311,5 @@ func (t *TamlTranscript_Speaker) MarshalCBOR(w io.Writer) error {
 }
 
 func (t *TamlTranscript_Speaker) UnmarshalCBOR(r io.Reader) error {
-	return glex.UnmarshalCBOR(r, t)
-}
-
-// TamlTranscript_TrackPin is a "trackPin" in the ing.dasl.taml.transcript schema.
-//
-// The BDASL CID of the DRISL-encoded list of the CIDs of the audio track's MUXL canonical segments, in time order.
-type TamlTranscript_TrackPin struct {
-	LexiconTypeID string `json:"$type,omitempty"`
-	TrackCid      string `json:"trackCid"`
-}
-
-// RecordTypeID implements glex.Record.
-func (t *TamlTranscript_TrackPin) RecordTypeID() string { return "ing.dasl.taml.transcript#trackPin" }
-
-func (t *TamlTranscript_TrackPin) MarshalCBOR(w io.Writer) error {
-	if t == nil {
-		_, err := w.Write(cbg.CborNull)
-		return err
-	}
-	// stamp $type on a copy so marshal never mutates the record
-	cp := *t
-	cp.LexiconTypeID = "ing.dasl.taml.transcript#trackPin"
-	return glex.MarshalCBOR(w, &cp)
-}
-
-func (t *TamlTranscript_TrackPin) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }

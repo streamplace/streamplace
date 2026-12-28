@@ -42,15 +42,11 @@ func TestDistributionShutdownReleasesSpeechAndStopsAdmission(t *testing.T) {
 
 type shutdownCaptionPDS struct {
 	text string
-	pin  *ingdasl.TamlTranscript_TrackPin
 }
 
 func (p *shutdownCaptionPDS) Publish(_ context.Context, _ records.Target, _, _ string, rec records.Record) (string, error) {
-	switch rec := rec.(type) {
-	case *ingdasl.TamlChunk:
+	if rec, ok := rec.(*ingdasl.TamlChunk); ok {
 		p.text = rec.Text
-	case *ingdasl.TamlTranscript:
-		p.pin = rec.Media.TamlTranscript_HostedMedia.Audio.Pin.TamlTranscript_TrackPin
 	}
 	return "bafy", nil
 }
@@ -69,5 +65,4 @@ func TestDistributionShutdownArchivesAcceptedCanonicalQueue(t *testing.T) {
 	mm.distributeCaptions(context.Background(), vs, canonical, hdr)
 	mm.ShutdownCaptions()
 	require.Equal(t, "Last accepted speech", pds.text, "shutdown drains accepted canonical segments before the final transcript snapshot")
-	require.NotNil(t, pds.pin, "the transcript pins the segments' audio track")
 }

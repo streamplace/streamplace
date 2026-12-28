@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/comatproto"
@@ -215,7 +215,7 @@ func decode(rec *ingdasl.TamlChunk) []transcript.Word {
 	return transcript.Decode(transcript.Compact{Text: rec.Text, StartMs: rec.StartMs, Timings: rec.Timings, TokenLengths: rec.TokenLengths})
 }
 
-func TestWriterBatchesFinalWordsIntoOneChunkPerFlush(t *testing.T) {
+func TestWriterGrowsOneChunkInPlace(t *testing.T) {
 	h := newHarness(t, nil)
 	h.w.StartSession(context.Background(), streamer, t0)
 
@@ -229,29 +229,45 @@ func TestWriterBatchesFinalWordsIntoOneChunkPerFlush(t *testing.T) {
 
 	h.flushed()
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 1, "one chunk for the whole batch, and no version before VersionInterval")
+	require.Len(t, calls, 2, "the chunk, then the transcript listing it")
 	chunk := calls[0].chunk()
 	require.Equal(t, constants.TAML_CHUNK, calls[0].collection)
 	require.Equal(t, "hello there general kenobi", chunk.Text)
 	require.Equal(t, int64(1000), chunk.StartMs)
 	require.Equal(t, []int64{300, 300, -3400, 300, 300}, chunk.Timings)
 	require.Nil(t, chunk.TokenLengths)
-	require.Regexp(t, `^at://did:plc:streamer/ing\.dasl\.taml\.transcript/[a-z2-7]{13}$`, chunk.Transcript)
+	require.Equal(t, calls[1].uri(), chunk.Transcript)
 	require.Equal(t, mustRKey(t, chunk.Transcript)+"-1", calls[0].rkey)
 	require.NotEmpty(t, chunk.CreatedAt)
 
 	h.flushed()
-	require.Len(t, h.repos.snapshot(), 1, "a flush with nothing new writes nothing")
+	require.Len(t, h.repos.snapshot(), 2, "a flush with nothing new writes nothing")
 
-	say(h, autoTrack, "c4", 70_000, "later")
+	say(h, autoTrack, "c4", 7000, "later")
 	h.buffered(streamer, 1)
 	h.flushed()
 	calls = h.repos.snapshot()
-	require.Len(t, calls, 2)
-	require.Equal(t, "later", calls[1].chunk().Text)
-	require.Equal(t, int64(70_000), calls[1].chunk().StartMs, "startMs always counts from originMs, not from the previous chunk")
-	require.Equal(t, chunk.Transcript, calls[1].chunk().Transcript, "both chunks are first written for the same version")
-	require.NotEqual(t, calls[0].rkey, calls[1].rkey)
+	require.Len(t, calls, 4)
+	require.Equal(t, "hello there general kenobi later", calls[2].chunk().Text)
+	require.Equal(t, []string{calls[0].uri(), calls[1].uri()}, []string{calls[2].uri(), calls[3].uri()}, "the same two records are rewritten")
+
+	first := calls[3].transcript()
+	require.Equal(t, []string{calls[2].uri()}, []string{first.Chunks[0].Uri})
+	c, err := spid.GetCID(calls[2].rec)
+	require.NoError(t, err)
+	require.Equal(t, c.String(), first.Chunks[0].Cid, "listed by the CID the rewritten chunk has")
+	require.Equal(t, calls[1].transcript().CreatedAt, first.CreatedAt)
+	require.Nil(t, first.DerivedFrom)
+	require.Equal(t, "en", first.Language)
+	require.Equal(t, t0.UnixMilli(), *first.OriginMs)
+	media := first.Media.TamlTranscript_HostedMedia
+	require.NotNil(t, media)
+	require.Equal(t, "at://"+streamer+"/place.stream.livestream/3abc", media.Record)
+	p := first.Provenance
+	require.Equal(t, "automatic", *p.Method)
+	require.Equal(t, "whisper-base-q5_1", *p.Engine)
+	require.Equal(t, nodeDID, *p.Producer.Did)
+	require.True(t, *p.Live)
 }
 
 func mustRKey(t *testing.T, uri string) string {
@@ -260,79 +276,29 @@ func mustRKey(t *testing.T, uri string) string {
 	return u.RecordKey().String()
 }
 
-func TestWriterListsChunksInVersions(t *testing.T) {
-	h := newHarness(t, nil)
+func TestWriterStartsANewChunkWhenOneIsLongEnough(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.Chunking.TargetSpan = time.Minute })
 	h.w.StartSession(context.Background(), streamer, t0)
-	h.w.AddAudio(streamer, bdasl.CID([]byte("segment 1")))
 	say(h, autoTrack, "c1", 0, "one")
+	say(h, autoTrack, "c2", 61_000, "two.")
+	say(h, autoTrack, "c3", 62_000, "three")
+	h.buffered(streamer, 3)
+	h.flushed()
+	say(h, autoTrack, "c4", 63_000, "four")
 	h.buffered(streamer, 1)
 	h.flushed()
 
-	h.advance(DefaultVersionInterval)
-	say(h, autoTrack, "c2", 1000, "two")
-	h.buffered(streamer, 1)
-	h.flushed()
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 3, "two chunks, then the version listing both")
-	first := calls[2].transcript()
-	require.NotNil(t, first)
-	require.Equal(t, calls[2].uri(), calls[0].chunk().Transcript, "chunks name the version they were first written for")
-	require.Equal(t, calls[2].uri(), calls[1].chunk().Transcript)
-	require.Equal(t, []string{calls[0].uri(), calls[1].uri()}, []string{first.Chunks[0].Uri, first.Chunks[1].Uri})
-	for i, ref := range first.Chunks {
-		c, err := spid.GetCID(calls[i].rec)
-		require.NoError(t, err)
-		require.Equal(t, c.String(), ref.Cid, "a version lists each chunk by the CID it has")
-	}
-	require.Nil(t, first.DerivedFrom)
-	require.Equal(t, "en", first.Language)
-	require.Equal(t, t0.UnixMilli(), *first.OriginMs)
-	media := first.Media.TamlTranscript_HostedMedia
-	require.NotNil(t, media)
-	require.Equal(t, "at://"+streamer+"/place.stream.livestream/3abc", media.Record)
-	require.Equal(t, mustPin(t, []string{bdasl.CID([]byte("segment 1"))}), media.Audio.Pin)
-	p := first.Provenance
-	require.Equal(t, "automatic", *p.Method)
-	require.Equal(t, "whisper-base-q5_1", *p.Engine)
-	require.Equal(t, nodeDID, *p.Producer.Did)
-	require.True(t, *p.Live)
-
-	// The next version follows the first and lists everything so far.
-	say(h, autoTrack, "c3", 2000, "three")
-	h.buffered(streamer, 1)
-	h.w.StopSession(streamer)
-	calls = h.repos.snapshot()
 	require.Len(t, calls, 5)
-	second := calls[4].transcript()
-	require.NotNil(t, second)
-	require.Len(t, second.Chunks, 3)
-	require.Equal(t, calls[2].uri(), second.DerivedFrom.Uri)
-	c, err := spid.GetCID(first)
-	require.NoError(t, err)
-	require.Equal(t, c.String(), second.DerivedFrom.Cid)
-	require.Equal(t, calls[4].uri(), calls[3].chunk().Transcript)
-}
-
-func TestWriterPinsTheSessionAudio(t *testing.T) {
-	h := newHarness(t, nil)
-	h.w.StartSession(context.Background(), streamer, t0)
-	audio := []string{bdasl.CID([]byte("segment 1")), bdasl.CID([]byte("segment 2"))}
-	for _, a := range audio {
-		h.w.AddAudio(streamer, a)
-	}
-	say(h, autoTrack, "c1", 0, "hi")
-	h.w.StopSession(streamer)
-	version := only(h.repos.snapshot(), constants.TAML_TRANSCRIPT)
-	require.Len(t, version, 1)
-	want := mustPin(t, audio)
-	require.Equal(t, want, version[0].transcript().Media.TamlTranscript_HostedMedia.Audio.Pin)
-	require.NotEqual(t, mustPin(t, audio[:1]).TamlTranscript_TrackPin.TrackCid, want.TamlTranscript_TrackPin.TrackCid, "every segment changes the pin")
-}
-
-func mustPin(t *testing.T, audio []string) ingdasl.TamlTranscript_Audio_Pin {
-	p, err := trackPin(audio)
-	require.NoError(t, err)
-	return p
+	require.Equal(t, "one two.", calls[0].chunk().Text)
+	require.Equal(t, "three", calls[1].chunk().Text)
+	require.Equal(t, "three four", calls[3].chunk().Text, "only the last chunk grows")
+	require.Equal(t, calls[1].uri(), calls[3].uri())
+	require.Equal(t, int64(62_000), calls[3].chunk().StartMs, "startMs always counts from originMs, not from the previous chunk")
+	latest := calls[4].transcript()
+	require.Equal(t, []string{calls[0].uri(), calls[3].uri()}, []string{latest.Chunks[0].Uri, latest.Chunks[1].Uri})
+	require.Equal(t, calls[2].transcript().Chunks[0], latest.Chunks[0])
+	require.NotEqual(t, calls[2].transcript().Chunks[1].Cid, latest.Chunks[1].Cid)
 }
 
 func TestWriterFlushesTheRestWhenTheSessionEnds(t *testing.T) {
@@ -346,12 +312,12 @@ func TestWriterFlushesTheRestWhenTheSessionEnds(t *testing.T) {
 
 	h.w.StopSession(streamer) // returns once the last record is written
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 3, "the last chunk, then a version listing both")
-	require.Equal(t, "goodbye", calls[1].chunk().Text)
-	require.Len(t, calls[2].transcript().Chunks, 2)
+	require.Len(t, calls, 4)
+	require.Equal(t, "first goodbye", calls[2].chunk().Text)
+	require.Len(t, calls[3].transcript().Chunks, 1)
 
 	h.w.StopSession(streamer) // already over: nothing happens
-	require.Len(t, h.repos.snapshot(), 3)
+	require.Len(t, h.repos.snapshot(), 4)
 }
 
 func TestWriterEndFlushTakesCuesStillQueuedOnTheHub(t *testing.T) {
@@ -424,7 +390,7 @@ func TestWriterRepoChoice(t *testing.T) {
 				require.Empty(t, calls)
 				return
 			}
-			require.Len(t, calls, 2, "a chunk and its version")
+			require.Len(t, calls, 2, "a chunk and its transcript")
 			for _, c := range calls {
 				require.Equal(t, tt.want, c.target)
 			}
@@ -479,7 +445,7 @@ func TestWriterTracksAreSeparateRecords(t *testing.T) {
 	}, byTarget)
 }
 
-func TestWriterRetriesAFailedWriteWithTheSameRecord(t *testing.T) {
+func TestWriterRetriesAFailedWriteWithItsLatestCopy(t *testing.T) {
 	h := newHarness(t, nil)
 	h.repos.fail = func(i int) error {
 		if i == 0 {
@@ -505,11 +471,9 @@ func TestWriterRetriesAFailedWriteWithTheSameRecord(t *testing.T) {
 	h.advance(10 * time.Second)
 	h.flushed()
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 3, "the retry and the records built since")
-	require.Equal(t, calls[0].rkey, calls[1].rkey, "the retry replaces, not duplicates")
-	require.Equal(t, calls[0].rec, calls[1].rec)
-	require.Equal(t, "keep me", calls[1].chunk().Text)
-	require.Equal(t, "and me", calls[2].chunk().Text)
+	require.Len(t, calls, 3, "one chunk and one transcript, not a backlog of copies")
+	require.Equal(t, calls[0].uri(), calls[1].uri())
+	require.Equal(t, "keep me and me", calls[1].chunk().Text)
 	require.Len(t, h.repos.written(), 2)
 }
 
@@ -537,12 +501,12 @@ func TestWriterBackoffGrowsAndResets(t *testing.T) {
 	require.Len(t, h.repos.snapshot(), 3)
 	h.advance(20 * time.Second)
 	h.flushed()
-	require.Len(t, h.repos.snapshot(), 4)
-	require.Len(t, h.repos.written(), 1)
+	require.Len(t, h.repos.snapshot(), 5)
+	require.Len(t, h.repos.written(), 2)
 
 	// After a success the next failure starts over at the shortest wait.
 	h.repos.fail = func(i int) error {
-		if i == 4 {
+		if i == 5 {
 			return errors.New("again")
 		}
 		return nil
@@ -550,10 +514,10 @@ func TestWriterBackoffGrowsAndResets(t *testing.T) {
 	say(h, autoTrack, "c2", 5000, "y")
 	h.buffered(streamer, 1)
 	h.flushed()
-	require.Len(t, h.repos.snapshot(), 5)
+	require.Len(t, h.repos.snapshot(), 6)
 	h.advance(5 * time.Second)
 	h.flushed()
-	require.Len(t, h.repos.snapshot(), 6)
+	require.Len(t, h.repos.snapshot(), 8)
 }
 
 func TestWriterWaitsOutARateLimit(t *testing.T) {
@@ -575,7 +539,7 @@ func TestWriterWaitsOutARateLimit(t *testing.T) {
 	require.Len(t, h.repos.snapshot(), 1)
 	h.advance(31 * time.Second)
 	h.flushed()
-	require.Len(t, h.repos.written(), 1)
+	require.Len(t, h.repos.written(), 2)
 }
 
 func TestWriterLivestreamSubjects(t *testing.T) {
@@ -623,27 +587,21 @@ func TestWriterLivestreamSubjects(t *testing.T) {
 				require.Equal(t, current, media(calls[1]))
 				return
 			}
-			require.Len(t, calls, 1)
+			require.Len(t, calls, 2)
 			require.Equal(t, "early", calls[0].chunk().Text)
+			require.Equal(t, initial, media(calls[1]))
 			if scenario == "chapter during ingest" {
 				chapter := put("chapter", t0.Add(time.Minute), nil)
 				say(h, autoTrack, "c2", 60_000, "later", "chapter")
 				h.buffered(streamer, 2)
 				h.flushed()
 				calls = h.repos.snapshot()
-				require.Len(t, calls, 3, "the old livestream's transcript is listed before the new one starts")
-				require.Equal(t, initial, media(calls[1]))
-				require.Equal(t, []string{calls[0].uri()}, []string{calls[1].transcript().Chunks[0].Uri})
+				require.Len(t, calls, 4)
 				require.Equal(t, "later chapter", calls[2].chunk().Text)
-				require.NotEqual(t, calls[0].chunk().Transcript, calls[2].chunk().Transcript)
-				h.w.StopSession(streamer)
-				calls = h.repos.snapshot()
 				require.Equal(t, chapter, media(calls[3]))
-				require.Nil(t, calls[3].transcript().DerivedFrom, "a new livestream record is a new transcript, not a version")
-				return
+				require.NotEqual(t, calls[1].uri(), calls[3].uri(), "a new livestream record starts a new transcript")
+				require.Nil(t, calls[3].transcript().DerivedFrom, "and is not a version of the old one")
 			}
-			h.w.StopSession(streamer)
-			require.Equal(t, initial, media(h.repos.snapshot()[1]))
 		})
 	}
 }
@@ -659,7 +617,7 @@ func TestWriterBackfillsFromTheHubWithoutDuplicates(t *testing.T) {
 	h.buffered(streamer, 3)
 	h.flushed()
 	calls := h.repos.snapshot()
-	require.Len(t, calls, 1)
+	require.Len(t, calls, 2)
 	require.Equal(t, "before start after", calls[0].chunk().Text)
 }
 
@@ -826,7 +784,7 @@ func TestWriterShutdownWaitsForReplacedFinishingSession(t *testing.T) {
 
 func TestWriterBoundsDedupHistoryWithoutRearchivingExpiredReplay(t *testing.T) {
 	h := newHarness(t, nil)
-	s := &session{w: h.w, streamer: streamer, mediaStart: t0, origin: true, tracks: map[string]*trackBuf{}}
+	s := &session{w: h.w, ctx: context.Background(), streamer: streamer, mediaStart: t0, origin: true, tracks: map[string]*trackBuf{}}
 	var first captions.Event
 	for i := range 100 {
 		ev := captions.Event{Streamer: streamer, Track: autoTrack, Cue: captions.Cue{ID: fmt.Sprint(i), Text: fmt.Sprintf("word%d", i), Start: t0.Add(time.Duration(i) * time.Minute), End: t0.Add(time.Duration(i)*time.Minute + time.Second), Final: true}}
@@ -841,8 +799,15 @@ func TestWriterBoundsDedupHistoryWithoutRearchivingExpiredReplay(t *testing.T) {
 	s.take(first)
 	s.flush(context.Background(), true)
 	calls := only(h.repos.snapshot(), constants.TAML_CHUNK)
-	require.Len(t, calls, 100, "an expired replay does not create another chunk")
-	require.Equal(t, "word99", calls[99].chunk().Text)
+	latest := map[string]string{}
+	for _, c := range calls {
+		latest[c.rkey] = c.chunk().Text
+	}
+	var words []string
+	for _, text := range latest {
+		words = append(words, strings.Fields(text)...)
+	}
+	require.Len(t, words, 100, "an expired replay is not written again")
 }
 
 func TestWriterExtendedCanonicalIDStaysDeduplicated(t *testing.T) {

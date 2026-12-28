@@ -129,9 +129,7 @@ func TestImportWritesANewVersion(t *testing.T) {
 		"imported en (new) and es, and the node's human track; the import replaces the auto captions it corrects")
 }
 
-// A track with a blob of its own is pinned by that blob: rewriting its record
-// leaves the transcript's pin valid.
-func TestImportPinsMuxlTrack(t *testing.T) {
+func TestImportNamesMuxlAudioTrack(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	audio := "at://" + alice + "/ing.dasl.muxl.track/audio"
@@ -155,8 +153,8 @@ func TestImportPinsMuxlTrack(t *testing.T) {
 	rec, err := rows[0].ToRecord()
 	require.NoError(t, err)
 	media := rec.Media.TamlTranscript_HostedMedia
-	require.Equal(t, audio, *media.Audio.Record)
-	require.Equal(t, "bafkr4iaudio", media.Audio.Pin.TamlTranscript_HostPin.Id)
+	require.Equal(t, audio, media.Audio.Uri)
+	require.Equal(t, "bafyrecord", media.Audio.Cid)
 }
 
 func TestImportRecordFields(t *testing.T) {
@@ -189,8 +187,8 @@ func TestImportRecordFields(t *testing.T) {
 	require.Nil(t, rec.TranslatedFrom)
 	media := rec.Media.TamlTranscript_HostedMedia
 	require.Equal(t, videoURI, media.Record)
-	require.Equal(t, audio, *media.Audio.Record)
-	require.Equal(t, "bafyaudiotrack", media.Audio.Pin.TamlTranscript_HostPin.Id, "pinned by the audio track record")
+	require.Equal(t, audio, media.Audio.Uri)
+	require.Equal(t, "bafyaudiotrack", media.Audio.Cid, "the audio track record the video lists")
 	require.Nil(t, rec.Provenance.Method, "TAML has no method for captions from a file")
 	require.Equal(t, "sentence", *rec.Provenance.TimingGranularity)
 	require.Equal(t, "Streamplace", rec.Provenance.Producer.Name)

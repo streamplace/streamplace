@@ -84,7 +84,7 @@ func (f *fixture) transcript(v fixtureVersion) string {
 	uri := "at://" + v.repo + "/ing.dasl.taml.transcript/" + v.rkey
 	rec := ingdasl.TamlTranscript{
 		LexiconTypeID: "ing.dasl.taml.transcript",
-		Media:         hostedMedia(v.media, nil, hostPin("audio")),
+		Media:         hostedMedia(v.media, nil),
 		Language:      v.lang,
 		CreatedAt:     "2026-09-30T12:00:00.000Z",
 	}
@@ -277,7 +277,7 @@ func TestProviderToleratesBrokenTranscripts(t *testing.T) {
 	require.NoError(t, f.m.UpsertTamlChunk(ctx, *odd, syntax.ATURI(oddURI)))
 	method := "manual"
 	rec := ingdasl.TamlTranscript{
-		LexiconTypeID: "ing.dasl.taml.transcript", Media: hostedMedia(videoURI, nil, hostPin("audio")), Language: "en",
+		LexiconTypeID: "ing.dasl.taml.transcript", Media: hostedMedia(videoURI, nil), Language: "en",
 		Provenance: &ingdasl.TamlTranscript_Provenance{Method: &method}, CreatedAt: "2026-09-30T12:00:00.000Z",
 		Chunks: []comatproto.RepoStrongRef{
 			// Listed with another CID: shown anyway, as unverified.

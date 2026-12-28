@@ -45,7 +45,7 @@ func TestHandleCreateUpdateIndexesTamlRecords(t *testing.T) {
 			LexiconTypeID: "ing.dasl.taml.transcript",
 			Media: ingdasl.TamlTranscript_Media{TamlTranscript_HostedMedia: &ingdasl.TamlTranscript_HostedMedia{
 				LexiconTypeID: "ing.dasl.taml.transcript#hostedMedia", Record: media,
-				Audio: ingdasl.TamlTranscript_Audio{Pin: ingdasl.TamlTranscript_Audio_Pin{TamlTranscript_HostPin: &ingdasl.TamlTranscript_HostPin{LexiconTypeID: "ing.dasl.taml.transcript#hostPin", Id: "audio"}}},
+				Audio: &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: "at://did:plc:owner/ing.dasl.muxl.track/3track", Cid: "bafyreihqa34cjfazoikjlq4zd4lqfl2t4nmrqxlxbnsahb7tmcyhvpqpbi"},
 			}},
 			Language:  "en",
 			Chunks:    []comatproto.RepoStrongRef{{Uri: chunkURI, Cid: "bafy"}},

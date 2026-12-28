@@ -151,6 +151,10 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
 	_, err = s.handlePlaceStreamMediaGetVideo(ctx, clipURI)
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
+	_, err = s.handlePlaceStreamCaptionListTracks(ctx, "", clipURI)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
+	_, err = s.handlePlaceStreamCaptionListTracks(ctx, "", fixtureURI)
+	require.NoError(t, err)
 
 	// Parent VOD playlist and shared blob remain playable.
 	rec, err = playlistReq(fixtureURI)
@@ -274,6 +278,13 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	var earlyStart, earlyEnd int64 = 0, 500
 	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &earlyStart, &earlyEnd, true)
 	require.Equal(t, constants.ClippingPolicyEveryone, pol)
+	// Footage from before policies were declared has the default, not the summary of the rest.
+	for _, tr := range mixedMeta.Tracks {
+		tr.Segments[0].ClippingPolicy = ""
+	}
+	mixedMeta.ClippingPolicy = constants.ClippingPolicyOff
+	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &earlyStart, &earlyEnd, true)
+	require.Equal(t, constants.DefaultClippingPolicy, pol)
 	var lateStart, lateEnd int64 = 0, 4000
 	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &lateStart, &lateEnd, true)
 	require.Equal(t, constants.ClippingPolicyOff, pol)

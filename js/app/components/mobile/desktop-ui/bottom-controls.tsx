@@ -233,11 +233,14 @@ export function BottomControlBar({
             <PipButton pipActive={pipActive} onHandlePip={onHandlePip} />
           )}
           <DanmuButton />
-          {ingest === null && <ClipButton />}
-          {ingest === null && (
-            <PlayerUI.CaptionsButton
-              dropdownPortalContainer={dropdownPortalContainer}
-            />
+          {/* Beside live stats these would be a second copy: the top bar has them. */}
+          {ingest === null && !liveStats && (
+            <>
+              <ClipButton />
+              <PlayerUI.CaptionsButton
+                dropdownPortalContainer={dropdownPortalContainer}
+              />
+            </>
           )}
           {ingest === null && showContextMenu && (
             <ContextMenuButton

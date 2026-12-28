@@ -180,7 +180,7 @@ func TestMoqVODEndsWhenIdle(t *testing.T) {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		r.serveVOD(ctx, req, strings.Split(path, "/"))
+		r.serveVOD(ctx, req, strings.Split(path, "/"), official.NewOriginProducer())
 	}()
 	broadcast := <-requested
 	require.NotNil(t, broadcast)

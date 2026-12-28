@@ -104,12 +104,10 @@ test("invalid handle: login typeahead recovers when the same DID verifies again"
 }) => {
   const url = process.env.SERVER_HTTPS_URL;
   test.skip(!url, "The login form requires the harness's HTTPS metadata.");
-  const endpoint =
-    "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead";
+  const endpoint = `${url}/xrpc/app.bsky.actor.searchActorsTypeahead`;
   await page.route(`${endpoint}*`, (route) => {
     const query = new URL(route.request().url()).searchParams.get("q");
     return route.fulfill({
-      headers: { "Access-Control-Allow-Origin": "*" },
       json: {
         actors: [
           {

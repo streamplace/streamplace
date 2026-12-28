@@ -16,6 +16,7 @@ import (
 
 func (s *Server) RegisterHandlersAppbsky(e *echo.Echo) error {
 	e.GET("/xrpc/app.bsky.actor.getProfile", s.HandleAppBskyActorGetProfile)
+	e.GET("/xrpc/app.bsky.actor.searchActorsTypeahead", s.HandleAppBskyActorSearchActorsTypeahead)
 	e.GET("/xrpc/app.bsky.feed.getFeedSkeleton", s.HandleAppBskyFeedGetFeedSkeleton)
 	return nil
 }
@@ -28,6 +29,29 @@ func (s *Server) HandleAppBskyActorGetProfile(c echo.Context) error {
 	var handleErr error
 	// func (s *Server) handleAppBskyActorGetProfile(ctx context.Context,actor string) (*appbsky.ActorDefs_ProfileViewDetailed, error)
 	out, handleErr = s.handleAppBskyActorGetProfile(ctx, actor)
+	if handleErr != nil {
+		return handleErr
+	}
+	return c.JSON(200, out)
+}
+
+func (s *Server) HandleAppBskyActorSearchActorsTypeahead(c echo.Context) error {
+	ctx, span := otel.Tracer("server").Start(c.Request().Context(), "HandleAppBskyActorSearchActorsTypeahead")
+	defer span.End()
+	limit := 0
+	if p := c.QueryParam("limit"); p != "" {
+		var err error
+		limit, err = strconv.Atoi(p)
+		if err != nil {
+			return err
+		}
+	}
+	q := c.QueryParam("q")
+	term := c.QueryParam("term")
+	var out *appbsky.ActorSearchActorsTypeahead_Output
+	var handleErr error
+	// func (s *Server) handleAppBskyActorSearchActorsTypeahead(ctx context.Context,limit int,q string,term string) (*appbsky.ActorSearchActorsTypeahead_Output, error)
+	out, handleErr = s.handleAppBskyActorSearchActorsTypeahead(ctx, limit, q, term)
 	if handleErr != nil {
 		return handleErr
 	}

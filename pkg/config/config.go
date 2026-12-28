@@ -172,6 +172,7 @@ type CLI struct {
 	MoqURL                      string
 	MoqMaxTracks                int
 	MoqMaxGroupMB               int
+	MoqCacheMB                  int
 	BehindHTTPSProxy            bool
 	SegmentDebugDir             string
 	AdminDIDs                   []string
@@ -208,9 +209,11 @@ type CLI struct {
 	GamesAPIURL                string
 	GamesAPIClientKey          string
 	GamesAPIClientSecret       string
+	TypeaheadURL               string
 	BetaInviteDID              string
 	ViewLogFlushInterval       time.Duration
 	ViewCountAggregateInterval time.Duration
+	ViewCountReportInterval    time.Duration
 	ViewCountAggregateLag      time.Duration
 	VODConcurrency             int
 	MaximumLiveBitrate         int
@@ -965,6 +968,17 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.GamesAPIClientSecret,
 				Sources:     urfavecli.EnvVars("SP_GAMES_API_CLIENT_SECRET"),
 			},
+			&urfavecli.StringFlag{
+				Name:        "typeahead-url",
+				Usage:       "URL of the app.bsky.actor.searchActorsTypeahead service behind the login form's handle suggestions",
+				Value:       "https://typeahead.waow.tech",
+				Destination: &cli.TypeaheadURL,
+				Sources:     urfavecli.EnvVars("SP_TYPEAHEAD_URL"),
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					cli.TypeaheadURL = strings.TrimRight(s, "/")
+					return nil
+				},
+			},
 			&urfavecli.BoolFlag{
 				Name:        "livepeer-debug",
 				Usage:       "log livepeer segments to $SP_DATA_DIR/livepeer-debug",
@@ -1193,6 +1207,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.MoqMaxGroupMB,
 				Sources:     urfavecli.EnvVars("SP_MOQ_MAX_GROUP_MB"),
 			},
+			&urfavecli.IntFlag{
+				Name:        "moq-cache-mb",
+				Usage:       "most Media over QUIC media cached per origin (the broadcasts this node serves or pushes, and each peer session's), in MiB; past it the oldest groups are dropped. 0 disables the cap, so a long stream's groups are kept until it ends",
+				Value:       256,
+				Destination: &cli.MoqCacheMB,
+				Sources:     urfavecli.EnvVars("SP_MOQ_CACHE_MB"),
+			},
 			&urfavecli.BoolFlag{
 				Name:        "behind-https-proxy",
 				Usage:       "set to true if this node is behind an https proxy and we should report https URLs even though the node isn't serving HTTPS",
@@ -1411,6 +1432,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       5 * time.Minute,
 				Destination: &cli.ViewLogFlushInterval,
 				Sources:     urfavecli.EnvVars("SP_VIEW_LOG_FLUSH_INTERVAL"),
+			},
+			&urfavecli.DurationFlag{
+				Name:        "view-count-report-interval",
+				Usage:       "How often this node publishes the views it has counted since the last report, by updating the day's place.stream.media.viewCount record of each video that gained some. Set to 0 to count views only from the view logs, as they are aggregated.",
+				Value:       30 * time.Second,
+				Destination: &cli.ViewCountReportInterval,
+				Sources:     urfavecli.EnvVars("SP_VIEW_COUNT_REPORT_INTERVAL"),
 			},
 			&urfavecli.DurationFlag{
 				Name:        "view-count-aggregate-interval",

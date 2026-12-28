@@ -1,17 +1,21 @@
+import { subscribeViewCounts, type ViewCounts } from "@streamplace/core";
 import { useEffect, useRef } from "react";
 import { place, VideoViewHydrated } from "streamplace";
-import { usePossiblyUnauthedPDSAgent } from "../streamplace-store";
+import { usePossiblyUnauthedPDSAgent, useUrl } from "../streamplace-store";
 import { getVideoStoreFromContext } from "../video-store";
 
 // Fetches the place.stream.video metadata for the given AT-URI and pushes it
 // into the surrounding VideoProvider's store. Refetches whenever the uri or
 // the active agent changes. This is the VOD analogue of the livestream
-// websocket consumer: instead of a long-lived socket, VOD metadata is a
-// one-shot read that we hydrate into the store.
+// websocket consumer: VOD metadata is a one-shot read that we hydrate into the
+// store, except its view counts, which are kept current.
 export function useVideoFetch(aturi: string) {
   const store = getVideoStoreFromContext();
   const agent = usePossiblyUnauthedPDSAgent();
+  const url = useUrl();
   const abortRef = useRef<AbortController | null>(null);
+  // The socket's latest counts, which can be newer than a getVideo in flight.
+  const liveCounts = useRef<ViewCounts | null>(null);
 
   useEffect(() => {
     if (!agent || !aturi) {
@@ -36,7 +40,9 @@ export function useVideoFetch(aturi: string) {
       )
       .then((res) => {
         if (abort.signal.aborted) return;
-        setVideo(res as unknown as VideoViewHydrated);
+        const video = res as unknown as VideoViewHydrated;
+        const viewCounts = liveCounts.current ?? video.viewCounts;
+        setVideo({ ...video, viewCounts });
         setLoading(false);
       })
       .catch((e) => {
@@ -48,4 +54,14 @@ export function useVideoFetch(aturi: string) {
 
     return () => abort.abort();
   }, [agent, aturi, store]);
+
+  useEffect(() => {
+    if (!url || !aturi) return;
+    liveCounts.current = null;
+    return subscribeViewCounts(url, aturi, (viewCounts) => {
+      liveCounts.current = viewCounts;
+      const { video, setVideo } = store.getState();
+      if (video) setVideo({ ...video, viewCounts });
+    });
+  }, [url, aturi, store]);
 }

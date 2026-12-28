@@ -13,7 +13,7 @@ description: Reference for the place.stream.media.viewCount lexicon
 
 **Type:** `record`
 
-A streamplace node's report of view counts for one place.stream.video over a closed time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. The rkey is conventionally `<windowStart-as-tid>-<video-rkey>` so re-running the aggregator over the same window is idempotent. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.
+A streamplace node's report of view counts for one place.stream.video over a time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. A node publishes two kinds. Session reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>-sessions`, count the playback sessions that started in a UTC day and carry no tracks; while the day is open the node updates the record in place as sessions start, about every 30 seconds. Usage reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>`, are aggregated from access logs after a shorter window closes: they carry `tracks`, and count only sessions no session report did. No session is counted by both kinds, so the counts add up. Either kind may be rewritten, and the version with the latest indexedAt is current. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.
 
 **Record Key:** `any`
 
@@ -22,11 +22,11 @@ A streamplace node's report of view counts for one place.stream.video over a clo
 | Name          | Type                                  | Req'd | Description                                                                                                                                                                                                                                                                                                 | Constraints        |
 | ------------- | ------------------------------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
 | `video`       | `string`                              | ✅    | AT-URI of the place.stream.video this count is for.                                                                                                                                                                                                                                                         | Format: `at-uri`   |
-| `count`       | `integer`                             | ✅    | Number of distinct sessions the reporting node observed as a view over [windowStart, windowEnd).                                                                                                                                                                                                            | Min: 0             |
+| `count`       | `integer`                             | ✅    | Number of distinct playback sessions the reporting node counts as views in [windowStart, windowEnd). Zero in a usage report whose sessions are all in session reports.                                                                                                                                      | Min: 0             |
 | `windowStart` | `string`                              | ✅    | Inclusive lower bound of the aggregation window.                                                                                                                                                                                                                                                            | Format: `datetime` |
-| `windowEnd`   | `string`                              | ✅    | Exclusive upper bound of the aggregation window.                                                                                                                                                                                                                                                            | Format: `datetime` |
+| `windowEnd`   | `string`                              | ✅    | Exclusive upper bound of the aggregation window. In the future while the window is still open.                                                                                                                                                                                                              | Format: `datetime` |
 | `tracks`      | Array of [`#trackUsage`](#trackusage) | ❌    | Per-track totals of bytes + playback duration the reporting node served over the window. Each entry references the place.stream.media.track record whose bytes were transferred, so user-contributed tracks (transcripts, transcodes published by other accounts) attribute naturally to their own records. |                    |
-| `indexedAt`   | `string`                              | ✅    | When the reporting node ran this aggregation. Useful for ordering successive reports.                                                                                                                                                                                                                       | Format: `datetime` |
+| `indexedAt`   | `string`                              | ✅    | When the reporting node wrote this version of the record, which orders successive versions.                                                                                                                                                                                                                 | Format: `datetime` |
 
 ---
 
@@ -57,7 +57,7 @@ One row of the tracks array: bytes + duration transferred for a single place.str
   "defs": {
     "main": {
       "type": "record",
-      "description": "A streamplace node's report of view counts for one place.stream.video over a closed time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. The rkey is conventionally `<windowStart-as-tid>-<video-rkey>` so re-running the aggregator over the same window is idempotent. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.",
+      "description": "A streamplace node's report of view counts for one place.stream.video over a time window. Published in the reporting node's server repo (not the streamer's), so a video served by multiple nodes accumulates multiple records — consumers are expected to sum across trusted reporters. A node publishes two kinds. Session reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>-sessions`, count the playback sessions that started in a UTC day and carry no tracks; while the day is open the node updates the record in place as sessions start, about every 30 seconds. Usage reports, with the conventional rkey `<windowStart-as-tid>-<video-rkey>`, are aggregated from access logs after a shorter window closes: they carry `tracks`, and count only sessions no session report did. No session is counted by both kinds, so the counts add up. Either kind may be rewritten, and the version with the latest indexedAt is current. Counts represent the reporting node's best effort given the data it has; the `tracks` array carries the objective byte / duration totals it observed.",
       "key": "any",
       "record": {
         "type": "object",
@@ -71,7 +71,7 @@ One row of the tracks array: bytes + duration transferred for a single place.str
           "count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of distinct sessions the reporting node observed as a view over [windowStart, windowEnd)."
+            "description": "Number of distinct playback sessions the reporting node counts as views in [windowStart, windowEnd). Zero in a usage report whose sessions are all in session reports."
           },
           "windowStart": {
             "type": "string",
@@ -81,7 +81,7 @@ One row of the tracks array: bytes + duration transferred for a single place.str
           "windowEnd": {
             "type": "string",
             "format": "datetime",
-            "description": "Exclusive upper bound of the aggregation window."
+            "description": "Exclusive upper bound of the aggregation window. In the future while the window is still open."
           },
           "tracks": {
             "type": "array",
@@ -94,7 +94,7 @@ One row of the tracks array: bytes + duration transferred for a single place.str
           "indexedAt": {
             "type": "string",
             "format": "datetime",
-            "description": "When the reporting node ran this aggregation. Useful for ordering successive reports."
+            "description": "When the reporting node wrote this version of the record, which orders successive versions."
           }
         }
       }

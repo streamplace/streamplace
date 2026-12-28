@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/muxl"
@@ -32,23 +29,10 @@ func TestFlatHeaderServing(t *testing.T) {
 	defer cancel()
 	ctx = log.WithLogValues(ctx, "test", "TestFlatHeaderServing")
 
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
-	require.NoError(t, err)
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
-
-	// Build a canonical VOD blob exactly like finalize: [init][signed segments].
 	store, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	out := &bytes.Buffer{}
-	hasher := bdasl.NewWriter()
-	dst := teeWriter{hasher, out}
-	mb := newMetafileBuilder(ctx, store)
-	_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), dst, mb, signer.SignerInput)
-	require.NoError(t, err)
-	canon := out.Bytes()
-	meta := mb.Finalize(hasher.CID(), int64(len(canon)))
-	initLen := minFirstOffset(t, meta)
+	canon, meta := initBlob(t, ctx, store)
+	initLen := meta.Tracks["1"].Segments[0].Offset
 
 	// Emit metafiles, then synthesize the flat header from them.
 	var metas bytes.Buffer
@@ -85,16 +69,4 @@ func TestFlatHeaderServing(t *testing.T) {
 	served, err := io.ReadAll(io.NewSectionReader(pr, 0, pr.Size()))
 	require.NoError(t, err)
 	require.Equal(t, oracle.Bytes(), served, "PrefixReader must serve the byte-exact flat MP4")
-}
-
-func writeBlob(ctx context.Context, store blob.Store, key string, b []byte) error {
-	w, err := store.NewWriter(ctx, key, "video/mp4")
-	if err != nil {
-		return err
-	}
-	defer w.Close()
-	if _, err := w.Write(b); err != nil {
-		return err
-	}
-	return w.Complete()
 }

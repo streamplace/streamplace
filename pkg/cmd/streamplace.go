@@ -39,6 +39,7 @@ import (
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/ingestframe"
 	"stream.place/streamplace/pkg/iroh/generated/iroh_streamplace"
+	"stream.place/streamplace/pkg/licenses"
 	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
@@ -53,6 +54,7 @@ import (
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/storage"
+	"stream.place/streamplace/pkg/stt"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
 	"stream.place/streamplace/pkg/vod"
@@ -79,6 +81,19 @@ func start(build *config.BuildFlags, platformJobs []jobFunc) error {
 	app := cli.NewCommand("streamplace")
 	app.Usage = "decentralized live streaming platform"
 	app.Version = build.Version
+	app.Flags = append(app.Flags, &urfavecli.BoolFlag{
+		Name:  "licenses",
+		Usage: "print Streamplace and bundled speech recognition license notices and exit",
+		Action: func(_ context.Context, cmd *urfavecli.Command, enabled bool) error {
+			if !enabled {
+				return nil
+			}
+			if _, err := fmt.Fprint(cmd.Root().Writer, licenses.Text); err != nil {
+				return err
+			}
+			return urfavecli.Exit("", 0)
+		},
+	})
 	app.Commands = []*urfavecli.Command{
 		makeSelfTestCommand(build),
 		makeVODTestCommand(build),
@@ -310,6 +325,25 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	}
 	mm, err := media.MakeMediaManager(ctx, cli, signer, mod, b, atsync, ldb)
 	if err != nil {
+		return err
+	}
+	mm.STT, err = stt.NewEngine(ctx, cli)
+	if err != nil {
+		log.Warn(ctx, "speech engine unavailable; automatic captions disabled", "error", err)
+	}
+	if mm.STT != nil {
+		defer mm.STT.Close()
+	}
+	// Only isolated ingest workers use the node's speech engine over a socket.
+	if cli.IsolatedIngest && mm.STT != nil {
+		if stopSpeechProxy, err := mm.StartCaptionEngineProxy(ctx); err != nil {
+			log.Warn(ctx, "speech engine proxy unavailable; isolated ingest workers run without automatic captions", "error", err)
+		} else {
+			defer stopSpeechProxy()
+		}
+	}
+	defer mm.ShutdownCaptions()
+	if err := mm.ConfigureCaptionRecords(ctx, state); err != nil {
 		return err
 	}
 	// Every new playback session counts toward the streamer's running view
@@ -597,9 +631,9 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	// goroutine fires per --view-count-aggregate-interval; statedb's
 	// unique TaskKey makes the cross-node race a no-op for losers.
 	if vodStore != nil && cli.ViewCountAggregateInterval > 0 {
-		// Resolver: for a blob CID, return strongRefs of every
-		// place.stream.media.track record whose muxlTrack lives in
-		// that blob, keyed by in-container trackId. Used by the
+		// Resolver: for a blob CID, return strongRefs of every track
+		// record whose media is in that blob, keyed as
+		// viewlog.TrackRefFetcher describes. Used by the
 		// aggregator to attribute bytes/duration to the right track
 		// record (the streamer's original track records or, later,
 		// user-contributed transcript/transcode tracks).
@@ -610,20 +644,13 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			}
 			out := make(map[string]comatproto.RepoStrongRef, len(rows))
 			for _, row := range rows {
-				rec, err := row.ToRecord()
+				info, err := row.Info()
 				if err != nil {
 					log.Warn(ctx, "viewlog refs: decode track record",
 						"uri", row.URI, "error", err)
 					continue
 				}
-				if rec.Track.MediaDefs_MuxlTrack == nil {
-					continue
-				}
-				tid := rec.Track.MediaDefs_MuxlTrack.TrackId
-				if tid == "" {
-					continue
-				}
-				out[tid] = comatproto.RepoStrongRef{
+				out[info.TrackID] = comatproto.RepoStrongRef{
 					LexiconTypeID: "com.atproto.repo.strongRef",
 					Uri:           row.URI,
 					Cid:           row.CID,
@@ -639,6 +666,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 				WindowEnd:      t.WindowEnd,
 				ReadMargin:     2 * cli.ViewLogFlushInterval,
 				FetchTrackRefs: fetchTrackRefs,
+				FindCounted:    state.FindCountedViews,
 			})
 		})
 		group.Go(func() error {
@@ -654,6 +682,19 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	a, err := api.MakeStreamplaceAPI(cli, mod, state, noter, mm, ms, b, atsync, d, op, ldb, um, vodStore, viewLog)
 	if err != nil {
 		return err
+	}
+	if cli.ViewCountReportInterval > 0 {
+		counter := viewlog.NewLiveCounter(cli, state)
+		a.ViewCounter = counter
+		group.Go(func() error {
+			counter.Run(ctx, cli.ViewCountReportInterval)
+			return nil
+		})
+	}
+	atsync.ViewCountIndexed = func(ctx context.Context, video string) {
+		if a.XRPCServer != nil {
+			a.XRPCServer.PublishViewCounts(ctx, video)
+		}
 	}
 	// Before any server builds its handler: getBroadcaster reports this
 	// URL, which is how a peer pushing streams here finds the listener.
@@ -960,7 +1001,7 @@ func makeVODStore(ctx context.Context, cli *config.CLI) (blob.Store, error) {
 // wireCDNLogIngest installs the CDN access-log ingester when the
 // configured --vod-cdn-provider has a log source, and warns loudly
 // when a CDN is configured without one: segment fetches then bypass
-// the node entirely and every VOD's view count silently reads zero.
+// the node entirely and every VOD's bytes and duration read zero.
 func wireCDNLogIngest(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, vodStore blob.Store, viewLog *viewlog.Writer, ldb localdb.LocalDB, group *TimeoutGroup) error {
 	provider, err := providers.FromConfig(cli)
 	if err != nil {
@@ -970,7 +1011,7 @@ func wireCDNLogIngest(ctx context.Context, cli *config.CLI, state *statedb.State
 		return nil
 	}
 	if provider.Logs == nil {
-		log.Warn(ctx, "VOD CDN is configured without an access-log source: segment requests served by the CDN are invisible to view counting, so view counts for CDN-served VODs will be zero. Configure the provider's log ingestion (e.g. --bunny-log-storage-zone) or accept the gap.",
+		log.Warn(ctx, "VOD CDN is configured without an access-log source: segment requests served by the CDN are invisible to this node, so the bytes and duration in view counts for CDN-served VODs will be zero. Configure the provider's log ingestion (e.g. --bunny-log-storage-zone) or accept the gap.",
 			"vod_cdn_url", cli.VODCDNURL, "provider", cli.VODCDNProvider)
 		return nil
 	}
@@ -1137,22 +1178,17 @@ func runVODTest(ctx context.Context, path string) error {
 	fmt.Printf("vod-test: processing %s (%d bytes)\n", path, info.Size())
 
 	start := time.Now()
-	result, outBytes, err := vod.ProcessToDiscard(ctx, f, info.Size())
+	tracks, outBytes, err := vod.ProcessToDiscard(ctx, f, info.Size())
 	elapsed := time.Since(start)
 
 	if err != nil {
 		fmt.Printf("vod-test: pipeline FAILED after %s: %v\n", elapsed, err)
 		return err
 	}
-	fmt.Printf("vod-test: pipeline OK in %s, duration=%dms, output=%d bytes\n", elapsed, result.DurationMS, outBytes)
-	if result.Video != nil {
-		fmt.Printf("  video track %d: codec=%s %dx%d fps=%d/%d\n",
-			result.Video.TrackID, result.Video.Codec, result.Video.Width, result.Video.Height,
-			result.Video.FPSNum, result.Video.FPSDen)
-	}
-	for _, a := range result.Audio {
-		fmt.Printf("  audio track %d: codec=%s rate=%d channels=%d\n",
-			a.TrackID, a.Codec, a.Rate, a.Channels)
+	fmt.Printf("vod-test: pipeline OK in %s, output=%d bytes\n", elapsed, outBytes)
+	for _, t := range tracks {
+		fmt.Printf("  %s track %d: codec=%s %dx%d fps=%d/%d rate=%d channels=%d duration=%dms\n",
+			t.Type, t.ID, t.Codec, t.Width, t.Height, t.FPSNum, t.FPSDen, t.SampleRate, t.Channels, t.DurationMS)
 	}
 	return nil
 }
@@ -1561,7 +1597,7 @@ func runSync(ctx context.Context, build *config.BuildFlags, cmd *urfavecli.Comma
 }
 
 // resolveLiveSigningKey returns the did:key whose private half signed a
-// streamer's live segments, for stamping on live-to-VOD place.stream.media.track
+// streamer's live segments, for stamping on live-to-VOD track
 // records so playback can verify them. It picks the most recently created
 // non-revoked place.stream.key for the repo; streamers normally have exactly
 // one. Errors if the repo has no active signing key.

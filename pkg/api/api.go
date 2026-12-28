@@ -41,6 +41,7 @@ import (
 	"stream.place/streamplace/pkg/crypto/signers/eip712"
 	"stream.place/streamplace/pkg/director"
 	apierrors "stream.place/streamplace/pkg/errors"
+	"stream.place/streamplace/pkg/licenses"
 	"stream.place/streamplace/pkg/linking"
 	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/log"
@@ -77,6 +78,7 @@ type StreamplaceAPI struct {
 	UploadManager *upload.Manager
 	PlaybackStore blob.Store
 	ViewLog       *viewlog.Writer
+	ViewCounter   *viewlog.LiveCounter
 	XRPCServer    *spxrpc.Server
 	// ACME, when set, supplies TLS certificates for every TLS listener and
 	// answers HTTP-01 challenges on the redirect listener.
@@ -188,7 +190,12 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 		return nil, err
 	}
 	a.XRPCServer = xrpc.(*spxrpc.Server)
+	a.XRPCServer.VideoCaptions = a.recordCaptions()
 	a.XRPCServer.MoqURL = a.MoqURL
+	a.XRPCServer.ViewCounter = a.ViewCounter
+	if a.CLI.RateLimitWebsocket > 0 {
+		a.XRPCServer.WebsocketLimiter = a.connTracker
+	}
 	router := httprouter.New()
 
 	// Create our middleware factory with the default settings.
@@ -211,6 +218,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	router.Handler("GET", "/.well-known/apple-app-site-association", a.HandleAppleAppSiteAssociation(ctx))
 	router.Handler("GET", "/.well-known/assetlinks.json", a.HandleAndroidAssetLinks(ctx))
 	apiRouter := httprouter.New()
+	addFunc(apiRouter, "GET", "/api/licenses", licenses.Handler)
 	addFunc(apiRouter, "POST", "/api/notification", a.HandleNotification(ctx))
 	addFunc(apiRouter, "DELETE", "/api/notification", a.HandleNotificationDelete(ctx))
 	addFunc(apiRouter, "GET", "/api/notification/vapid-public-key", a.HandleVapidPublicKey(ctx))
@@ -221,6 +229,8 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	addHandle(apiRouter, "GET", "/api/desktop-updates/:platform/:architecture/:version/:buildTime/:file", a.HandleDesktopUpdates(ctx))
 	addFunc(apiRouter, "POST", "/api/segment", a.HandleSegment(ctx))
 	addFunc(apiRouter, "GET", "/api/healthz", a.HandleHealthz(ctx))
+	apiRouter.Handler("GET", captionerBasePath+"*file", captionerAssets())
+	apiRouter.Handler("HEAD", captionerBasePath+"*file", captionerAssets())
 	addFunc(apiRouter, "GET", "/api/push", a.HandlePush(ctx))
 	// they're jpegs now
 	addHandle(apiRouter, "GET", "/api/playback/:user/stream.jpg", a.HandleThumbnailPlayback(ctx))
@@ -358,6 +368,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 		return nil, err
 	}
 	handler = redirectMiddleware(handler)
+	handler = captionerIsolation(handler)
 
 	// this needs to be LAST so nothing else clobbers the context
 	handler = a.ContextMiddleware(ctx)(handler)
@@ -396,7 +407,7 @@ type frontendSet struct {
 }
 
 func (f *frontendSet) pick(r *http.Request, forceWeb bool) http.HandlerFunc {
-	if forceWeb {
+	if forceWeb || r.URL.Path == "/captioner" || strings.HasPrefix(r.URL.Path, "/embed/captions/") {
 		return f.web
 	}
 	if c, err := r.Cookie("sp_web_beta"); err == nil && c.Value == "1" {

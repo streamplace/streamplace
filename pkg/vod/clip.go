@@ -269,20 +269,20 @@ func (c *Clip) BodySize() int64 {
 	return n
 }
 
-// StartMs is the start timestamp (Unix ms) of the first segment in the clip.
-func (c *Clip) StartMs() int64 {
+// Start is the media start time of the clip's first segment.
+func (c *Clip) Start() time.Time {
 	if len(c.parts) == 0 {
-		return 0
+		return time.Time{}
 	}
-	return c.parts[0].startMs
+	return time.UnixMilli(c.parts[0].startMs).UTC()
 }
 
-// EndMs is the start timestamp (Unix ms) of the last segment in the clip.
-func (c *Clip) EndMs() int64 {
+// LastStart is the media start time of the clip's last segment.
+func (c *Clip) LastStart() time.Time {
 	if len(c.parts) == 0 {
-		return 0
+		return time.Time{}
 	}
-	return c.parts[len(c.parts)-1].startMs
+	return time.UnixMilli(c.parts[len(c.parts)-1].startMs).UTC()
 }
 
 // WriteSegments writes the clip's segments, the body of its MP4.

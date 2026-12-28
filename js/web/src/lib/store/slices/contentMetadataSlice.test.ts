@@ -298,3 +298,28 @@ describe("updateContentMetadata", () => {
     expect(state.lastCreatedRecord).toBe(previousRecord);
   });
 });
+
+describe("caption policy", () => {
+  it("saves a caption policy edit and keeps it through later edits", async () => {
+    let savedRecord: PutRecordInput["record"] = {};
+    const state = makeMetadataState({
+      getRecord: async () => ({
+        data: { value: structuredClone(savedRecord) },
+      }),
+      putRecord: async (input: PutRecordInput) => {
+        savedRecord = structuredClone(input.record);
+        return { data: { cid: "metadata-cid" } };
+      },
+    });
+
+    await state.updateContentMetadata({
+      captionPolicy: { canonical: "off", allowNodeCaptions: false },
+    });
+    await state.updateContentMetadata({ contentWarnings: ["violence"] });
+
+    expect(savedRecord).toMatchObject({
+      captionPolicy: { canonical: "off", allowNodeCaptions: false },
+      contentWarnings: { warnings: ["violence"] },
+    });
+  });
+});

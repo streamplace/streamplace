@@ -5,13 +5,10 @@ import (
 	"context"
 	"encoding/binary"
 	"math"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/abema/go-mp4"
 	"github.com/stretchr/testify/require"
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 )
 
@@ -269,18 +266,9 @@ func TestSplitFirstSampleRefusesWhatItCannotSplit(t *testing.T) {
 func TestSplitFirstSampleMuxlSegment(t *testing.T) {
 	warmGST()
 	ctx := context.Background()
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
-	require.NoError(t, err)
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
 	store, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	out := &bytes.Buffer{}
-	hasher := bdasl.NewWriter()
-	mb := newMetafileBuilder(ctx, store)
-	_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), teeWriter{hasher, out}, mb, signer.SignerInput)
-	require.NoError(t, err)
-	meta := mb.Finalize(hasher.CID(), int64(out.Len()))
+	_, fragments, meta := signedFragments(t, ctx, store)
 
 	split := 0
 	for _, track := range meta.Tracks {
@@ -288,7 +276,7 @@ func TestSplitFirstSampleMuxlSegment(t *testing.T) {
 			continue
 		}
 		seg := track.Segments[0]
-		frag := out.Bytes()[seg.Offset : seg.Offset+seg.Size]
+		frag := fragments[seg.Offset : seg.Offset+seg.Size]
 		want := decodeFragment(t, frag)
 		require.Len(t, want, int(seg.SampleCount))
 		key, rest, err := SplitFirstSample(frag)

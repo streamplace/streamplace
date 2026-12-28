@@ -143,6 +143,7 @@ type CLI struct {
 	AppleTeamID                 string
 	AndroidCertFingerprint      string
 	Labelers                    []string
+	FrontPageMinAge             time.Duration
 	AtprotoDID                  string
 	LivepeerHelp                bool
 	PLCURL                      string
@@ -161,12 +162,17 @@ type CLI struct {
 	LegacySegmentCleaner        bool
 	SegmentArchiveRetention     time.Duration
 	ChatMessageRetention        time.Duration
+	Captions                    bool
+	CaptionsCPUBudget           float64
+	CaptionsModelDir            string
+	CaptionsMasterDelay         time.Duration
 	Replicators                 []string
 	WebsocketURL                string
 	MoqAddr                     string
 	MoqURL                      string
 	MoqMaxTracks                int
 	MoqMaxGroupMB               int
+	MoqCacheMB                  int
 	BehindHTTPSProxy            bool
 	SegmentDebugDir             string
 	AdminDIDs                   []string
@@ -203,9 +209,11 @@ type CLI struct {
 	GamesAPIURL                string
 	GamesAPIClientKey          string
 	GamesAPIClientSecret       string
+	TypeaheadURL               string
 	BetaInviteDID              string
 	ViewLogFlushInterval       time.Duration
 	ViewCountAggregateInterval time.Duration
+	ViewCountReportInterval    time.Duration
 	ViewCountAggregateLag      time.Duration
 	VODConcurrency             int
 	MaximumLiveBitrate         int
@@ -847,6 +855,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.AndroidCertFingerprint,
 				Sources:     urfavecli.EnvVars("SP_ANDROID_CERT_FINGERPRINT"),
 			},
+			&urfavecli.DurationFlag{
+				Name:        "front-page-min-age",
+				Usage:       "minimum account age for ranked live streams without a verified account label from --labelers (0 disables)",
+				Sources:     urfavecli.EnvVars("SP_FRONT_PAGE_MIN_AGE"),
+				Value:       24 * time.Hour,
+				Destination: &cli.FrontPageMinAge,
+			},
 			&urfavecli.StringFlag{
 				Name:  "labelers",
 				Usage: `did of labelers that this instance should subscribe to (default: "")`,
@@ -952,6 +967,17 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Usage:       "Client secret for authenticating with the games.gamesgamesgamesgames API",
 				Destination: &cli.GamesAPIClientSecret,
 				Sources:     urfavecli.EnvVars("SP_GAMES_API_CLIENT_SECRET"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "typeahead-url",
+				Usage:       "URL of the app.bsky.actor.searchActorsTypeahead service behind the login form's handle suggestions",
+				Value:       "https://typeahead.waow.tech",
+				Destination: &cli.TypeaheadURL,
+				Sources:     urfavecli.EnvVars("SP_TYPEAHEAD_URL"),
+				Action: func(ctx context.Context, cmd *urfavecli.Command, s string) error {
+					cli.TypeaheadURL = strings.TrimRight(s, "/")
+					return nil
+				},
 			},
 			&urfavecli.BoolFlag{
 				Name:        "livepeer-debug",
@@ -1109,6 +1135,33 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Destination: &cli.ChatMessageRetention,
 				Sources:     urfavecli.EnvVars("SP_CHAT_MESSAGE_RETENTION"),
 			},
+			&urfavecli.BoolFlag{
+				Name:        "captions",
+				Usage:       "generate captions on this node for streams whose caption policy allows it. Streamers who enable canonical captions get them regardless of this node default when this node is their origin.",
+				Value:       true,
+				Destination: &cli.Captions,
+				Sources:     urfavecli.EnvVars("SP_CAPTIONS"),
+			},
+			&urfavecli.Float64Flag{
+				Name:        "captions-cpu-budget",
+				Usage:       "fraction of this machine's logical CPUs that speech recognition may use, across all streams. The node picks the largest bundled model that fits the budget for each stream.",
+				Value:       0.5,
+				Destination: &cli.CaptionsCPUBudget,
+				Sources:     urfavecli.EnvVars("SP_CAPTIONS_CPU_BUDGET"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "captions-model-dir",
+				Usage:       "directory of extra ggml whisper models (ggml-*.bin) to offer alongside the bundled tiny/base/small models",
+				Destination: &cli.CaptionsModelDir,
+				Sources:     urfavecli.EnvVars("SP_CAPTIONS_MODEL_DIR"),
+			},
+			&urfavecli.DurationFlag{
+				Name:        "captions-master-delay",
+				Usage:       "how long the recorded (S3) copy of a segment waits for speech recognition to cover it before its captions are laid out. Live segments are never held: words recognized late are shown in the next live segment.",
+				Value:       10 * time.Second,
+				Destination: &cli.CaptionsMasterDelay,
+				Sources:     urfavecli.EnvVars("SP_CAPTIONS_MASTER_DELAY"),
+			},
 			&urfavecli.StringFlag{
 				Name:    "replicators",
 				Usage:   "comma-separated list of replication protocols to use (websocket, iroh)",
@@ -1153,6 +1206,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       16,
 				Destination: &cli.MoqMaxGroupMB,
 				Sources:     urfavecli.EnvVars("SP_MOQ_MAX_GROUP_MB"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "moq-cache-mb",
+				Usage:       "most Media over QUIC media cached per origin (the broadcasts this node serves or pushes, and each peer session's), in MiB; past it the oldest groups are dropped. 0 disables the cap, so a long stream's groups are kept until it ends",
+				Value:       256,
+				Destination: &cli.MoqCacheMB,
+				Sources:     urfavecli.EnvVars("SP_MOQ_CACHE_MB"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "behind-https-proxy",
@@ -1374,6 +1434,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Sources:     urfavecli.EnvVars("SP_VIEW_LOG_FLUSH_INTERVAL"),
 			},
 			&urfavecli.DurationFlag{
+				Name:        "view-count-report-interval",
+				Usage:       "How often this node publishes the views it has counted since the last report, by updating the day's place.stream.media.viewCount record of each video that gained some. Set to 0 to count views only from the view logs, as they are aggregated.",
+				Value:       30 * time.Second,
+				Destination: &cli.ViewCountReportInterval,
+				Sources:     urfavecli.EnvVars("SP_VIEW_COUNT_REPORT_INTERVAL"),
+			},
+			&urfavecli.DurationFlag{
 				Name:        "view-count-aggregate-interval",
 				Usage:       "How often a node tries to enqueue a view-count aggregation task. Buckets align on UTC multiples of this interval; deduplication via statedb's unique task-key constraint ensures only one node per bucket actually runs the aggregation. Set to 0 to disable aggregation (capture continues but no place.stream.media.viewCount records are published).",
 				Value:       5 * time.Minute,
@@ -1591,6 +1658,9 @@ func (cli *CLI) Validate(cmd *urfavecli.Command) error {
 // restart does.
 func (cli *CLI) CheckConfig() error {
 	var errs []error
+	if cli.FrontPageMinAge < 0 {
+		errs = append(errs, fmt.Errorf("front-page-min-age cannot be negative"))
+	}
 	if cli.DataDir == "" {
 		errs = append(errs, fmt.Errorf("could not determine default data dir (no $HOME) and none provided, please set --data-dir"))
 	}

@@ -181,7 +181,6 @@ export function VodMobileMetadata() {
       }
       setShowDeleteDialog(false);
       setClipDeleted(true);
-      playerStore?.getState().setUserInteraction();
       toast.show("Clip deleted", "This clip has been hidden and disabled.");
     } catch (err) {
       toast.show(
@@ -196,7 +195,6 @@ export function VodMobileMetadata() {
     canGateClip,
     isClipAuthor,
     modPerms.isOwner,
-    playerStore,
     sourceStreamerDid,
     toast,
     video,

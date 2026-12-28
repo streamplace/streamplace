@@ -110,6 +110,7 @@ export function PopoutChatInner({ user }: { user: string }) {
           ]}
         >
           <Pressable
+            testID="popout-chat-back"
             onPress={() => navigation.goBack()}
             style={[
               zero.layout.flex.row,

@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"stream.place/streamplace/pkg/linking"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/vod"
 )
 
 func (s *Server) handlePlaceStreamPlaybackGetVideoManifest(ctx context.Context, end int, sid string, start int, uri string) (*placestream.PlaybackGetVideoManifest_Output, error) {
@@ -54,7 +55,7 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 	out := &placestream.PlaybackGetVideoManifest_Output{Uri: playback.uri, Sid: playback.session.SID, Tracks: make([]placestream.PlaybackGetVideoManifest_Track, 0, len(ids))}
 	for _, id := range ids {
 		track := meta.Tracks[id]
-		segments, _ := filterSegments(track.Segments, track.Timescale, playback.start, playback.end)
+		segments, _ := vod.FilterSegments(track.Segments, track.Timescale, playback.start, playback.end)
 		bandwidth, frameRate := computeBandwidth(track)
 		var totalTicks uint64
 		for _, segment := range track.Segments {
@@ -103,7 +104,7 @@ func (s *Server) videoManifest(c echo.Context) (*videoPlayback, *vodParts, *plac
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobCID)
+	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobs)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -166,7 +167,7 @@ func (s *Server) VideoBootPayload(req *http.Request, uri string, hasTime bool) (
 			}
 			if size > 0 {
 				offset := playback.meta.FlatHeaderSize + segment.Offset
-				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1)
+				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1, true)
 			}
 		}
 		logBytes(payload.Starter.Video.Track, payload.Starter.Video.Key, payload.Starter.Video.Rest)

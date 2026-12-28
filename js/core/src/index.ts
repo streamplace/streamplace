@@ -5,6 +5,8 @@ export * from "./livestream-store";
 export * from "./slash-commands";
 export * from "./slash-commands/teleport";
 
+export * from "./captions";
+
 export * from "./hooks/use-actor-lookup";
 export * from "./hooks/use-actor-typeahead";
 export * from "./hooks/use-game-search";

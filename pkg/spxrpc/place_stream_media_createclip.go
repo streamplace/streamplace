@@ -1,6 +1,7 @@
 package spxrpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
@@ -54,12 +56,8 @@ func (s *Server) handlePlaceStreamMediaCreateClip(ctx context.Context, body *pla
 	}
 
 	for _, tr := range res.Tracks {
-		if tr.Record != nil {
-			if tURI, uerr := syntax.ParseATURI(tr.URI); uerr == nil {
-				if ierr := s.model.UpsertMediaTrack(ctx, *tr.Record, tURI); ierr != nil {
-					log.Warn(ctx, "createClip: failed to index media.track locally", "uri", tr.URI, "error", ierr)
-				}
-			}
+		if err := s.indexTrack(ctx, tr); err != nil {
+			log.Warn(ctx, "createClip: failed to index track locally", "uri", tr.Ref.Uri, "error", err)
 		}
 	}
 	if res.Record != nil {
@@ -98,19 +96,16 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlob(ctx, uri)
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
 		return nil, err
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, err
-	}
-	if s.cli != nil && s.model != nil {
-		_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), resolved.blobCID, meta.FlatHeaderSize+meta.BlobSize, "video/mp4")
 	}
 
 	// Flatten clip-of-clip onto the root sourceTracks video so playback stays 1-hop.
@@ -140,7 +135,7 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if title == "" {
 		title = strings.TrimSpace(videoRec.Title)
 	}
-	res, err := vod.PublishVODClip(ctx, s.statefulDB, s.playbackStore, callerDID, rootURI, resolved.blobCID, absStart, absEnd, title, deref(body.Description))
+	res, err := vod.PublishVODClip(ctx, s.statefulDB, s.playbackStore, callerDID, rootURI, meta.BlobCID, absStart, absEnd, title, deref(body.Description))
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
@@ -191,12 +186,11 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		return nil, err
 	}
 
-	signingKey := s.activeSigningKey(streamerDID)
 	title := strings.TrimSpace(deref(body.Title))
-	var livestreamRef *comatproto.RepoStrongRef
+	var livestreams []comatproto.RepoStrongRef
 	if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil {
 		if ls.URI != "" && ls.CID != "" {
-			livestreamRef = &comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID}
+			livestreams = []comatproto.RepoStrongRef{{LexiconTypeID: "com.atproto.repo.strongRef", Uri: ls.URI, Cid: ls.CID}}
 		}
 		if title == "" {
 			if view, verr := ls.ToLivestreamView(); verr == nil {
@@ -207,7 +201,13 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, callerDID, streamerDID, signingKey, livestreamRef, clip, title, deref(body.Description))
+	res, err := vod.PublishLiveClip(ctx, s.cli, s.statefulDB, s.playbackStore, vod.LiveClipInput{
+		CallerDID: callerDID, StreamerDID: streamerDID, SigningKey: s.activeSigningKey(streamerDID),
+		Livestreams: livestreams, Clip: clip, Title: title, Description: deref(body.Description),
+		Transcribe: func(ctx context.Context, video string, audio *comatproto.RepoStrongRef, length time.Duration) []comatproto.RepoStrongRef {
+			return s.mm.PublishClipTranscripts(ctx, streamerDID, video, audio, clip.Start(), length)
+		},
+	})
 	if err != nil {
 		if errors.Is(err, vod.ErrClipNotFound) {
 			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
@@ -215,6 +215,26 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	return res, nil
+}
+
+// indexTrack indexes a track record this node just published, without waiting
+// for the firehose to bring it back.
+func (s *Server) indexTrack(ctx context.Context, tr vod.PublishedTrack) error {
+	uri, err := syntax.ParseATURI(tr.Ref.Uri)
+	if err != nil {
+		return err
+	}
+	switch rec := tr.Record.(type) {
+	case *placestream.MediaTrack:
+		return s.model.UpsertMediaTrack(ctx, *rec, uri)
+	case *ingdasl.MuxlTrack:
+		var buf bytes.Buffer
+		if err := rec.MarshalCBOR(&buf); err != nil {
+			return err
+		}
+		return s.model.UpsertMuxlTrack(ctx, *rec, uri, tr.Ref.Cid, buf.Bytes())
+	}
+	return nil
 }
 
 func (s *Server) activeSigningKey(repoDID string) string {

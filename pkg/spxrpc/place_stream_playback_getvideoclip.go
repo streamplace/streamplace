@@ -45,12 +45,15 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "clip duration must be at most "+vod.MaxClipDuration.String())
 	}
 
-	firstIdx, count, ok := clipSegmentRange(playback.meta, playback.start, playback.end)
-	if !ok {
-		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+	if playback.end == nil {
+		end := vod.MaxClipDuration.Milliseconds()
+		if playback.start != nil {
+			end += *playback.start
+		}
+		playback.end = &end
 	}
 
-	clip, err := vod.NewVODClip(ctx, s.playbackStore, playback.resolved.blobCID, playback.meta, firstIdx, count)
+	clip, err := vod.NewVODClip(s.playbackStore, playback.meta, playback.start, playback.end)
 	switch {
 	case errors.Is(err, vod.ErrClipNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
@@ -73,40 +76,4 @@ func (s *Server) HandleGetVideoClip(c echo.Context) error {
 		log.Warn(ctx, "getVideoClip: writing clip body failed", "uri", playback.uri, "error", err)
 	}
 	return nil
-}
-
-func clipSegmentRange(meta *vod.Metafile, startMS, endMS *int64) (int, int, bool) {
-	ref := referenceMetafileTrack(meta)
-	if ref == nil {
-		return 0, 0, false
-	}
-	segs, _ := filterSegments(ref.Segments, ref.Timescale, startMS, endMS)
-	if len(segs) == 0 {
-		return 0, 0, false
-	}
-	firstIdx := 0
-	for i, seg := range ref.Segments {
-		if seg.Offset == segs[0].Offset {
-			firstIdx = i
-			break
-		}
-	}
-	var ticks uint64
-	for _, seg := range segs {
-		ticks += seg.DurationTicks
-	}
-	if ref.Timescale > 0 && ticks*1000/uint64(ref.Timescale) > uint64(vod.MaxClipDuration.Milliseconds()) {
-		maxSegs := 0
-		var accum uint64
-		limitTicks := uint64(vod.MaxClipDuration.Milliseconds()) * uint64(ref.Timescale) / 1000
-		for _, seg := range segs {
-			if accum >= limitTicks && maxSegs > 0 {
-				break
-			}
-			accum += seg.DurationTicks
-			maxSegs++
-		}
-		segs = segs[:maxSegs]
-	}
-	return firstIdx, len(segs), true
 }

@@ -72,7 +72,7 @@ const (
 )
 
 func TestMasterPlaylist(t *testing.T) {
-	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, nil, nil)
+	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, nil, nil, nil)
 	require.Contains(t, pl, "#EXTM3U")
 	require.Contains(t, pl, "#EXT-X-VERSION:6")
 	// Audio media line for the default (AAC) track.
@@ -100,14 +100,14 @@ func TestMasterPlaylist(t *testing.T) {
 func TestMasterPlaylist_SameCodecAudioTracks(t *testing.T) {
 	meta := fixtureMetafile()
 	meta.Tracks["10"] = meta.Tracks["2"]
-	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil)
+	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil, nil)
 	require.Contains(t, pl, `NAME="Track 2 (mp4a.40.2)",DEFAULT=YES`)
 	require.Contains(t, pl, `NAME="Track 10 (mp4a.40.2)",DEFAULT=NO`)
 }
 
 func TestMasterPlaylist_PropagatesTimeRange(t *testing.T) {
 	start, end := int64(1_000), int64(2_000) // milliseconds
-	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, &start, &end)
+	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, &start, &end, nil)
 	require.Contains(t, pl, "start=1000")
 	require.Contains(t, pl, "end=2000")
 }
@@ -122,7 +122,7 @@ func TestMasterPlaylist_FullMixOnly(t *testing.T) {
 	mix := stem
 	mix.Group = 1
 	meta.Tracks["3"] = mix
-	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil)
+	pl := masterPlaylist(meta, fixtureURI, fixtureSID, nil, nil, nil)
 	require.Equal(t, 1, strings.Count(pl, "#EXT-X-MEDIA:TYPE=AUDIO"), pl)
 	require.Contains(t, pl, "track=3")
 	require.NotContains(t, pl, "track=2")
@@ -339,7 +339,7 @@ func TestTicksToDuration(t *testing.T) {
 	require.Equal(t, 29*time.Hour, ticksToDuration(29*3600*90000, 90000))
 }
 
-func TestResolveVideoBlob_SourceClip(t *testing.T) {
+func TestResolveVideoBlobs_SourceClip(t *testing.T) {
 	ctx := context.Background()
 	m, err := model.MakeDB(":memory:")
 	require.NoError(t, err)
@@ -399,17 +399,17 @@ func TestResolveVideoBlob_SourceClip(t *testing.T) {
 	require.NoError(t, m.UpsertVideo(ctx, clip, parseURI(clipURI)))
 
 	t.Run("non-clip parent resolves with no bounds", func(t *testing.T) {
-		got, err := s.resolveVideoBlob(ctx, parentURI)
+		got, err := s.resolveVideoBlobs(ctx, parentURI)
 		require.NoError(t, err)
-		require.Equal(t, parentCID, got.blobCID)
+		require.Equal(t, []string{parentCID}, got.blobs)
 		require.Equal(t, int64(0), got.clipStartMS)
 		require.Nil(t, got.clipEndMS)
 	})
 
 	t.Run("clip resolves to parent blob + surfaces bounds", func(t *testing.T) {
-		got, err := s.resolveVideoBlob(ctx, clipURI)
+		got, err := s.resolveVideoBlobs(ctx, clipURI)
 		require.NoError(t, err)
-		require.Equal(t, parentCID, got.blobCID, "clip should serve the parent's content")
+		require.Equal(t, []string{parentCID}, got.blobs, "clip should serve the parent's content")
 		require.Equal(t, int64(5_000), got.clipStartMS)
 		require.NotNil(t, got.clipEndMS)
 		require.Equal(t, int64(10_000), *got.clipEndMS)
@@ -433,7 +433,7 @@ func TestResolveVideoBlob_SourceClip(t *testing.T) {
 			},
 		}
 		require.NoError(t, m.UpsertVideo(ctx, nested, parseURI(nestedURI)))
-		_, err := s.resolveVideoBlob(ctx, nestedURI)
+		_, err := s.resolveVideoBlobs(ctx, nestedURI)
 		require.Error(t, err)
 		he, ok := err.(*echo.HTTPError)
 		require.True(t, ok)
@@ -599,6 +599,6 @@ func TestHandleGetVideoPlaylist_RejectsBadSID(t *testing.T) {
 // Make sure all .m3u8 outputs use LF line endings (no CRLF), match
 // the HLS spec recommendation.
 func TestPlaylistLineEndings(t *testing.T) {
-	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, nil, nil)
+	pl := masterPlaylist(fixtureMetafile(), fixtureURI, fixtureSID, nil, nil, nil)
 	require.False(t, strings.Contains(pl, "\r"), "playlist should not contain carriage returns")
 }

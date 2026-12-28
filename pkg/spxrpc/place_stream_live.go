@@ -22,6 +22,8 @@ import (
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/atproto/oauthscope"
+	"stream.place/streamplace/pkg/captions"
+	"stream.place/streamplace/pkg/captions/livecue"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
@@ -257,6 +259,12 @@ func (s *Server) getLiveUsersRanked(ctx context.Context, limit int, userDID stri
 	for did := range scores {
 		dids = append(dids, did)
 	}
+	if minAge := s.cli.FrontPageMinAge; minAge > 0 && len(dids) > 0 {
+		dids, err = s.frontPageDIDs(ctx, dids, time.Now().UTC().Add(-minAge))
+		if err != nil {
+			return nil, fmt.Errorf("filter front page: %w", err)
+		}
+	}
 	slices.SortStableFunc(dids, func(a, dids_b string) int {
 		sa, sb := scores[a], scores[dids_b]
 		if sa > sb {
@@ -365,11 +373,36 @@ func (s *Server) handlePlaceStreamLiveSubscribeSegments(c echo.Context) error {
 		// rest of the station gets the renditions.
 		renChan := s.bus.SubscribeSegmentBuf(ctx, user, media.RenditionsChannel, 4)
 		defer s.bus.UnsubscribeSegment(ctx, user, media.RenditionsChannel, renChan)
+		var captionEvents <-chan captions.Event
+		sendCaption := func(ev captions.Event) error {
+			if ev.Track.Origin != captions.OriginSidecar || !s.mm.LiveWindowPublished(user) || !s.mm.CaptionSyndicationAllowed(user) {
+				return nil
+			}
+			data, err := captions.EncodeSidecar(ev)
+			if err != nil {
+				return err
+			}
+			return ws.WriteMessage(websocket.TextMessage, data)
+		}
+		if c.QueryParam("captions") == captions.SyndicationVersion && s.bus.Captions != nil {
+			captionEvents = s.bus.Captions.Subscribe(ctx, user)
+			for _, ev := range livecue.Recent(s.bus.Captions, user, livecue.JoinWindow, time.Now()) {
+				if err := sendCaption(ev); err != nil {
+					cancel()
+					return
+				}
+			}
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				log.Debug(ctx, "exiting segment reader")
 				return
+			case ev := <-captionEvents:
+				if err := sendCaption(ev); err != nil {
+					cancel()
+					return
+				}
 			case file := <-segChan.C:
 				if !file.Published {
 					continue

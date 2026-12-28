@@ -25,7 +25,8 @@ export function LoginModal() {
   const { t } = useTranslation("common");
   const [handle, setHandle] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const { actors } = useActorTypeahead(handle);
+  const url = useStore((s) => s.url);
+  const { actors } = useActorTypeahead(url, handle);
 
   const suggestion = useMemo<Actor | null>(() => {
     if (actors.length === 0) return null;

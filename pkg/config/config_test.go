@@ -70,3 +70,11 @@ func TestTrustedTranscodersFlag(t *testing.T) {
 	t.Setenv("SP_TRUSTED_TRANSCODERS", "")
 	require.Empty(t, prepared(flagRun(t)), "explicitly none, from the environment")
 }
+
+func TestFrontPageMinAge(t *testing.T) {
+	require.Equal(t, 24*time.Hour, flagRun(t).FrontPageMinAge)
+	cmd := (&CLI{}).NewCommand("sync")
+	require.ErrorContains(t, cmd.Run(t.Context(), []string{"sync", "--front-page-min-age=-1h"}), "front-page-min-age")
+	t.Setenv("SP_FRONT_PAGE_MIN_AGE", "0")
+	require.Zero(t, flagRun(t).FrontPageMinAge)
+}

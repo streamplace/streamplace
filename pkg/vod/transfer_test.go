@@ -1,15 +1,11 @@
 package vod
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,27 +35,10 @@ func TestRegenerateSidecars(t *testing.T) {
 	defer cancel()
 	ctx = log.WithLogValues(ctx, "test", "TestRegenerateSidecars")
 
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
-	require.NoError(t, err)
-
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
-
-	// --- store A: ground truth from the real processing pipeline ---------
 	storeA, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-
-	out := &bytes.Buffer{}
-	hasher := bdasl.NewWriter()
-	dst := teeWriter{hasher, out}
-
-	mbA := newMetafileBuilder(ctx, storeA)
-	_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), dst, mbA, signer.SignerInput)
-	require.NoError(t, err)
-
-	cid := hasher.CID()
-	blobBytes := out.Bytes()
-	metaA := mbA.Finalize(cid, int64(len(blobBytes)))
+	blobBytes, metaA := initBlob(t, ctx, storeA)
+	cid := metaA.BlobCID
 	require.NotEmpty(t, metaA.Tracks)
 
 	// --- store B: regenerate from only the content blob ------------------
@@ -127,35 +106,12 @@ func TestTransferVODFlatBlob(t *testing.T) {
 	defer cancel()
 	ctx = log.WithLogValues(ctx, "test", "TestTransferVODFlatBlob")
 
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
-	require.NoError(t, err)
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
-
-	// Build the source blob exactly as ProcessVOD does: hash the bare
-	// fragments, synthesize the flat header, assemble header ++ fragments.
 	srcStore, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	fragments := &bytes.Buffer{}
-	hasher := bdasl.NewWriter()
-	mb := newFragmentMetafileBuilder(ctx, srcStore)
-	_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), teeWriter{hasher, fragments}, mb, signer.SignerInput)
-	require.NoError(t, err)
-	contentCID := hasher.CID()
-
-	stagingKey := "stage/frag.m4s"
-	require.NoError(t, writeBlob(ctx, srcStore, stagingKey, fragments.Bytes()))
-	header, err := synthFlatHeaderForObjects(ctx, srcStore, []string{stagingKey})
-	require.NoError(t, err)
+	flat, srcMeta := flatBlob(t, ctx, srcStore)
+	contentCID := srcMeta.BlobCID
 	contentKey := BlobsPrefix + contentCID + ".mp4"
-	require.NoError(t, assembleContentBlob(ctx, srcStore, header, []string{stagingKey}, contentKey))
-
-	flat := readTestBlob(t, ctx, srcStore, contentKey)
-	require.Equal(t, int64(len(header))+int64(fragments.Len()), int64(len(flat)))
 	require.NotEqual(t, contentCID, bdasl.CID(flat), "premise: a flat blob's whole-file CID differs from its fragment CID")
-
-	srcMeta := mb.Finalize(contentCID, int64(fragments.Len()))
-	srcMeta.FlatHeaderSize = int64(len(header))
 
 	const did = "did:plc:transfertest"
 	serve := func(t *testing.T, body []byte) *httptest.Server {
@@ -186,7 +142,7 @@ func TestTransferVODFlatBlob(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, srcMeta.BlobCID, meta.BlobCID)
 		require.Equal(t, srcMeta.BlobSize, meta.BlobSize)
-		require.Equal(t, int64(len(header)), meta.FlatHeaderSize)
+		require.Equal(t, srcMeta.FlatHeaderSize, meta.FlatHeaderSize)
 		require.Equal(t, srcMeta.Tracks, meta.Tracks, "regenerated sidecars must match the source's")
 
 		require.NotEmpty(t, initCIDs)
@@ -212,14 +168,4 @@ func TestTransferVODFlatBlob(t *testing.T) {
 		_, err = dstStore.Open(ctx, contentKey)
 		require.ErrorIs(t, err, blob.ErrNotFound, "a rejected blob must not be stored")
 	})
-}
-
-func readTestBlob(t *testing.T, ctx context.Context, store blob.Store, key string) []byte {
-	t.Helper()
-	r, err := store.Open(ctx, key)
-	require.NoError(t, err)
-	defer r.Close()
-	b, err := io.ReadAll(io.NewSectionReader(r, 0, r.Size()))
-	require.NoError(t, err)
-	return b
 }

@@ -19,7 +19,7 @@ func init() {
 	glex.RegisterType("place.stream.media.track", &MediaTrack{})
 }
 
-// A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles.
+// A track for a video stream, either part of the source or a custom additional track. One of: video, audio, subtitles. New videos use ing.dasl.muxl.track instead, whose blob holds only that track.
 type MediaTrack struct {
 	LexiconTypeID string               `json:"$type,omitempty"`
 	Metadata      *MediaTrack_Metadata `json:"metadata,omitempty"`

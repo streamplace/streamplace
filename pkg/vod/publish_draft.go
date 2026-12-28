@@ -87,10 +87,9 @@ func PublishDraft(ctx context.Context, state *statedb.StatefulDB, store blob.Sto
 	video.ContentRights = rec.ContentRights
 	video.Thumb = rec.Thumb
 
-	// Publish the place.stream.media.track records now (deferred from
-	// processing time so they don't leak before the video record). Read the
-	// probe + signing key from the tied Upload row, publish one track per
-	// A/V stream, and build the video's source from the fresh strongRefs.
+	// Publish the track records now (deferred from processing time so they
+	// don't leak before the video record), from what processing stored on the
+	// tied Upload row, and build the video's source from the fresh strongRefs.
 	// If there's no Upload row (e.g. a draft whose upload predates this
 	// change, or a draft created outside the upload flow), fall back to
 	// carrying over any source the draft already carries.
@@ -193,11 +192,9 @@ func draftTID(atsURI string) (string, error) {
 	return atsURI[idx+1:], nil
 }
 
-// publishTracksFromUpload publishes the place.stream.media.track records for a
-// draft's tied upload, deferred from processing time to publish time. It reads
-// the probe metadata + signing key + blob size + CID from the Upload row and
-// calls publishTrack for each A/V stream, returning the fresh strongRefs to use
-// as the video record's source. Returns (nil, nil) if the draft has no tied
+// publishTracksFromUpload publishes the track records for a draft's tied
+// upload, deferred from processing time to publish time, and returns them as
+// the video record's source. Returns (nil, nil) if the draft has no tied
 // upload (so the caller can fall back to a carried-over source).
 func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, dv *statedb.DraftVideo) (*placestream.MediaDefs_SourceTracks, error) {
 	if dv.OriginUploadID == "" {
@@ -213,8 +210,8 @@ func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, cli
 	return tracksForUpload(ctx, state, client, did, upload)
 }
 
-// tracksForUpload is a finished upload's source: its place.stream.media.track
-// records, published on first use from the probe and signing key stored at
+// tracksForUpload is a finished upload's source: its track records,
+// published on first use from the tracks and signing key stored at
 // processing time, and remembered on the upload row so that publishing the
 // same upload again (the operator repairing a video record, a retried
 // publish) reuses the same records rather than minting a second set. nil
@@ -223,23 +220,25 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	if refs, err := sourceTracksFromUpload(upload); err != nil {
 		return nil, err
 	} else if len(refs) > 0 {
-		return &placestream.MediaDefs_SourceTracks{
-			LexiconTypeID: "place.stream.media.defs#sourceTracks",
-			Tracks:        refs,
-		}, nil
+		return sourceTracks(refs), nil
 	}
-	probe, err := unmarshalProbe(upload.ProbeJSON)
+	processed, err := unmarshalProcessed(upload.ProbeJSON)
 	if err != nil {
 		return nil, err
 	}
-	if upload.ContentCID == "" {
+	var tracks []PublishedTrack
+	if len(processed.Tracks) > 0 {
+		tracks, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks)
+	} else if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
+	} else {
+		tracks, err = publishSharedBlobTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, processed.VODResult)
 	}
-	source, err := publishSourceTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, probe)
-	if err != nil || source == nil {
+	if err != nil || len(tracks) == 0 {
 		return nil, err
 	}
-	log.Log(ctx, "published media.track records (deferred to publish)",
+	source := sourceTracks(trackRefs(tracks))
+	log.Log(ctx, "published track records (deferred to publish)",
 		"uploadId", upload.ID, "cid", upload.ContentCID, "tracks", len(source.Tracks))
 	if b, err := json.Marshal(trackRefsJSON(source.Tracks)); err == nil {
 		if err := state.SetUploadTrackURIs(ctx, upload.ID, string(b)); err != nil {
@@ -249,32 +248,26 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	return source, nil
 }
 
-// publishSourceTracks publishes one place.stream.media.track record per probed
-// A/V stream of the blob at cid; nil when the probe found none.
-func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) (*placestream.MediaDefs_SourceTracks, error) {
-	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio))
+// publishSharedBlobTracks publishes one place.stream.media.track record per
+// probed A/V stream of the blob at cid; none when the probe found none.
+func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) ([]PublishedTrack, error) {
+	tracks := make([]PublishedTrack, 0, 1+len(probe.Audio))
 	if probe.Video != nil {
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
-		tracks = append(tracks, *ref)
+		tracks = append(tracks, *track)
 	}
 	for i := range probe.Audio {
 		audio := &probe.Audio[i]
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
 		if err != nil {
 			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
 		}
-		tracks = append(tracks, *ref)
+		tracks = append(tracks, *track)
 	}
-	if len(tracks) == 0 {
-		return nil, nil
-	}
-	return &placestream.MediaDefs_SourceTracks{
-		LexiconTypeID: "place.stream.media.defs#sourceTracks",
-		Tracks:        tracks,
-	}, nil
+	return tracks, nil
 }
 
 func trackRefsJSON(tracks []comatproto.RepoStrongRef) []trackRefJSON {

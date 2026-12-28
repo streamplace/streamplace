@@ -129,12 +129,14 @@ func (m *DBModel) GetVideoRowByURI(ctx context.Context, uri string) (*Video, err
 	return &v, nil
 }
 
+// GetVideosForRepos lists the videos in the given repos, and the clips of their
+// streams in anyone's.
 func (m *DBModel) GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error) {
 	if len(repoDIDs) == 0 {
 		return nil, nil
 	}
 	var out []*Video
-	if err := m.DB.WithContext(ctx).Where("repo_did IN ?", repoDIDs).Find(&out).Error; err != nil {
+	if err := m.DB.WithContext(ctx).Where("repo_did IN ? OR source_streamer_did IN ?", repoDIDs, repoDIDs).Find(&out).Error; err != nil {
 		return nil, fmt.Errorf("list videos for repos: %w", err)
 	}
 	return out, nil
@@ -196,17 +198,9 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 
 	tracks := []placestream.MediaTrack_TrackView{}
 	sourceTracks := rec.Source.MediaDefs_SourceTracks
-	trackAuthor := author
 	if sourceTracks == nil && rec.Source.MediaDefs_SourceClip != nil {
 		if parentRec, err := m.GetVideoByURI(ctx, rec.Source.MediaDefs_SourceClip.Video); err == nil && parentRec != nil {
 			sourceTracks = parentRec.Source.MediaDefs_SourceTracks
-			if parentURI, perr := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video); perr == nil {
-				parentDID := parentURI.Authority().String()
-				trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: parentDID}
-				if parentRepo, rerr := m.GetRepo(parentDID); rerr == nil && parentRepo != nil {
-					trackAuthor.Handle = parentRepo.Handle
-				}
-			}
 		}
 	}
 	if sourceTracks != nil {
@@ -218,14 +212,22 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 			if t == nil {
 				continue
 			}
-			cid, err := spid.GetCID(t)
+			trackRec, err := t.JSON()
 			if err != nil {
-				return nil, fmt.Errorf("get cid: %w", err)
+				return nil, err
+			}
+			// A clip's tracks are in the streamer's repo, not its author's.
+			trackAuthor := author
+			if t.RepoDID != author.Did {
+				trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: t.RepoDID}
+				if r, rerr := m.GetRepo(t.RepoDID); rerr == nil && r != nil {
+					trackAuthor.Handle = r.Handle
+				}
 			}
 			tracks = append(tracks, placestream.MediaTrack_TrackView{
-				Record: &glex.LexiconTypeDecoder{Val: t},
-				Uri:    track.Uri,
-				Cid:    cid.String(),
+				Record: &glex.LexiconTypeDecoder{Val: trackRec},
+				Uri:    t.URI,
+				Cid:    t.CID,
 				Author: trackAuthor,
 			})
 		}

@@ -225,6 +225,11 @@ export function BottomControlBar({
           )}
           <DanmuButton />
           {ingest === null && <ClipButton />}
+          {ingest === null && (
+            <PlayerUI.CaptionsButton
+              dropdownPortalContainer={dropdownPortalContainer}
+            />
+          )}
           {ingest === null && showContextMenu && (
             <ContextMenuButton
               dropdownPortalContainer={dropdownPortalContainer}

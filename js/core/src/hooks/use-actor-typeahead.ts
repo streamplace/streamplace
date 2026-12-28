@@ -1,6 +1,5 @@
-// Debounced handle typeahead for the login form. Hits the public
-// Bluesky API's searchActorsTypeahead endpoint and returns the top N
-// matches.
+// Debounced handle typeahead for the login form. Hits the node's
+// searchActorsTypeahead proxy and returns the top N matches.
 import { useEffect, useRef, useState } from "react";
 
 export interface Actor {
@@ -19,12 +18,11 @@ export interface TypeaheadResult {
 const MIN_QUERY_LENGTH = 3;
 const DEBOUNCE_MS = 500;
 // Cap the per-handle request rate so typing "alice" doesn't fire 5
-// requests. The Bluesky API is rate-limited; this keeps us friendly.
+// requests. The upstream is rate-limited; this keeps us friendly.
 const MIN_REQUEST_INTERVAL_MS = 1000;
 const RESULT_LIMIT = 3;
-const API_BASE = "https://public.api.bsky.app";
 
-export function useActorTypeahead(query: string): TypeaheadResult {
+export function useActorTypeahead(url: string, query: string): TypeaheadResult {
   const [actors, setActors] = useState<Actor[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +72,7 @@ export function useActorTypeahead(query: string): TypeaheadResult {
         });
 
         const response = await fetch(
-          `${API_BASE}/xrpc/app.bsky.actor.searchActorsTypeahead?${params.toString()}`,
+          `${url}/xrpc/app.bsky.actor.searchActorsTypeahead?${params.toString()}`,
           { signal: controller.signal },
         );
 
@@ -125,7 +123,7 @@ export function useActorTypeahead(query: string): TypeaheadResult {
         abortControllerRef.current.abort();
       }
     };
-  }, [query]);
+  }, [url, query]);
 
   return { actors, loading, error };
 }

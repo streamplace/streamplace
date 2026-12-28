@@ -70,7 +70,12 @@ vi.mock("../src/components/mobile-player/webrtc-primitives.native", () => ({}));
 vi.mock("../src/components/mobile-player/shared", () => ({
   srcToUrl: () => ({ url: "https://media.example/recording.m3u8" }),
 }));
-vi.mock("../src/livestream-store", () => ({}));
+vi.mock("../src/livestream-store", () => ({
+  useLivestreamStoreOptional: () => undefined,
+}));
+vi.mock("../src/components/captions/use-native-subtitles", () => ({
+  useNativeSubtitles: () => {},
+}));
 vi.mock("../src/streamplace-store", () => ({}));
 vi.mock("../src/storage", () => ({
   default: { getItem: async () => null, setItem: async () => {} },

@@ -3,6 +3,7 @@ package director
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/log"
@@ -59,16 +60,6 @@ func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) erro
 	// The object being uploaded can't be read back until it completes, so
 	// hold the stream's segments in memory that long for clips to draw on.
 	ss.mm.RetainSegments(repoDID, s3.MaxOpenObjectAge)
-	// Best-effort initial resolve of the livestream URI so the very first
-	// object is tagged. The director treats "latest livestream for repo" as
-	// the current stream everywhere (notification blast, idle finalize), so we
-	// do the same here; NewSegment refreshes it once the stream's own record is
-	// indexed, in case a prior stream was momentarily still "latest".
-	if ls, err := ss.mod.GetLatestLivestreamForRepo(repoDID); err != nil {
-		log.Warn(ctx, "live recording: failed to resolve initial livestream URI; first object starts untagged", "error", err, "repoDID", repoDID)
-	} else if ls != nil {
-		u.SetLivestreamURI(ls.URI)
-	}
 	ss.s3Mu.Lock()
 	ss.s3Uploader = u
 	ss.s3Mu.Unlock()
@@ -76,37 +67,66 @@ func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) erro
 	return nil
 }
 
-// uploader is the live recording, or nil while this node is not recording.
-func (ss *StreamSession) uploader() *s3.S3Uploader {
-	ss.s3Mu.Lock()
-	defer ss.s3Mu.Unlock()
-	return ss.s3Uploader
-}
-
-// withUploader runs f on the live recording, if there is one, as a session
-// goroutine s3Close lets finish before it closes that recording.
-func (ss *StreamSession) withUploader(ctx context.Context, f func(u *s3.S3Uploader) error) {
+// s3InOrder applies op to the live recording, if there is one, after every
+// earlier S3 operation of the session. prepare runs right away, so archive
+// copies waiting on their captions overlap instead of adding up. Nothing is
+// skipped: op runs even after the session is cancelled, and s3Close lets it
+// finish before it closes that recording. NewSegment, the only caller, runs
+// on the director's dispatch goroutine, which orders s3Prev.
+func (ss *StreamSession) s3InOrder(ctx context.Context, prepare func(context.Context) []byte, op func(context.Context, *s3.S3Uploader, []byte) error) {
 	ss.s3Mu.Lock()
 	u := ss.s3Uploader
-	if u != nil {
-		ss.s3Pending.Add(1)
-	}
-	ss.s3Mu.Unlock()
 	if u == nil {
+		ss.s3Mu.Unlock()
 		return
 	}
+	ss.s3Pending.Add(1)
+	prev, done := ss.s3Prev, make(chan struct{})
+	ss.s3Prev = done
+	ss.s3Mu.Unlock()
 	ss.Go(ctx, func() error {
 		defer ss.s3Pending.Done()
-		return f(u)
+		defer close(done)
+		var data []byte
+		if prepare != nil {
+			data = prepare(ctx)
+		}
+		if prev != nil {
+			<-prev
+		}
+		return op(context.WithoutCancel(ctx), u, data)
 	})
 }
 
 func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNotification) {
-	ss.withUploader(ctx, func(u *s3.S3Uploader) error {
-		// notif.Muxl is the bare canonical segment; it concatenates directly
-		// (the S3 uploader synthesizes one init and prepends it per object).
-		return u.AddSegment(ctx, notif.Muxl, notif.Segment.StartTime)
+	// notif.ArchiveCopy is the bare canonical segment (with its captions laid
+	// out again for the recording, which can take seconds); it concatenates
+	// directly (the S3 uploader synthesizes one init and prepends it per object).
+	uri := ss.recordingLivestreamURI(ctx, notif)
+	start := notif.Segment.StartTime
+	ss.s3InOrder(ctx, notif.ArchiveCopy, func(ctx context.Context, u *s3.S3Uploader, seg []byte) error {
+		return u.AddSegment(ctx, seg, start, uri)
 	})
+}
+
+// recordingLivestreamURI returns the URI of the place.stream.livestream record
+// notif was signed under, which tags it in the recording so that finalizing a
+// livestream selects exactly its own segments. A segment's manifest takes the
+// repo's latest livestream, so when one brings a record the recording hasn't
+// seen (each "update livestream" mints one, a chapter), that record is still
+// the latest. Segments signed before the change keep the previous URI.
+func (ss *StreamSession) recordingLivestreamURI(ctx context.Context, notif *media.NewSegmentNotification) string {
+	ls := notif.Metadata.Livestream
+	if ls == nil || reflect.DeepEqual(ls, ss.s3Livestream) {
+		return ss.s3LivestreamURI
+	}
+	latest, err := ss.mod.GetLatestLivestreamForRepo(notif.Segment.RepoDID)
+	if err != nil || latest == nil {
+		log.Warn(ctx, "live recording: failed to resolve the segment's livestream; tagging it with the previous one", "error", err)
+		return ss.s3LivestreamURI
+	}
+	ss.s3Livestream, ss.s3LivestreamURI = ls, latest.URI
+	return latest.URI
 }
 
 // s3Cutover completes the current live-recording object so it's immediately
@@ -115,7 +135,7 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 // the recording is closed out promptly rather than lingering un-completed until
 // stream teardown.
 func (ss *StreamSession) s3Cutover(ctx context.Context) {
-	ss.withUploader(ctx, func(u *s3.S3Uploader) error {
+	ss.s3InOrder(ctx, nil, func(ctx context.Context, u *s3.S3Uploader, _ []byte) error {
 		return u.Cutover(ctx)
 	})
 }

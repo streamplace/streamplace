@@ -54,6 +54,11 @@ if (
     `live clip missing published sourceTracks: ${JSON.stringify(liveClip.value.source)}`,
   );
 }
+for (const track of liveClip.value.source.tracks) {
+  if (track.uri.indexOf(`at://${ACCOUNT_DID}/ing.dasl.muxl.track/`) !== 0) {
+    throw new Error(`live clip track is not the streamer's: ${track.uri}`);
+  }
+}
 
 // Verify place.stream.clip.gate record was written in the streamer's repo.
 const gatesRes = http.get(

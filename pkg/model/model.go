@@ -15,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -73,7 +74,6 @@ type Model interface {
 
 	CreateFeedPost(ctx context.Context, post *FeedPost) error
 	ListFeedPosts() ([]FeedPost, error)
-	ListFeedPostsByType(feedType string, limit int, after int64) ([]FeedPost, error)
 	GetFeedPost(uri string) (*FeedPost, error)
 	GetReplies(repoDID string) ([]appbsky.FeedDefs_PostView, error)
 
@@ -82,6 +82,7 @@ type Model interface {
 	GetLatestLivestreamForRepo(repoDID string) (*Livestream, error)
 	GetLivestreamByPostURI(postURI string) (*Livestream, error)
 	GetLatestLivestreams(limit int, before *time.Time, dids []string) ([]Livestream, error)
+	ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLivestreamsQuery) ([]Livestream, error)
 
 	CreateTeleport(ctx context.Context, tp *Teleport) error
 	GetLatestTeleportForRepo(repoDID string) (*Teleport, error)
@@ -136,6 +137,7 @@ type Model interface {
 	UpsertRelayCursor(host string, cursor int64, lastEventTime int64) error
 
 	CreateLabel(label *Label) error
+	VerifiedAccounts(ctx context.Context, dids, labelers []string, now time.Time) ([]string, error)
 	GetActiveLabels(uri string) ([]*comatproto.LabelDefs_Label, error)
 
 	UpdateBroadcastOrigin(ctx context.Context, origin placestream.BroadcastOrigin, aturi syntax.ATURI) error
@@ -177,8 +179,16 @@ type Model interface {
 
 	UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error
 	DeleteMediaTrack(ctx context.Context, uri string) error
-	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
+	UpsertMuxlTrack(ctx context.Context, rec ingdasl.MuxlTrack, aturi syntax.ATURI, cid string, data []byte) error
+	GetMediaTrackByURI(ctx context.Context, uri string) (*MediaTrack, error)
+	TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
+
+	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
+	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error
+	DeleteTamlRecord(ctx context.Context, uri string) error
+	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*TamlTranscript, error)
+	GetTamlChunks(ctx context.Context, uris []string) ([]*TamlChunk, error)
 
 	UpsertMediaOrigin(ctx context.Context, rec placestream.MediaOrigin, aturi syntax.ATURI) error
 	UpsertOwnMediaOrigin(ctx context.Context, serverDID, blobCID string, size int64, mimeType string) error
@@ -223,6 +233,7 @@ type Model interface {
 	GetClipGate(ctx context.Context, uri string) (*ClipGate, error)
 	GetUserClipGates(ctx context.Context, userDID string) ([]*ClipGate, error)
 	HasClipGateForURI(ctx context.Context, clipURI string) (bool, error)
+	HasClipGates(ctx context.Context, repoDIDs []string) (bool, error)
 	IsClipGated(ctx context.Context, clipURI, sourceStreamerDID string) (bool, error)
 }
 
@@ -350,6 +361,8 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 		BadgeIssuance{},
 		Video{},
 		MediaTrack{},
+		TamlTranscript{},
+		TamlChunk{},
 		MediaOrigin{},
 		MediaViewCount{},
 		BetaInvite{},

@@ -18,6 +18,7 @@ import (
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/cdn"
+	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
@@ -52,7 +53,7 @@ func (s *Server) handlePlaceStreamPlaybackGetVideoBlob(ctx context.Context, cid 
 	return nil, stubMisrouted("getVideoBlob")
 }
 
-func (s *Server) handlePlaceStreamPlaybackGetVideoPlaylist(ctx context.Context, end int, sid string, start int, track string, uri string) (io.Reader, error) {
+func (s *Server) handlePlaceStreamPlaybackGetVideoPlaylist(ctx context.Context, captions string, end int, sid string, start int, track string, uri string) (io.Reader, error) {
 	return nil, stubMisrouted("getVideoPlaylist")
 }
 
@@ -110,31 +111,34 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	}
 	defer r.Close()
 	rangeStart, rangeEnd := parseRangeForLog(c.Request().Header.Get("Range"), r.Size())
-	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did, sessionClient(c)), rangeStart, rangeEnd)
+	s.logSegmentRequest(c, cid, did, s.accountedSession(ctx, c.QueryParam("sid"), did, sessionClient(c)), rangeStart, rangeEnd, false)
 	return serveBlobRange(c, r, "video/mp4")
 }
 
 // Gate shared content on its track owners, not the clipper or requesting DID.
 // Init segments and unknown CIDs have no tracks and serve unguarded.
-func (s *Server) gateVideoBlob(ctx context.Context, cid string) error {
-	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
-	if err != nil {
-		log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	}
-	for _, t := range tracks {
-		if banned, err := s.accountBanned(t.RepoDID); err != nil {
+func (s *Server) gateVideoBlob(ctx context.Context, cids ...string) error {
+	for _, cid := range cids {
+		tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+		if err != nil {
+			log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
 			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		} else if banned {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
-	}
-	if s.playbackStore != nil && len(tracks) > 0 {
-		meta, err := s.cachedMetafile(ctx, cid)
+		for _, t := range tracks {
+			if banned, err := s.accountBanned(t.RepoDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+		}
+		if s.playbackStore == nil || len(tracks) == 0 {
+			continue
+		}
+		meta, err := s.cachedMetafile(ctx, []string{cid})
 		if err != nil {
 			var he *echo.HTTPError
 			if errors.As(err, &he) && he.Code == http.StatusNotFound {
-				return nil
+				continue
 			}
 			return err
 		}
@@ -174,9 +178,8 @@ func (s *Server) verifiedMetaSourceDID(ctx context.Context, meta *vod.Metafile) 
 }
 
 // gateDirectClipBlob enforces record-specific clip gates on direct getVideoBlob?cid=...&did=...
-// requests using indexed records and verified segment provenance rather than relying on Metafile.IsClip
-// (which TransferVOD does not persist): when two clip records reference the same content hash, hiding one
-// rejects that record while leaving any ungated sibling clip or full VOD playable.
+// requests using indexed records and verified segment provenance: when two clip records reference the same
+// content hash, hiding one rejects that record while leaving any ungated sibling clip or full VOD playable.
 func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error {
 	if s.playbackStore == nil || s.model == nil {
 		return nil
@@ -189,7 +192,7 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 		return nil
 	}
 	var meta *vod.Metafile
-	if m, merr := s.cachedMetafile(ctx, cid); merr == nil {
+	if m, merr := s.cachedMetafile(ctx, []string{cid}); merr == nil {
 		meta = m
 	} else {
 		var he *echo.HTTPError
@@ -210,6 +213,15 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 			repoSet[tr.RepoDID] = true
 			repos = append(repos, tr.RepoDID)
 		}
+	}
+	if verifiedSourceDID != "" && !repoSet[verifiedSourceDID] {
+		repos = append(repos, verifiedSourceDID)
+	}
+	// Most streamers never hide a clip, and this runs for every segment.
+	if gates, err := s.model.HasClipGates(ctx, repos); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	} else if !gates {
+		return nil
 	}
 	videos, err := s.model.GetVideosForRepos(ctx, repos)
 	if err != nil {
@@ -235,7 +247,7 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 			continue
 		}
 		clipStreamer := ""
-		if verifiedSourceDID != "" && ((meta != nil && meta.IsClip) || (rec.IsClip != nil && *rec.IsClip) || verifiedSourceDID != v.RepoDID) {
+		if verifiedSourceDID != "" && ((rec.IsClip != nil && *rec.IsClip) || verifiedSourceDID != v.RepoDID) {
 			clipStreamer = verifiedSourceDID
 		} else {
 			clipStreamer = v.SourceStreamerDID
@@ -427,35 +439,51 @@ func parseSingleRange(header string, size int64) (int64, int64, error) {
 // store plus the metafile — no extra round trips back to atproto
 // after this single resolve.
 func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
-	playback, err := s.resolvePlaybackRequest(c, c.QueryParam("track") != "")
+	track := c.QueryParam("track")
+	captionTrack := c.QueryParam("captions")
+	playback, err := s.resolvePlaybackRequest(c, track != "" || captionTrack != "")
 	if err != nil {
 		return err
 	}
 	if playback.session.Redirect {
 		return redirectWithSession(c, playback.session.SID)
 	}
+	ctx := c.Request().Context()
 	uri, sid := playback.uri, playback.session.SID
 	meta := playback.meta
 	startMS, endMS := playback.queryStart, playback.queryEnd
 	effectiveStartMS, effectiveEndMS := playback.start, playback.end
-	track := c.QueryParam("track")
 
 	var body string
 	kind := "master"
-	if track == "" {
+	switch {
+	case captionTrack != "":
+		// The subtitle playlist is clip-local like the media playlists:
+		// segment times and cue offsets count from the clip's start.
+		body, err = s.vodSubtitlePlaylist(ctx, meta, uri, captionTrack, playback.resolved.clipStartMS, effectiveStartMS, effectiveEndMS)
+		if err != nil {
+			return err
+		}
+	case track == "":
 		// Master playlist's sub-playlist URLs carry the *unmodified*
 		// query-param start/end (clip-local). Each per-track follow-up
 		// request re-resolves the clip and composes bounds again on the
 		// server side, so the propagation stays in clip-local time.
-		body = masterPlaylist(meta, uri, sid, startMS, endMS)
-	} else {
+		body = masterPlaylist(meta, uri, sid, startMS, endMS, s.vodSubtitleRenditions(ctx, uri, sid, startMS, endMS))
+	default:
 		body, err = mediaPlaylist(meta, track, playback.did, sid, s.vodCDN(), effectiveStartMS, effectiveEndMS)
 		if err != nil {
 			return err
 		}
 		kind = "media"
+		// Every player fetches one of these to start playing, whoever serves
+		// the segments, and page unfurlers don't.
+		s.ViewCounter.Count(uri, playback.session.ID)
 	}
-	s.logManifestRequest(c, uri, playback.session.ID, track, kind)
+	// A subtitle playlist is not a view: the video's own playlists are.
+	if captionTrack == "" {
+		s.logManifestRequest(c, uri, playback.session.ID, track, kind)
+	}
 
 	c.Response().Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	c.Response().Header().Set("Cache-Control", "public, max-age=60")
@@ -479,37 +507,37 @@ func optionalInt64Param(c echo.Context, name string) (*int64, error) {
 }
 
 // resolvedVideo carries everything HandleGetVideoPlaylist needs to
-// emit a playlist for a given video URI: the primary blob CID to fetch
-// the metafile from, and (for sourceClip records) the parent-timeline
-// bounds the playback should be restricted to.
+// emit a playlist for a given video URI: the CIDs of the blobs its tracks
+// are in, and (for sourceClip records) the parent-timeline bounds the
+// playback should be restricted to.
 //
 // For direct sourceTracks records both clip fields are zero values
 // (clipEndMS == nil meaning "no upper bound"); for sourceClip records
 // they carry the bounds the record names, in milliseconds against the
 // parent video's timeline.
 type resolvedVideo struct {
-	blobCID     string
+	blobs       []string
 	clipStartMS int64
 	clipEndMS   *int64
 }
 
-// resolveVideoBlob loads the place.stream.video record at uri and walks
-// it to a content blob the player can read segments out of.
+// resolveVideoBlobs loads the place.stream.video record at uri and walks
+// it to the content blobs the player can read segments out of.
 //
 // Two source shapes are supported, mirroring the union in the video
 // lexicon:
 //
 //   - place.stream.media.defs#sourceTracks: the canonical case. We
-//     grab the first track of the bundle and use its muxlTrack.blob
-//     as the primary blob CID; the metafile keyed at that CID
-//     catalogs every track in the same container.
+//     collect the blobs of its tracks: one each for ing.dasl.muxl.track
+//     records, one shared by all of them for older videos. The metafile
+//     keyed at each CID catalogs the tracks in that blob.
 //
 //   - place.stream.media.defs#sourceClip: the record is a "clip" of
 //     another video. We re-resolve the parent (which itself must be a
 //     plain sourceTracks record — we don't chain clips) and surface
 //     the clip's start/end millisecond bounds so the handler can
 //     restrict the emitted segments.
-func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVideo, error) {
+func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVideo, error) {
 	videoRec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -517,11 +545,11 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 
 	switch {
 	case videoRec.Source.MediaDefs_SourceTracks != nil:
-		blobCID, err := s.firstTrackBlob(ctx, videoRec.Source.MediaDefs_SourceTracks)
+		blobs, err := s.trackBlobs(ctx, videoRec.Source.MediaDefs_SourceTracks)
 		if err != nil {
 			return nil, err
 		}
-		return &resolvedVideo{blobCID: blobCID}, nil
+		return &resolvedVideo{blobs: blobs}, nil
 
 	case videoRec.Source.MediaDefs_SourceClip != nil:
 		clip := videoRec.Source.MediaDefs_SourceClip
@@ -546,13 +574,13 @@ func (s *Server) resolveVideoBlob(ctx context.Context, uri string) (*resolvedVid
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
 				"sourceClip's parent video must use sourceTracks (clip-of-clip is not supported)")
 		}
-		blobCID, err := s.firstTrackBlob(ctx, parentRec.Source.MediaDefs_SourceTracks)
+		blobs, err := s.trackBlobs(ctx, parentRec.Source.MediaDefs_SourceTracks)
 		if err != nil {
 			return nil, err
 		}
 		end := clip.End
 		return &resolvedVideo{
-			blobCID:     blobCID,
+			blobs:       blobs,
 			clipStartMS: clip.Start,
 			clipEndMS:   &end,
 		}, nil
@@ -577,30 +605,20 @@ func (s *Server) loadVideoRecord(ctx context.Context, uri string) (*placestream.
 	return videoRec, nil
 }
 
-// firstTrackBlob returns the muxlTrack.blob CID of the first ref in a
-// sourceTracks bundle. The metafile at that CID describes every track
-// in the same container, so any track's blob is enough.
-func (s *Server) firstTrackBlob(ctx context.Context, src *placestream.MediaDefs_SourceTracks) (string, error) {
+// trackBlobs returns the CIDs of the blobs holding a sourceTracks bundle.
+func (s *Server) trackBlobs(ctx context.Context, src *placestream.MediaDefs_SourceTracks) ([]string, error) {
 	if len(src.Tracks) == 0 {
-		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "video record has no tracks")
+		return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "video record has no tracks")
 	}
-	firstRef := src.Tracks[0]
-	if firstRef.Uri == "" {
-		return "", echo.NewHTTPError(http.StatusUnprocessableEntity, "video record's first track ref is empty")
-	}
-	track, err := s.model.GetMediaTrackByURI(ctx, firstRef.Uri)
+	blobs, err := s.model.TrackBlobs(ctx, src.Tracks)
 	if err != nil {
-		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", firstRef.Uri, "error", err)
-		return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		log.Error(ctx, "playback: TrackBlobs failed", "error", err)
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	if track == nil || track.Track.MediaDefs_MuxlTrack == nil {
-		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+	if len(blobs) == 0 {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
-	blob := track.Track.MediaDefs_MuxlTrack.Blob
-	if blob == "" {
-		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
-	}
-	return blob, nil
+	return blobs, nil
 }
 
 // fetchMetafile reads blobs/<cid>.json from the playback store and
@@ -757,7 +775,7 @@ func trackPlaylistURL(uri, track, sid string, startMS, endMS *int64) string {
 // URLs so the player keeps the clip bounds. `sid` is threaded into
 // every sub-playlist URL so the per-track requests + downstream
 // segment fetches share one playback-session identifier.
-func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64) string {
+func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64, subs []livehls.SubtitleRendition) string {
 	lines := []string{"#EXTM3U", "#EXT-X-VERSION:6", ""}
 
 	// Collect the full mix's audio tracks (stems are WebRTC-only, as in
@@ -777,7 +795,10 @@ func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64) 
 			trackPlaylistURL(uri, tid, sid, startMS, endMS),
 		))
 	}
-	if len(audioIDs) > 0 {
+	for _, sub := range subs {
+		lines = append(lines, sub.MediaLine())
+	}
+	if len(audioIDs) > 0 || len(subs) > 0 {
 		lines = append(lines, "")
 	}
 
@@ -805,6 +826,9 @@ func masterPlaylist(meta *vod.Metafile, uri, sid string, startMS, endMS *int64) 
 		if audioCodec != "" {
 			streamInf += `,AUDIO="audio"`
 		}
+		if len(subs) > 0 {
+			streamInf += fmt.Sprintf(`,SUBTITLES=%q`, livehls.SubtitlesGroup)
+		}
 		lines = append(lines, streamInf)
 		lines = append(lines, trackPlaylistURL(uri, tid, sid, startMS, endMS))
 	}
@@ -823,7 +847,7 @@ func mediaPlaylist(meta *vod.Metafile, trackID, ownerDID, sid string, c vodCDN, 
 	if !ok {
 		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
-	segments, discontinuitySeq := filterSegments(t.Segments, t.Timescale, startMS, endMS)
+	segments, discontinuitySeq := vod.FilterSegments(t.Segments, t.Timescale, startMS, endMS)
 
 	// Signed CDN URLs expire relative to the whole track's duration
 	// (not the clipped window) so every playlist over one VOD gets a
@@ -924,52 +948,6 @@ func composeClipBounds(clipStartMS int64, clipEndMS, queryStartMS, queryEndMS *i
 		startPtr = &effStart
 	}
 	return startPtr, effEnd
-}
-
-// filterSegments returns the subset of segments that overlap
-// [startMS, endMS). Segments are GOP-aligned, so any segment whose
-// time span intersects the requested range is included in full —
-// no sub-segment splitting. Bounds are in the parent video's
-// timeline; clip-record local times must be composed by the caller
-// before they get here.
-// It also returns the discontinuity sequence: the number of discontinuity
-// boundaries at or before the first returned segment (i.e. trimmed off the
-// front), which the caller emits as EXT-X-DISCONTINUITY-SEQUENCE so a clipped
-// playlist's timeline stays correct.
-func filterSegments(segments []vod.MetafileSegment, timescale uint32, startMS, endMS *int64) ([]vod.MetafileSegment, int) {
-	if startMS == nil && endMS == nil {
-		return segments, 0
-	}
-	tsf := float64(timescale)
-	startTicks := int64(0)
-	endTicks := int64(1 << 62)
-	if startMS != nil {
-		startTicks = int64(float64(*startMS) / 1e3 * tsf)
-	}
-	if endMS != nil {
-		endTicks = int64(float64(*endMS) / 1e3 * tsf)
-	}
-
-	out := segments[:0:0]
-	cursor := int64(0)
-	discontinuitySeq := 0
-	started := false
-	for _, seg := range segments {
-		segEnd := cursor + int64(seg.DurationTicks)
-		if segEnd > startTicks && cursor < endTicks {
-			// The first served segment being itself a boundary is reflected in
-			// the discontinuity sequence rather than an inline tag.
-			if !started && seg.Discontinuity {
-				discontinuitySeq++
-			}
-			started = true
-			out = append(out, seg)
-		} else if !started && seg.Discontinuity {
-			discontinuitySeq++
-		}
-		cursor = segEnd
-	}
-	return out, discontinuitySeq
 }
 
 // computeBandwidth derives an approximate average bitrate (bits/s)

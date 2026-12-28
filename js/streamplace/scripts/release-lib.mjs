@@ -72,6 +72,7 @@ const ARCHES = ["amd64", "arm64"];
 const GZIP = "application/gzip";
 const ZIP = "application/zip";
 const BINARY = "application/octet-stream";
+const DEB = "application/vnd.debian.binary-package";
 
 // A deliverable: the filename after `<project>-<version>-`, the target it runs
 // on, and the MIME type we declare to the PDS (which may normalize it). Target
@@ -82,12 +83,7 @@ const ARTIFACTS = {
   streamplace: [
     ...ARCHES.flatMap((arch) => [
       artifact(`linux-${arch}.tar.gz`, "linux", arch, GZIP),
-      artifact(
-        `linux-${arch}.deb`,
-        "linux",
-        arch,
-        "application/vnd.debian.binary-package",
-      ),
+      artifact(`linux-${arch}.deb`, "linux", arch, DEB),
       artifact(`darwin-${arch}.tar.gz`, "macos", arch, GZIP),
     ]),
     artifact("windows-amd64.zip", "windows", "amd64", ZIP),
@@ -112,6 +108,7 @@ const ARTIFACTS = {
       ),
       artifact(`darwin-${arch}.zip`, "macos", arch, ZIP),
       artifact(`linux-${arch}.AppImage`, "linux", arch, BINARY),
+      artifact(`linux-${arch}.deb`, "linux", arch, DEB),
     ]),
     artifact(
       "windows-amd64.exe",

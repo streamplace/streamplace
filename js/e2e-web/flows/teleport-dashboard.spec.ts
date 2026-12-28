@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { loginThroughPds } from "./login";
+import { signIn } from "./pds";
 
 // Native counterpart: .maestro/logged-in/teleport-dashboard.yaml.
 const node = process.env.SERVER_HTTPS_URL;
@@ -52,6 +53,7 @@ for (const beta of [false, true]) {
     const published = await publish(record);
     expect(published.ok(), await published.text()).toBe(true);
 
+    const account = beta ? null : await signIn(request);
     try {
       await loginThroughPds(page);
       await expect
@@ -79,6 +81,25 @@ for (const beta of [false, true]) {
         exact: true,
       });
       await expect(end).toBeEnabled();
+
+      const pinnedCard = page.getByTestId("dashboard-pinned-comment");
+      if (account) {
+        const createdAt = new Date().toISOString();
+        const message = await account.create("place.stream.chat.message", {
+          text: "Please check the schedule in the stream description. ".repeat(
+            7,
+          ),
+          streamer: process.env.ACCOUNT_DID,
+          createdAt,
+        });
+        await account.create("place.stream.chat.pinnedRecord", {
+          pinnedMessage: message.uri,
+          pinnedBy: process.env.ACCOUNT_DID,
+          createdAt,
+        });
+        await expect(pinnedCard).toBeVisible();
+      }
+
       await page.getByRole("button", { name: "Teleport", exact: true }).click();
 
       await expect(
@@ -126,6 +147,13 @@ for (const beta of [false, true]) {
         `Teleporting to @${targetHandle}`,
         `Teleporting to ${targetDid}`,
       ]).toContain(await countdown.textContent());
+      if (account) {
+        const pin = (await pinnedCard.boundingBox())!;
+        const teleportCard = page.getByTestId("teleport-notification");
+        await expect
+          .poll(async () => (await teleportCard.boundingBox())?.y)
+          .toBeGreaterThanOrEqual(pin.y + pin.height);
+      }
       await page.screenshot({ path: info.outputPath("departure.png") });
       const [cancelled] = await Promise.all([
         page.waitForResponse(
@@ -149,6 +177,7 @@ for (const beta of [false, true]) {
         endedAt: new Date().toISOString(),
       });
       expect(ended.ok(), await ended.text()).toBe(true);
+      await account?.cleanup();
     }
   });
 }

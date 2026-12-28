@@ -176,6 +176,7 @@ test.describe("clipping", () => {
 
   test("clips an active livestream, exports MP4, and publishes a playable clip", async ({
     page,
+    request,
   }) => {
     test.setTimeout(180_000);
     await loginThroughPds(page);
@@ -223,6 +224,27 @@ test.describe("clipping", () => {
     await expect(page.getByTestId("clip-published-view")).toBeVisible({
       timeout: 60_000,
     });
+    // The clip's own tracks, which cover just the clip, are the streamer's.
+    const listed = await request.get(
+      `${process.env.PDS_HTTP_URL}/xrpc/com.atproto.repo.listRecords`,
+      {
+        params: {
+          repo: process.env.ACCOUNT_DID!,
+          collection: "place.stream.video",
+          limit: 100,
+        },
+      },
+    );
+    const { records } = await listed.json();
+    const clip = records.find(
+      (r: { value: { title: string } }) => r.value.title === liveClipTitle,
+    );
+    expect(clip.value.isClip).toBe(true);
+    expect(clip.value.source.tracks.length).toBeGreaterThan(1);
+    for (const { uri } of clip.value.source.tracks) {
+      expect(uri).toContain(`${process.env.ACCOUNT_DID}/ing.dasl.muxl.track/`);
+    }
+
     await page.getByTestId("clip-watch-button").click();
 
     await expect(page.getByText(liveClipTitle).first()).toBeVisible({

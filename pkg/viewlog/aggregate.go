@@ -17,6 +17,8 @@ import (
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/psession"
+	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -25,9 +27,10 @@ import (
 // segment_request events; tests can substitute a fake.
 type MetafileFetcher func(ctx context.Context, cid string) (*vod.Metafile, error)
 
-// TrackRefFetcher resolves a blob CID to the strongRefs of the
-// place.stream.media.track records whose muxlTrack lives in that
-// blob, keyed by the muxlTrack's in-container trackId. The aggregator
+// TrackRefFetcher resolves a blob CID to the strongRefs of the track
+// records whose media is in that blob: keyed by in-container trackId for
+// place.stream.media.track, by "" for an ing.dasl.muxl.track, whose blob
+// is one track. The aggregator
 // looks each in-container tid up to attribute bytes/duration to the
 // owning track record — user-contributed tracks (transcripts,
 // transcodes) attribute to their own record, the original tracks
@@ -60,13 +63,16 @@ type AggregateInput struct {
 	// segment_request is counted toward the sid view but contributes
 	// zero bytes / duration.
 	FetchMetafile MetafileFetcher
-	// FetchTrackRefs resolves a CID to the strongRefs of the
-	// place.stream.media.track records whose muxlTrack lives in that
-	// blob, keyed by in-container trackId. Required for per-track
+	// FetchTrackRefs resolves a CID to the strongRefs of the track
+	// records in that blob (see TrackRefFetcher). Required for per-track
 	// usage rows; when nil or returning no entry for a given tid the
 	// bytes/duration credit for that track is dropped (the sid view
 	// still counts).
 	FetchTrackRefs TrackRefFetcher
+	// FindCounted returns which of the given sessions LiveCounter has already
+	// counted; they contribute bytes and duration but no view. nil means
+	// none were.
+	FindCounted func(ctx context.Context, sids []string) ([]statedb.CountedView, error)
 }
 
 // VideoCount is one row in the AggregateResult: distinct qualifying
@@ -80,7 +86,7 @@ type VideoCount struct {
 
 // TrackUsage is the objective half of the aggregator's output: how
 // many bytes + how much playback duration were served from one
-// place.stream.media.track record inside the window. The strongRef
+// track record inside the window. The strongRef
 // points at the track record whose bytes were transferred.
 type TrackUsage struct {
 	Track      comatproto.RepoStrongRef
@@ -105,6 +111,7 @@ type AggregateResult struct {
 // reads each as gzipped JSONL, and produces per-video totals:
 //
 //   - Count: distinct sids that hit ≥ ThresholdSegments segment_requests
+//     and were not already counted live (FindCounted)
 //   - Tracks: per-track bytes + duration credited by intersecting each
 //     segment_request's HTTP Range with the metafile's byte layout
 //
@@ -197,6 +204,8 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 	var eventsRead int
 	for _, pf := range picked {
 		if err := readJSONLGz(ctx, store, pf.key, func(ev *Event) {
+			// Logs written outside this package may carry the whole signed sid.
+			ev.SID = psession.ID(ev.SID)
 			// Manifest events flow into the sid→video map even when
 			// they're outside the window — a session might have
 			// started before WindowStart but kept fetching segments
@@ -219,13 +228,15 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 				if video == "" {
 					return
 				}
-				segments[pair{sid: ev.SID, video: video}]++
+				if !ev.Starter {
+					segments[pair{sid: ev.SID, video: video}]++
+				}
 				eventsRead++
 
 				// Per-track byte/duration accounting needs (a) the
 				// metafile that maps blob offsets to per-track
 				// segments and (b) the strongRef for each track's
-				// place.stream.media.track record. Both cached per
+				// record. Both cached per
 				// CID; nil cache entries mean "tried + missing" so
 				// we don't refetch.
 				if ev.CID == "" || ev.RangeEnd < ev.RangeStart {
@@ -276,7 +287,10 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 					if bytes == 0 {
 						continue
 					}
-					ref := refs[tid]
+					ref, ok := refs[tid]
+					if !ok {
+						ref = refs[""]
+					}
 					if ref.Uri == "" {
 						// No track record found for this in-container
 						// tid. Drop the credit — a TrackUsage row
@@ -304,6 +318,19 @@ func AggregateWindow(ctx context.Context, store blob.Store, in AggregateInput) (
 	}
 
 	// Tally distinct qualifying sids per video.
+	if in.FindCounted != nil {
+		sids := make([]string, 0, len(segments))
+		for p := range segments {
+			sids = append(sids, p.sid)
+		}
+		counted, err := in.FindCounted(ctx, sids)
+		if err != nil {
+			return nil, fmt.Errorf("viewlog: find counted views: %w", err)
+		}
+		for _, v := range counted {
+			delete(segments, pair{sid: v.SID, video: v.VideoURI})
+		}
+	}
 	perVideo := make(map[string]int64)
 	for p, n := range segments {
 		if n >= threshold {

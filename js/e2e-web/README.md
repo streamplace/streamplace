@@ -53,8 +53,8 @@ not to establish dependencies between scenarios.
 
 For shared behavior, use the corresponding semantic slug and mention its mobile
 path in the spec comment; no central parity manifest is needed. Logged-out
-smoke, navigation, and stream coverage correspond to
-`.maestro/logged-out/{smoke,tabs,stream}.yaml`. OAuth setup corresponds to
+smoke, navigation, stream, and live caption coverage correspond to
+`.maestro/logged-out/{smoke,tabs,stream,captions}.yaml`. OAuth setup corresponds to
 `.maestro/setup/oauth-login.yaml`; authenticated chat/profile behavior is covered
 on mobile by `.maestro/logged-in/{chat-reply,chat-profile}.yaml`.
 
@@ -198,6 +198,27 @@ requests carry `TTL: 300`, limiting queued delivery to offline browsers to five
 minutes. This is a push-service contract, not browser UI behavior; native iOS
 and Android notifications use the separate Firebase delivery path.
 
+`captions` exercises both frontends (`sp_web_beta` selects the modern web
+app): live/VOD CC preferences, real live text sent through
+`place.stream.caption.pushCaptions`, caption-style persistence, dashboard
+`captionPolicy` saves, and modern-web VOD caption import/download/rendering.
+It uses the harness's `STREAM_KEY` bearer credential for live pushes, never a
+PDS access JWT. Cues use the encoder wall clock and are pushed with fresh
+timestamps while waiting for mastering and segment delivery. OAuth-only
+management checks use `flows/login.ts` and the harness account.
+
+VOD management opens the harness's `VIDEO_URI` directly through
+`/dashboard/videos?video=<encoded AT URI>`, loading the owner's published record
+from their PDS rather than depending on video-list indexing. Downloads use the
+browser's real download flow, which trusts the harness certificate by its SPKI
+pin; Playwright's standalone API request client does not inherit that pin.
+Stream Settings saves the same `self` metadata configuration record as the
+shared app, so caption policy survives reload and applies to future streams.
+Avatar lookups are keyed by missing DID contents, so a successful Bluesky
+response that omits the harness's Streamplace-only actor cannot trigger a
+profile-fetch/render loop during playback. `use-avatars.test.tsx` covers that
+case and repeated playback renders.
+
 ## OAuth over real HTTPS
 
 `oauth-login` logs in the way a user does, through the node's OAuth proxy
@@ -307,8 +328,9 @@ dashboard publishes it", then:
 3. checks from a separate anonymous context that the station answers the
    playlist 404 and lists no live user;
 4. fills the title and presses Start Livestream on the station dashboard;
-5. waits for the anonymous view to turn public and the station to post the
-   account's `app.bsky.actor.status` pointing at itself;
+5. waits for the moderation feed and public playlist, checks the station posts
+   the account's `app.bsky.actor.status`, and confirms the new account stays
+   off the station's home page;
 6. plays it over WebRTC and HLS with real frames, and requires the harness log
    to show no encoder restart in between ("test stream ended, restarting");
 7. requires the local node's own feed to list it, then logs out of the local node
@@ -363,6 +385,12 @@ Both back off exponentially. Pull requests use `0.9`.
 
 Artifacts on failure (traces, screenshots, video) land in `test-results/` and a
 report in `playwright-report/` (`pnpm --filter @streamplace/e2e-web report`).
+
+To run just captions after building the current bundles and binary:
+
+```bash
+make dev && hack/e2e-web-local.sh flows/captions.spec.ts
+```
 
 ## CI sharding and test selection
 

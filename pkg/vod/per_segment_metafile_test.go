@@ -3,13 +3,10 @@ package vod
 import (
 	"bytes"
 	"context"
-	"os"
 	"sort"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/muxl"
@@ -32,21 +29,9 @@ func TestPerSegmentMetafileAccumulation(t *testing.T) {
 	defer cancel()
 	ctx = log.WithLogValues(ctx, "test", "TestPerSegmentMetafileAccumulation")
 
-	fixture, err := os.ReadFile(getFixture("5sec.mp4"))
-	require.NoError(t, err)
-	signer, err := newUploadSigner(time.Now())
-	require.NoError(t, err)
-
 	store, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	out := &bytes.Buffer{}
-	hasher := bdasl.NewWriter()
-	dst := teeWriter{hasher, out}
-	mb := newMetafileBuilder(ctx, store)
-	_, err = streamThroughMuxl(ctx, bytes.NewReader(fixture), int64(len(fixture)), dst, mb, signer.SignerInput)
-	require.NoError(t, err)
-	canon := out.Bytes()
-	meta := mb.Finalize(hasher.CID(), int64(len(canon)))
+	canon, meta := initBlob(t, ctx, store)
 
 	// Whole-blob metafile stream (init + all segments).
 	var fullStream bytes.Buffer

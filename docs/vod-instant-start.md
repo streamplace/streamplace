@@ -25,8 +25,9 @@ returns JSON (`application/json`), gated like `getVideoPlaylist` (labels, bans,
 playback session, clip bounds), including bans on the resolved blob's track owners.
 The page embeds the same object.
 
-HTTP playback uses the node's direct client-IP extractor for owner-bound sessions,
-including HTML boot requests; forwarded IP headers are not trusted. Public VOD
+HTTP playback binds owner sessions to the node's direct client IP, including on
+HTML boot requests; a forwarded IP is trusted only with the node's
+`--proxy-secret` (the edge worker, `js/edge`). Public VOD
 sessions are unbound, so the same session also works over MoQ.
 
 ```jsonc
@@ -90,8 +91,10 @@ a labelled video, banned video owner, or banned content track owner is refused (
 
 ## The page
 
-`GenerateVideoCard` inserts, at the start of `<body>` (outside `#root`, which
-React replaces):
+The node's video page inserts, at the start of `<body>` (outside `#root`, which
+React replaces), the following. Behind the edge worker, `/api/page-head?vod=1`
+returns the two data scripts and the worker adds the wrapper and boot script
+from its own build:
 
 ```html
 <div id="sp-vod-boot"><video playsinline></video></div>

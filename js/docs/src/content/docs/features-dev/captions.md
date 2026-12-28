@@ -210,7 +210,7 @@ Use the generated lexicon pages as the schema source of truth:
 
 - [Caption policy](/docs/lex-reference/metadata/place-stream-metadata-captionpolicy/)
 - [Track views and live/pushed cues](/docs/lex-reference/caption/place-stream-caption-defs/)
-- [TAML transcript and chunk records](https://gist.github.com/maboa/d6f7fa98e9457ad99dc4c9d402458e99)
+- [TAML transcript and chunk records](https://gist.github.com/maboa/fd7f9dcd6f70f53eefb5b86ab2f62ea8)
 - [List tracks](/docs/lex-reference/caption/place-stream-caption-listtracks/)
 - [Download captions](/docs/lex-reference/caption/place-stream-caption-getcaptions/)
 - [Push live captions](/docs/lex-reference/caption/place-stream-caption-pushcaptions/)

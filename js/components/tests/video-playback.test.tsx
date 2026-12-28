@@ -2,7 +2,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerKeyboardShortcuts } from "../src/components/mobile-player/ui/player-keyboard-shortcuts";
-import { ProgressiveMP4Player } from "../src/components/mobile-player/video";
+import {
+  HLSPlayer,
+  ProgressiveMP4Player,
+} from "../src/components/mobile-player/video";
+import { LivestreamContext } from "../src/livestream-store/context";
+import { makeLivestreamStore } from "../src/livestream-store/use-store";
 import { PlayerContext } from "../src/player-store/context";
 import { PlayerStatus } from "../src/player-store/player-state";
 import { makePlayerStore } from "../src/player-store/player-store";
@@ -10,6 +15,82 @@ import { makePlayerStore } from "../src/player-store/player-store";
 vi.mock("../src/components/captions/use-text-track-captions", () => ({
   useTextTrackCaptions: () => {},
 }));
+const hlsMock = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+  class FakeAbrController {
+    nextAutoLevel = 0;
+    firstAutoLevel = 0;
+    constructor(_hls: unknown) {}
+  }
+  class FakeHls {
+    static isSupported = () => true;
+    static DefaultConfig = { abrController: FakeAbrController };
+    static Events = {
+      MANIFEST_PARSED: "hlsManifestParsed",
+      LEVEL_SWITCHED: "hlsLevelSwitched",
+      ERROR: "hlsError",
+    };
+    static ErrorTypes = {
+      NETWORK_ERROR: "networkError",
+      MEDIA_ERROR: "mediaError",
+    };
+    levels: {
+      width: number;
+      height: number;
+      frameRate?: number;
+      videoCodec?: string;
+    }[] = [
+      { width: 1280, height: 720, frameRate: 60, videoCodec: "avc1.64001f" },
+      { width: 1920, height: 1080, videoCodec: "avc1.64002a" },
+    ];
+    autoLevelCapping = -1;
+    startLevel = -1;
+    manualLevel = -1;
+    currentLevelWrites: number[] = [];
+    loadLevelWrites: number[] = [];
+    listeners = new Map<string, Listener[]>();
+
+    constructor(_config?: unknown) {
+      hlsMock.instances.push(this);
+    }
+    set currentLevel(level: number) {
+      this.manualLevel = level;
+      this.currentLevelWrites.push(level);
+    }
+    get currentLevel(): number {
+      return this.manualLevel;
+    }
+    set loadLevel(level: number) {
+      this.manualLevel = level;
+      this.loadLevelWrites.push(level);
+    }
+    get loadLevel(): number {
+      return this.manualLevel;
+    }
+    loadSource(_url: string) {}
+    attachMedia(_video: HTMLVideoElement) {}
+    startLoad(_pos?: number) {}
+    stopLoad() {}
+    destroy() {}
+    recoverMediaError() {}
+    on(event: string, cb: Listener) {
+      const list = this.listeners.get(event) ?? [];
+      list.push(cb);
+      this.listeners.set(event, list);
+    }
+    emit(event: string, ...args: unknown[]) {
+      for (const cb of this.listeners.get(event) ?? []) {
+        cb(...args);
+      }
+    }
+  }
+  return {
+    FakeHls,
+    instances: [] as FakeHls[],
+  };
+});
+
+vi.mock("hls.js", () => ({ default: hlsMock.FakeHls }));
 
 vi.hoisted(() => {
   const buffer = (globalThis as { Buffer?: typeof Buffer }).Buffer;
@@ -168,5 +249,138 @@ describe("video playback around paused seeks", () => {
     });
 
     expect(video.play).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("HLSPlayer level application", () => {
+  const playerId = "hls-level-test";
+  let root: Root;
+  let host: HTMLDivElement;
+  let store: ReturnType<typeof makePlayerStore>;
+  let livestreamStore: ReturnType<typeof makeLivestreamStore>;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    hlsMock.instances.length = 0;
+    store = makePlayerStore(playerId);
+    store.setState({ playerEvent: () => {} });
+    livestreamStore = makeLivestreamStore();
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function mountHlsPlayer() {
+    await act(async () => {
+      root.render(
+        <LivestreamContext.Provider value={{ store: livestreamStore }}>
+          <PlayerContext.Provider
+            value={{
+              players: { [playerId]: store },
+              createPlayer: () => playerId,
+              removePlayer: () => {},
+            }}
+          >
+            <HLSPlayer url="https://stream.test/live.m3u8" />
+          </PlayerContext.Provider>
+        </LivestreamContext.Provider>,
+      );
+      await Promise.resolve();
+    });
+    expect(hlsMock.instances).toHaveLength(1);
+    return hlsMock.instances[0];
+  }
+
+  it("does not flush via hls.currentLevel on repeated live segment updates", async () => {
+    const hls = await mountHlsPlayer();
+
+    await act(async () => {
+      hls.emit(hlsMock.FakeHls.Events.MANIFEST_PARSED);
+    });
+    expect(hls.currentLevelWrites).toEqual([]);
+    expect(hls.autoLevelCapping).toBe(-1);
+
+    // Every ~1s live segment replaces segment.video with a fresh array.
+    for (let i = 0; i < 3; i++) {
+      await act(async () => {
+        livestreamStore.setState({
+          segment: {
+            video: [
+              {
+                codec: "h264",
+                width: 1920,
+                height: 1080,
+                framerate: { num: 60, den: 1 },
+              },
+            ],
+          } as any,
+        });
+      });
+    }
+    expect(hls.currentLevelWrites).toEqual([]);
+
+    // Late high-fps metadata tightens autoLevelCapping without flushing currentLevel.
+    await act(async () => {
+      livestreamStore.setState({
+        segment: {
+          video: [
+            {
+              codec: "h264",
+              width: 1920,
+              height: 1080,
+              framerate: { num: 120, den: 1 },
+            },
+          ],
+        } as any,
+      });
+    });
+    expect(hls.autoLevelCapping).toBe(0);
+    expect(hls.currentLevelWrites).toEqual([]);
+
+    // Manual quality switches write currentLevel once, and subsequent segments stay quiet.
+    await act(async () => {
+      store.getState().setSelectedRendition("source");
+    });
+    expect(hls.currentLevelWrites).toEqual([1]);
+
+    await act(async () => {
+      livestreamStore.setState({
+        segment: {
+          video: [
+            {
+              codec: "h264",
+              width: 1920,
+              height: 1080,
+              framerate: { num: 120, den: 1 },
+            },
+          ],
+        } as any,
+      });
+    });
+    expect(hls.currentLevelWrites).toEqual([1]);
+
+    await act(async () => {
+      store.getState().setSelectedRendition("auto");
+    });
+    expect(hls.currentLevelWrites).toEqual([1, -1]);
+  });
+
+  it("pins initial rendition via startLevel and loadLevel without flushing currentLevel", async () => {
+    store.getState().setSelectedRendition("source");
+    const hls = await mountHlsPlayer();
+
+    await act(async () => {
+      hls.emit(hlsMock.FakeHls.Events.MANIFEST_PARSED);
+    });
+    expect(hls.startLevel).toBe(1);
+    expect(hls.loadLevelWrites).toEqual([1]);
+    expect(hls.currentLevelWrites).toEqual([]);
   });
 });

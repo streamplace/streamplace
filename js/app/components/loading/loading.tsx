@@ -16,5 +16,11 @@ export default function () {
 
 export function Spinner() {
   const { theme } = useTheme();
-  return <ActivityIndicator size="large" color={theme.colors.primary} />;
+  return (
+    <ActivityIndicator
+      size="large"
+      color={theme.colors.primary}
+      accessibilityLabel="Loading"
+    />
+  );
 }

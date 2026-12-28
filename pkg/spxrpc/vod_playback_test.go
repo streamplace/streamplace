@@ -76,7 +76,7 @@ func TestVideoManifestPlayback(t *testing.T) {
 	_, err = s.ResolveServableVideo(ctx, fixtureDID, "rkey1", wrongOwner)
 	require.Error(t, err)
 
-	_, ownerSID := psession.Mint(key, fixtureDID, sessionClient(c), psession.ScopeOwner, time.Hour, time.Now())
+	_, ownerSID := psession.Mint(key, fixtureDID, s.sessionClient(c), psession.ScopeOwner, time.Hour, time.Now())
 	_, c = request(fixtureURI)
 	c.Request().URL.RawQuery += "&sid=" + url.QueryEscape(ownerSID)
 	require.NoError(t, s.HandleGetVideoManifest(c))

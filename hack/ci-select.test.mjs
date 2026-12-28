@@ -27,8 +27,8 @@ test("push to next runs the full matrix across sharded E2E jobs", () => {
   assert.equal(plan.outputs.run_ios_archive, "true");
   assert.equal(plan.outputs.run_safari_e2e, "true");
   assert.equal(plan.outputs.run_darwin_amd64, "true");
-  // Main web suite is sharded into 4 balanced legs + variants + upstream = 6 parallel legs.
-  assert.equal(plan.webShards.length, 6);
+  // Main web suite is sharded into 4 balanced legs + variants + upstream + edge = 7 parallel legs.
+  assert.equal(plan.webShards.length, 7);
   // Each Android variant gets a clean emulator.
   assert.deepEqual(
     plan.androidShards.map((shard) => shard.mode),
@@ -102,6 +102,23 @@ test("desktop-only PR runs desktop E2E + windows build and skips mobile/web suit
     plan.crossJobs.map((j) => j.name),
     ["windows-amd64"],
   );
+});
+
+test("edge-worker-only PR runs just the edge leg", () => {
+  const plan = computeCiPlan({
+    eventName: "pull_request",
+    changedFiles: ["js/edge/src/handler.ts"],
+    repoRoot,
+  });
+  assert.deepEqual(
+    plan.webShards.map((s) => s.mode),
+    ["edge"],
+  );
+  assert.equal(plan.outputs.run_go_tests, "false");
+  assert.equal(plan.outputs.run_android_e2e, "false");
+  for (const spec of plan.webShards[0].specs.split(" ")) {
+    assert.ok(fs.existsSync(path.join(repoRoot, "js/e2e-web", spec)), spec);
+  }
 });
 
 test("UI chat PR skips cross-compiles, device archive, and unrelated AV1/fMP4/PDS topologies", () => {

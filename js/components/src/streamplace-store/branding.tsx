@@ -151,9 +151,6 @@ export function useFetchEnvConfig() {
       const result = await streamplaceAgent.client.call(
         place.stream.config.getEnv,
       );
-      if (result.playbackWorkerUrl) {
-        store.setState({ playbackWorkerUrl: result.playbackWorkerUrl });
-      }
       store.setState({ gamesEnabled: result.gamesEnabled ?? false });
     } catch (err) {
       console.error("Failed to fetch env config:", err);
@@ -475,7 +472,7 @@ export function useBrandingAutoFetch() {
 // Whether the first paint can be branded: the store has branding (fetched or
 // hydrated from cache), the fetch failed (nothing more will arrive), or the
 // page carries server-injected branding meta (web) that the asset hooks read
-// directly. Until then the shell holds its blank frame so the default mark
+// directly. Until then the shell holds its spinner so the default mark
 // and title never flash before the node's own.
 export function useBrandingSettled(): boolean {
   return useStreamplaceStore(

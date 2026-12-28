@@ -106,7 +106,7 @@ func (s *Server) HandleGetLivePlaylist(c echo.Context) error {
 	// preview: one session of theirs at a time (see preliveAccess), and it
 	// reads as not live to everyone else; its URLs stay self-hosted, a CDN
 	// must not see or cache a preview.
-	ps, err := s.resolveSession(ctx, c.QueryParam("sid"), did, requestClient(c), track != "" || rendition == "audio")
+	ps, err := s.resolveSession(ctx, c.QueryParam("sid"), did, s.requestClient(c), track != "" || rendition == "audio")
 	if err != nil {
 		return err
 	}
@@ -225,7 +225,7 @@ func (s *Server) serveLiveSegment(c echo.Context, streamer, track, segParam, sid
 	// segments open only to the streamer's own session.
 	var sess psession.Session
 	if sid != "" || requireSession {
-		if sess, err = s.verifySession(ctx, sid, did, requestClient(c)); err != nil {
+		if sess, err = s.verifySession(ctx, sid, did, s.requestClient(c)); err != nil {
 			return err
 		}
 	}
@@ -283,11 +283,11 @@ const previewCacheControl = "private, no-store"
 // requestClient is the client address a playback session is checked
 // against: the request's own, or, for a peer node's authenticated forward,
 // the one the peer vouches for in its signed service token.
-func requestClient(c echo.Context) string {
+func (s *Server) requestClient(c echo.Context) string {
 	if svc := GetServiceAuth(c.Request().Context()); svc != nil && svc.Client != "" {
 		return svc.Client
 	}
-	return sessionClient(c)
+	return s.sessionClient(c)
 }
 
 // forwardPrelive answers a request for the streamer's pre-live preview that
@@ -305,7 +305,7 @@ func (s *Server) forwardPrelive(c echo.Context, did, xrpcMethod string, query ur
 	if !psession.WellFormed(sid) || GetServiceAuth(ctx) != nil || s.foreignPage(r) {
 		return false, nil
 	}
-	client := sessionClient(c)
+	client := s.sessionClient(c)
 	if sess, err := s.verifySession(ctx, sid, did, client); err != nil || sess.Scope != psession.ScopeOwner {
 		return false, nil
 	}

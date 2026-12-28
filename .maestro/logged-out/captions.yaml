@@ -59,8 +59,10 @@ appId: ${APP_ID}
     file: ../setup/tap-player-control.yaml
     env:
       CONTROL_ID: "player-cc-button"
-# The controls may already have faded again; the overlay going away is the
-# proof that captions are off.
+# The cue expires by itself, so the overlay going away isn't enough.
+- assertVisible:
+    id: "player-cc-button"
+    checked: false
 - assertNotVisible:
     id: "caption-overlay-text"
 - takeScreenshot: caption-off

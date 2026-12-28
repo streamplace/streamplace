@@ -20,7 +20,7 @@ import {
   Info,
 } from "lucide-react-native";
 import { useEffect, useMemo, useState } from "react";
-import { Alert, Linking, Platform, Pressable, View } from "react-native";
+import { Linking, Platform, Pressable, View } from "react-native";
 import { useStore } from "store";
 import { useLogin } from "store/hooks";
 import { LoginQr } from "./login-qr";
@@ -28,6 +28,7 @@ import { OrDivider } from "./or-divider";
 import { useQrLogin } from "./use-qr-login";
 
 const QR_SIZE = 160;
+const isMobile = Platform.OS === "ios" || Platform.OS === "android";
 
 interface LoginFormProps {
   onSuccess?: () => void;
@@ -81,13 +82,14 @@ export default function LoginForm({
 
   const avatarUri = useMemo(() => suggestion?.avatar, [suggestion?.avatar]);
 
+  const square = { borderRadius: theme.borderRadius.none };
+
   const submit = () => {
     if (completionText && isMobile) {
       acceptSuggestion();
       return;
     }
-    let clean = handle;
-    if (handle.startsWith("@")) clean = handle.slice(1);
+    const clean = handle.startsWith("@") ? handle.slice(1) : handle;
     loginAction(clean, openLoginLink, { blueskyPermissions });
   };
 
@@ -97,17 +99,11 @@ export default function LoginForm({
     }
   };
 
-  const onSignup = () => {
-    onCloseModal?.();
-    onOpenPdsModal?.();
-  };
-
-  const isMobile = Platform.OS === "ios" || Platform.OS === "android";
   const webHandleTextStyle =
     Platform.OS === "web" ? zero.tokens.typeScale.md : {};
 
-  // Enter is handled by onSubmitEditing.
   const onKeyPress = (e: any) => {
+    // Enter is handled once by onSubmitEditing on web and native.
     if (e.nativeEvent.key === "Tab" && completionText) {
       e.preventDefault();
       acceptSuggestion();
@@ -124,21 +120,15 @@ export default function LoginForm({
   };
 
   useEffect(() => {
-    if (loginState?.error) {
-      Alert.alert("Login error", loginState.error);
-    }
-  }, [loginState?.error]);
-
-  useEffect(() => {
     if (authStatus === "loggedIn" && onSuccess) {
       onSuccess();
     }
   }, [authStatus, onSuccess]);
 
   return (
-    <>
+    <View style={zero.gap.all[4]}>
       {qrUrl !== null && (
-        <View style={[zero.gap.all[4], zero.mb[4]]}>
+        <>
           <View
             testID="login-qr"
             style={[zero.layout.flex.alignCenter, zero.gap.all[3]]}
@@ -157,36 +147,27 @@ export default function LoginForm({
             </Text>
           </View>
           <OrDivider />
-        </View>
+        </>
       )}
-      <View
-        style={[
-          zero.layout.flex.row,
-          { flexWrap: "wrap" },
-          zero.gap.all[1],
-          zero.mb[4],
-        ]}
-      >
-        <Text style={[{ color: theme.colors.textMuted }]}>
-          Sign in using your handle on the AT Protocol
-        </Text>
-        <Pressable
-          onPress={() => {
-            const u = new URL("https://atmosphereaccount.com/");
-            Linking.openURL(u.toString());
-          }}
+      <View style={zero.gap.all[2]}>
+        <View
+          style={[
+            zero.layout.flex.row,
+            zero.layout.flex.alignCenter,
+            zero.gap.all[1],
+          ]}
         >
-          <Info size={16} style={{ paddingTop: 4 }} color={theme.colors.ring} />
-        </Pressable>
-        <Text style={[{ color: theme.colors.textMuted }]}>
-          (e.g. your {network} handle)
-        </Text>
-      </View>
-
-      <View style={[zero.mb[4], { position: "relative" }]}>
-        <Text style={[{ color: theme.colors.text3, marginBottom: 8 }]}>
-          Handle
-        </Text>
+          <Text size="sm" color="muted">
+            {t("login-handle")}
+          </Text>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t("sign-in-description", { network })}
+            onPress={() => Linking.openURL("https://atmosphereaccount.com/")}
+          >
+            <Info size={14} color={theme.colors.text3} />
+          </Pressable>
+        </View>
         <View style={{ position: "relative" }}>
           {completionText && suggestion?.handle !== handle ? (
             <View
@@ -306,6 +287,7 @@ export default function LoginForm({
           </View>
           <Input
             testID="login-handle"
+            accessibilityLabel={t("login-handle")}
             value={handle}
             onChangeText={(text) =>
               setHandle(
@@ -323,19 +305,21 @@ export default function LoginForm({
             keyboardType="url"
             placeholderTextColor={theme.colors.textMuted}
             inputStyle={webHandleTextStyle}
-            containerStyle={{
-              paddingLeft: 46,
-            }}
+            containerStyle={[square, { paddingLeft: 46 }]}
           />
         </View>
+        {loginState.error ? (
+          <Text testID="login-error" size="sm" color={theme.colors.danger}>
+            {loginState.error}
+          </Text>
+        ) : null}
       </View>
 
       <View
         style={[
           zero.layout.flex.row,
+          zero.layout.flex.alignCenter,
           zero.gap.all[3],
-          zero.mb[4],
-          { alignItems: "center" },
         ]}
       >
         {/* preview of the Bluesky LIVE ring the user gets while streaming */}
@@ -346,7 +330,9 @@ export default function LoginForm({
               height: 48,
               borderRadius: 999,
               borderWidth: 2.5,
-              borderColor: blueskyPermissions ? "red" : theme.colors.border,
+              borderColor: blueskyPermissions
+                ? theme.colors.live
+                : theme.colors.border,
               padding: 2,
               justifyContent: "center",
               alignItems: "center",
@@ -375,8 +361,8 @@ export default function LoginForm({
           <View
             style={{
               marginTop: -8,
-              backgroundColor: "red",
-              borderRadius: 4,
+              backgroundColor: theme.colors.live,
+              borderRadius: theme.borderRadius.sm,
               paddingHorizontal: 4,
               paddingVertical: 1,
               opacity: blueskyPermissions ? 1 : 0,
@@ -384,7 +370,7 @@ export default function LoginForm({
           >
             <Text
               style={{
-                color: "white",
+                color: theme.colors.liveForeground,
                 fontSize: 9,
                 fontWeight: "700",
                 letterSpacing: 0.5,
@@ -407,27 +393,40 @@ export default function LoginForm({
         </Tooltip>
       </View>
 
+      <Button
+        testID="login-submit"
+        onPress={submit}
+        disabled={loginState.loading}
+        loading={loginState.loading}
+        style={square}
+      >
+        {t("continue")}
+      </Button>
+
       <View
         style={[
           zero.layout.flex.row,
-          { justifyContent: "flex-end", zIndex: -32 },
-          zero.gap.all[3],
+          zero.layout.flex.justifyCenter,
+          zero.gap.all[1],
+          { flexWrap: "wrap" },
         ]}
       >
-        <Button width="min" onPress={() => onSignup()} variant="ghost">
-          Sign Up
-        </Button>
-        <Button
-          testID="login-submit"
-          onPress={submit}
-          disabled={loginState.loading}
-          style={[zero.px[6]]}
-          width="min"
-          loading={loginState.loading}
+        <Text size="sm" color="muted">
+          {t("login-no-account")}
+        </Text>
+        <Pressable
+          testID="login-sign-up"
+          accessibilityRole="button"
+          onPress={() => {
+            onCloseModal?.();
+            onOpenPdsModal?.();
+          }}
         >
-          Log In
-        </Button>
+          <Text size="sm" color={theme.colors.primary}>
+            {t("sign-up")}
+          </Text>
+        </Pressable>
       </View>
-    </>
+    </View>
   );
 }

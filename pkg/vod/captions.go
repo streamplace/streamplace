@@ -3,11 +3,14 @@ package vod
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	upstream "github.com/streamplace/muxl/go"
@@ -29,7 +32,14 @@ type VideoCaptions struct {
 	}
 	Store   blob.Store
 	Records captions.VideoCaptions
+
+	// archived holds what readMuxl decoded lately, by content CID and author.
+	mu       sync.Mutex
+	archived map[[2]string]*videoCaptionView
 }
+
+// maxArchived bounds the blobs whose captions are kept decoded.
+const maxArchived = 256
 
 type videoCaptionView struct {
 	tracks []captions.Track
@@ -85,7 +95,7 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 				return nil, err
 			}
 			for _, cid := range blobs {
-				if err := p.readMuxl(ctx, cid, uri, out); err != nil {
+				if err := p.addArchived(ctx, cid, videoAuthor(uri), out); err != nil {
 					return nil, err
 				}
 			}
@@ -119,7 +129,54 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 	return out, nil
 }
 
-func (p *VideoCaptions) readMuxl(ctx context.Context, cid, uri string, out *videoCaptionView) error {
+// addArchived adds the captions in a blob to out. A blob that isn't on this node
+// has none to add.
+func (p *VideoCaptions) addArchived(ctx context.Context, cid, author string, out *videoCaptionView) error {
+	key := [2]string{cid, author}
+	p.mu.Lock()
+	v := p.archived[key]
+	p.mu.Unlock()
+	if v == nil {
+		v = &videoCaptionView{cues: map[string][]captions.TimedCue{}}
+		if err := p.readMuxl(ctx, cid, author, v); errors.Is(err, blob.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		if p.archived == nil || len(p.archived) >= maxArchived {
+			p.archived = map[[2]string]*videoCaptionView{}
+		}
+		p.archived[key] = v
+		p.mu.Unlock()
+	}
+	for _, track := range v.tracks {
+		if _, ok := out.cues[track.ID]; !ok {
+			out.tracks = append(out.tracks, track)
+		}
+		out.cues[track.ID] = joinCues(slices.Concat(out.cues[track.ID], v.cues[track.ID]))
+	}
+	return nil
+}
+
+// joinCues sorts cues, and joins the pieces of each that were cut at segments.
+func joinCues(list []captions.TimedCue) []captions.TimedCue {
+	sort.SliceStable(list, func(i, j int) bool { return list[i].Start < list[j].Start })
+	joined := list[:0]
+	for _, cue := range list {
+		if len(joined) > 0 {
+			last := &joined[len(joined)-1]
+			if last.ID == cue.ID && last.Text == cue.Text && last.End == cue.Start {
+				last.End = cue.End
+				continue
+			}
+		}
+		joined = append(joined, cue)
+	}
+	return joined
+}
+
+func (p *VideoCaptions) readMuxl(ctx context.Context, cid, author string, out *videoCaptionView) error {
 	meta, err := readMetafile(ctx, p.Store, cid)
 	if err != nil {
 		return err
@@ -131,9 +188,6 @@ func (p *VideoCaptions) readMuxl(ctx context.Context, cid, uri string, out *vide
 		}
 	}()
 	known := map[string]bool{}
-	for _, track := range out.tracks {
-		known[track.ID] = true
-	}
 	for tid, t := range meta.Tracks {
 		if t.Type != "text" {
 			continue
@@ -152,7 +206,7 @@ func (p *VideoCaptions) readMuxl(ctx context.Context, cid, uri string, out *vide
 			if seg.CaptionReferenceScale == 0 {
 				return fmt.Errorf("caption reference AV clock missing")
 			}
-			track := captions.CanonicalTrack(upstream.TextTrack{TrackID: uint32(id), Language: seg.CaptionLanguage, Label: seg.CaptionLabel}, videoAuthor(uri))
+			track := captions.CanonicalTrack(upstream.TextTrack{TrackID: uint32(id), Language: seg.CaptionLanguage, Label: seg.CaptionLabel}, author)
 			if !known[track.ID] {
 				out.tracks = append(out.tracks, track)
 				known[track.ID] = true
@@ -171,21 +225,6 @@ func (p *VideoCaptions) readMuxl(ctx context.Context, cid, uri string, out *vide
 				out.cues[track.ID] = append(out.cues[track.ID], captions.TimedCue{ID: c.ID, Text: c.Text, Start: offset + time.Duration(c.Start)*time.Millisecond - baseOffset, End: offset + time.Duration(c.End)*time.Millisecond - baseOffset})
 			}
 		}
-	}
-	for id, list := range out.cues {
-		sort.SliceStable(list, func(i, j int) bool { return list[i].Start < list[j].Start })
-		joined := list[:0]
-		for _, cue := range list {
-			if len(joined) > 0 {
-				last := &joined[len(joined)-1]
-				if last.ID == cue.ID && last.Text == cue.Text && last.End == cue.Start {
-					last.End = cue.End
-					continue
-				}
-			}
-			joined = append(joined, cue)
-		}
-		out.cues[id] = joined
 	}
 	return nil
 }

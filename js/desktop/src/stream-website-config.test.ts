@@ -67,7 +67,7 @@ test("parseStreamWebsiteConfig parses defaults and validates fields", () => {
   assert.equal(cfg.width, 1920);
   assert.equal(cfg.height, 1080);
   assert.equal(cfg.fps, 60);
-  assert.equal(cfg.bitrateKbps, 6000);
+  assert.equal(cfg.bitrateKbps, 9000);
   assert.equal(cfg.showWindow, false);
   assert.equal(cfg.partition, "persist:stream-website");
 });

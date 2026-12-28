@@ -272,5 +272,5 @@ appId: ${APP_ID}
     id: "redact-done-button"
     waitToSettleTimeoutMs: 500
 
-# --- 7. Verify clip records, #sourceLivestream, place.stream.clip.gate, list hiding, and HLS 403 ---
+# --- 7. Verify clip records, place.stream.clip.gate, list hiding, and HLS 403 ---
 - runScript: clipping.js

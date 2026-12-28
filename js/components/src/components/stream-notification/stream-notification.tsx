@@ -38,7 +38,7 @@ export function StreamNotificationProvider({
     : notifications;
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} pointerEvents="box-none">
       {children}
       {visible.map((notification, index) => (
         <NotificationItem
@@ -193,7 +193,6 @@ function NotificationItem({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    pointerEvents: "box-none",
   },
   notification: {
     position: "absolute",

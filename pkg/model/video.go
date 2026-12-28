@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/aqtime"
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 )
@@ -40,16 +41,6 @@ func (v *Video) ToRecord() (placestream.Video, error) {
 }
 
 func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID string) string {
-	if rec.Source.MediaDefs_SourceLivestream != nil {
-		if s := rec.Source.MediaDefs_SourceLivestream.Streamer; s != "" {
-			if did, derr := syntax.ParseDID(s); derr == nil {
-				return did.String()
-			}
-			if repo, rerr := m.GetRepoByHandleOrDID(s); rerr == nil && repo != nil {
-				return repo.DID
-			}
-		}
-	}
 	if rec.Source.MediaDefs_SourceClip != nil {
 		parentURI, err := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video)
 		if err == nil {
@@ -63,6 +54,11 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 			if repo, rerr := m.GetRepoByHandleOrDID(parentURI.Authority().String()); rerr == nil && repo != nil {
 				return repo.DID
 			}
+		}
+	}
+	if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil && len(clip.Tracks) > 0 {
+		if track, err := syntax.ParseATURI(clip.Tracks[0].Uri); err == nil {
+			return track.Authority().String()
 		}
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil {
@@ -139,12 +135,14 @@ func (m *DBModel) GetVideoRowByURI(ctx context.Context, uri string) (*Video, err
 	return &v, nil
 }
 
+// GetVideosForRepos lists the videos in the given repos, and the clips of their
+// streams in anyone's.
 func (m *DBModel) GetVideosForRepos(ctx context.Context, repoDIDs []string) ([]*Video, error) {
 	if len(repoDIDs) == 0 {
 		return nil, nil
 	}
 	var out []*Video
-	if err := m.DB.WithContext(ctx).Where("repo_did IN ?", repoDIDs).Find(&out).Error; err != nil {
+	if err := m.DB.WithContext(ctx).Where("repo_did IN ? OR source_streamer_did IN ?", repoDIDs, repoDIDs).Find(&out).Error; err != nil {
 		return nil, fmt.Errorf("list videos for repos: %w", err)
 	}
 	return out, nil
@@ -164,6 +162,17 @@ func (m *DBModel) GetVideoByURI(ctx context.Context, uri string) (*placestream.V
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// sourceTrackRefs lists the tracks a video plays, or a range of which it plays.
+func sourceTrackRefs(rec *placestream.Video) []comatproto.RepoStrongRef {
+	switch {
+	case rec.Source.MediaDefs_SourceTracks != nil:
+		return rec.Source.MediaDefs_SourceTracks.Tracks
+	case rec.Source.MediaDefs_SourceTracksClip != nil:
+		return rec.Source.MediaDefs_SourceTracksClip.Tracks
+	}
+	return nil
 }
 
 // GetVideoView is the hydrated read path for place.stream.media.getVideo:
@@ -205,40 +214,38 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 	}
 
 	tracks := []placestream.MediaTrack_TrackView{}
-	sourceTracks := rec.Source.MediaDefs_SourceTracks
-	trackAuthor := author
-	if sourceTracks == nil && rec.Source.MediaDefs_SourceClip != nil {
-		if parentRec, err := m.GetVideoByURI(ctx, rec.Source.MediaDefs_SourceClip.Video); err == nil && parentRec != nil {
-			sourceTracks = parentRec.Source.MediaDefs_SourceTracks
-			if parentURI, perr := syntax.ParseATURI(rec.Source.MediaDefs_SourceClip.Video); perr == nil {
-				parentDID := parentURI.Authority().String()
-				trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: parentDID}
-				if parentRepo, rerr := m.GetRepo(parentDID); rerr == nil && parentRepo != nil {
-					trackAuthor.Handle = parentRepo.Handle
-				}
-			}
+	refs := sourceTrackRefs(&rec)
+	if clip := rec.Source.MediaDefs_SourceClip; clip != nil {
+		if parent, err := m.GetVideoByURI(ctx, clip.Video); err == nil && parent != nil {
+			refs = sourceTrackRefs(parent)
 		}
 	}
-	if sourceTracks != nil {
-		for _, track := range sourceTracks.Tracks {
-			t, err := m.GetMediaTrackByURI(ctx, track.Uri)
-			if err != nil {
-				return nil, fmt.Errorf("get media track by uri: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			cid, err := spid.GetCID(t)
-			if err != nil {
-				return nil, fmt.Errorf("get cid: %w", err)
-			}
-			tracks = append(tracks, placestream.MediaTrack_TrackView{
-				Record: &glex.LexiconTypeDecoder{Val: t},
-				Uri:    track.Uri,
-				Cid:    cid.String(),
-				Author: trackAuthor,
-			})
+	for _, track := range refs {
+		t, err := m.GetMediaTrackByURI(ctx, track.Uri)
+		if err != nil {
+			return nil, fmt.Errorf("get media track by uri: %w", err)
 		}
+		if t == nil {
+			continue
+		}
+		trackRec, err := t.JSON()
+		if err != nil {
+			return nil, err
+		}
+		// A clip's tracks are in the streamer's repo, not its author's.
+		trackAuthor := author
+		if t.RepoDID != author.Did {
+			trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: t.RepoDID}
+			if r, rerr := m.GetRepo(t.RepoDID); rerr == nil && r != nil {
+				trackAuthor.Handle = r.Handle
+			}
+		}
+		tracks = append(tracks, placestream.MediaTrack_TrackView{
+			Record: &glex.LexiconTypeDecoder{Val: trackRec},
+			Uri:    t.URI,
+			Cid:    t.CID,
+			Author: trackAuthor,
+		})
 	}
 
 	sourceStreamer := row.SourceStreamerDID
@@ -323,34 +330,6 @@ func (m *DBModel) GetLatestVideosForRepo(ctx context.Context, repoDID string, li
 		}
 	}
 	return out, nil
-}
-
-// ListActiveLivestreamClipRanges returns the [startMs, endMs] wall-clock spans of all non-gated
-// #sourceLivestream clips referencing streamerDID, used to pin live-rec/ segments past dvrWindowSeconds.
-func (m *DBModel) ListActiveLivestreamClipRanges(ctx context.Context, streamerDID string) ([][2]int64, error) {
-	var rows []Video
-	err := m.DB.WithContext(ctx).
-		Where("source_streamer_did = ?", streamerDID).
-		Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
-		Find(&rows).Error
-	if err != nil {
-		return nil, fmt.Errorf("list active livestream clips: %w", err)
-	}
-	var ranges [][2]int64
-	for i := range rows {
-		rec, err := rows[i].ToRecord()
-		if err != nil || rec.Source.MediaDefs_SourceLivestream == nil {
-			continue
-		}
-		src := rec.Source.MediaDefs_SourceLivestream
-		start, serr := time.Parse(time.RFC3339, src.Start)
-		end, eerr := time.Parse(time.RFC3339, src.End)
-		if serr != nil || eerr != nil || !end.After(start) {
-			continue
-		}
-		ranges = append(ranges, [2]int64{start.UnixMilli(), end.UnixMilli()})
-	}
-	return ranges, nil
 }
 
 func backfillVideoSourceStreamers(ctx context.Context, m *DBModel) error {

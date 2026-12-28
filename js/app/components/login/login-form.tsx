@@ -46,7 +46,8 @@ export default function LoginForm({
   const [handle, setHandle] = useState("");
   const [imageLoading, setImageLoading] = useState(false);
   const [blueskyPermissions, setBlueskyPermissions] = useState(true);
-  const { actors } = useActorTypeahead(handle);
+  const url = useStore((state) => state.url);
+  const { actors } = useActorTypeahead(url, handle);
 
   // an unverifiable account formats as its DID, so it can't complete a handle
   const filteredActors = useMemo(

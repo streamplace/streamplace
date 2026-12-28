@@ -231,7 +231,7 @@ export function SeekBar({
   const dvrEnabled =
     mode === "vod" ||
     (!dvrDisabled &&
-      liveSegment?.distributionPolicy?.dvrEnabled !== false &&
+      liveSegment?.distributionPolicy?.dvrEnabled === true &&
       (!isLiveWebRTC || hasActivePublicLivestream));
   const dvrWindowSeconds =
     liveSegment?.distributionPolicy?.dvrWindowSeconds ?? -1;

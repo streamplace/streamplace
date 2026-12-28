@@ -1,6 +1,8 @@
 package atproto
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"stream.place/streamplace/pkg/comatproto"
@@ -47,6 +49,7 @@ const (
 
 	// Streamplace-specific labels
 	LabelNoViewers = "!no-viewers"
+	LabelDMCA      = "dmca" // applied by moderation.stream.place; not a ban
 )
 
 var bannedLabels = map[string]bool{
@@ -78,6 +81,12 @@ var bannedLabels = map[string]bool{
 	LabelRumor:             true,
 	LabelMisleading:        true,
 	LabelInauthentic:       true,
+}
+
+// FeedHiddenLabels are the labels that keep a stream out of our Bluesky feeds:
+// every ban, plus labels that hide an account without banning it.
+func FeedHiddenLabels() []string {
+	return append(slices.Collect(maps.Keys(bannedLabels)), LabelHide, LabelNoPromote, LabelDMCA)
 }
 
 // Given a users' labels, determine if they are banned

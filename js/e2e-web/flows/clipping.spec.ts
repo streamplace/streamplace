@@ -176,6 +176,7 @@ test.describe("clipping", () => {
 
   test("clips an active livestream, exports MP4, and publishes a playable clip", async ({
     page,
+    request,
   }) => {
     test.setTimeout(180_000);
     await loginThroughPds(page);
@@ -223,29 +224,36 @@ test.describe("clipping", () => {
     await expect(page.getByTestId("clip-published-view")).toBeVisible({
       timeout: 60_000,
     });
+    // DVR is off, so the clip gets tracks of its own, in the streamer's repo.
+    const listed = await request.get(
+      `${process.env.PDS_HTTP_URL}/xrpc/com.atproto.repo.listRecords`,
+      {
+        params: {
+          repo: process.env.ACCOUNT_DID!,
+          collection: "place.stream.video",
+          limit: 100,
+        },
+      },
+    );
+    const { records } = await listed.json();
+    const clip = records.find(
+      (r: { value: { title: string } }) => r.value.title === liveClipTitle,
+    );
+    expect(clip.value.isClip).toBe(true);
+    expect(clip.value.source.$type).toBe(
+      "place.stream.media.defs#sourceTracks",
+    );
+    expect(clip.value.source.tracks.length).toBeGreaterThan(1);
+    for (const { uri } of clip.value.source.tracks) {
+      expect(uri).toContain(`${process.env.ACCOUNT_DID}/ing.dasl.muxl.track/`);
+    }
+
     await page.getByTestId("clip-watch-button").click();
 
     await expect(page.getByText(liveClipTitle).first()).toBeVisible({
       timeout: 30_000,
     });
     await expectPlaying(page);
-
-    // Live clips must be lightweight #sourceLivestream timestamp references with zero standalone media.track records.
-    const listResp = await page.request.get(
-      `${HTTPS_URL}/xrpc/place.stream.media.getVideoList?limit=50`,
-      { ignoreHTTPSErrors: true },
-    );
-    expect(listResp.ok()).toBe(true);
-    const listJson = await listResp.json();
-    const publishedLiveClip = (listJson.videos as Array<any>).find(
-      (v) => v.record?.title === liveClipTitle,
-    );
-    expect(publishedLiveClip).toBeTruthy();
-    expect(publishedLiveClip.record?.source?.$type).toBe(
-      "place.stream.media.defs#sourceLivestream",
-    );
-    expect(publishedLiveClip.record?.source?.streamer).toBeTruthy();
-    expect(publishedLiveClip.tracks ?? []).toHaveLength(0);
   });
 
   test("enforces clipping policy (off and mods-only) and gates deleted clips from listings and HLS playback", async ({

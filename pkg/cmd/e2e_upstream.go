@@ -245,6 +245,7 @@ func startE2ELocalNode(ctx context.Context, self string, tlsEnv *e2eHTTPS, env e
 		"SP_WEBSOCKET_URL=ws://"+n.addr,
 		"SP_PLC_URL="+env.PLCURL,
 		"SP_UPSTREAM_STATION=did:web:"+tlsEnv.stationHost,
+		"SP_FRONT_PAGE_MIN_AGE=0",
 		"SP_RELAY_HOST="+relayURL,
 		"SP_TRUST_PRIVATE_NETWORK=true",
 		"SP_ADMIN_DIDS="+did,

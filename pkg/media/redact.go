@@ -102,7 +102,8 @@ func redactionManifest(creator, mode string, metadataCfg any) []byte {
 // RedactCanonicalSegment strips and replaces either all audio tracks (mode == "audio",
 // replaced with silence) or all video tracks (mode == "video", replaced with black frames)
 // in a bare canonical MUXL segment, preserving the unredacted tracks and their original
-// C2PA signatures verbatim.
+// C2PA signatures verbatim. Captions say what the audio does, so they go with it. The
+// result is empty for a segment of nothing else.
 func RedactCanonicalSegment(ctx context.Context, srcSeg []byte, mode, creator string, cert, keyPEM []byte) ([]byte, error) {
 	if mode != constants.RedactModeAudio && mode != constants.RedactModeVideo {
 		return nil, fmt.Errorf("unsupported track redaction mode %q", mode)
@@ -143,6 +144,13 @@ func RedactCanonicalSegment(ctx context.Context, srcSeg []byte, mode, creator st
 		}
 	}
 
+	textTracks := map[string]bool{}
+	if cat.Text != nil {
+		for _, tc := range cat.Text.Renditions {
+			textTracks[strconv.FormatUint(uint64(tc.TrackID()), 10)] = true
+		}
+	}
+
 	manifest := redactionManifest(creator, mode, ExtractSegmentMetadataConfiguration(ctx, srcSeg))
 	var out []byte
 
@@ -163,6 +171,12 @@ func RedactCanonicalSegment(ctx context.Context, srcSeg []byte, mode, creator st
 
 		for _, tid := range tids {
 			origChunk := ev.Tracks[tid]
+			if textTracks[tid] {
+				if mode == constants.RedactModeVideo {
+					out = append(out, origChunk...)
+				}
+				continue
+			}
 			durTicks := ev.Durations[tid]
 			sampleCount := ev.SampleCounts[tid]
 
@@ -200,9 +214,6 @@ func RedactCanonicalSegment(ctx context.Context, srcSeg []byte, mode, creator st
 		}
 	}
 
-	if len(out) == 0 {
-		return nil, fmt.Errorf("redaction produced empty segment")
-	}
 	return out, nil
 }
 

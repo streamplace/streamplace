@@ -254,7 +254,7 @@ it("hides the clip button when clipping is disallowed and lets clip mods gate a 
   expect(container.textContent).toContain("Clip deleted");
 });
 
-it("shows vod-redact-button to the streamer and clip moderators on root VODs, and labels sourceLivestream clips", async () => {
+it("shows vod-redact-button to the streamer and clip moderators on root VODs, and labels livestream clips", async () => {
   await act(async () => root.render(<VodMobileMetadata />));
   expect(
     container.querySelector('[data-testid="vod-redact-button"]'),
@@ -266,15 +266,17 @@ it("shows vod-redact-button to the streamer and clip moderators on root VODs, an
     container.querySelector('[data-testid="vod-redact-button"]'),
   ).not.toBeNull();
 
-  // Timestamp-referenced livestream clips show the Clipped from livestream pill and do not offer direct redaction.
+  // Clips of a livestream show the Clipped from livestream pill and do not offer direct redaction.
   fixture.record = {
+    isClip: true,
     source: {
-      $type: "place.stream.media.defs#sourceLivestream",
-      streamer: "did:plc:creator",
-      start: "2026-12-09T00:00:00Z",
-      end: "2026-12-09T00:00:15Z",
+      $type: "place.stream.media.defs#sourceTracksClip",
+      tracks: [],
+      start: 1000,
+      end: 16000,
     },
   };
+  fixture.sourceStreamerDid = "did:plc:creator";
   await act(async () => root.render(<VodMobileMetadata />));
   expect(
     container.querySelector('[data-testid="vod-redact-button"]'),

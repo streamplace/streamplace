@@ -171,10 +171,7 @@ func (mb *ManifestBuilder) BuildManifest(ctx context.Context, streamerName strin
 		defaultWindow := int64(constants.DefaultDVRWindowSeconds)
 		streamplaceMetadata.DistributionPolicy.DvrWindowSeconds = &defaultWindow
 	}
-	if !*streamplaceMetadata.DistributionPolicy.DvrEnabled {
-		clipOff := constants.ClippingPolicyOff
-		streamplaceMetadata.DistributionPolicy.ClippingPolicy = &clipOff
-	} else if streamplaceMetadata.DistributionPolicy.ClippingPolicy == nil {
+	if streamplaceMetadata.DistributionPolicy.ClippingPolicy == nil {
 		defaultClip := constants.DefaultClippingPolicy
 		streamplaceMetadata.DistributionPolicy.ClippingPolicy = &defaultClip
 	}

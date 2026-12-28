@@ -1,12 +1,15 @@
 package vod
 
 import (
+	"cmp"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -16,45 +19,8 @@ import (
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/s3"
 )
-
-// firstTFDT walks the ISO-BMFF boxes of a segment chunk (per-track moof+mdat,
-// possibly prefixed by c2pa/muxl uuid boxes) and returns the
-// baseMediaDecodeTime from the first tfdt box it finds. Minimal walker:
-// recurses into moof/traf containers and skips everything else. ok=false if no
-// tfdt is present or a box uses 64-bit/extends-to-EOF sizing (not expected in
-// canonical MUXL segments).
-func firstTFDT(box []byte) (uint64, bool) {
-	for len(box) >= 8 {
-		size := int(binary.BigEndian.Uint32(box[0:4]))
-		typ := string(box[4:8])
-		if size < 8 || size > len(box) {
-			return 0, false
-		}
-		payload := box[8:size]
-		switch typ {
-		case "moof", "traf":
-			if v, ok := firstTFDT(payload); ok {
-				return v, true
-			}
-		case "tfdt":
-			if len(payload) >= 1 {
-				switch payload[0] { // version
-				case 0:
-					if len(payload) >= 8 {
-						return uint64(binary.BigEndian.Uint32(payload[4:8])), true
-					}
-				case 1:
-					if len(payload) >= 12 {
-						return binary.BigEndian.Uint64(payload[4:12]), true
-					}
-				}
-			}
-		}
-		box = box[size:]
-	}
-	return 0, false
-}
 
 // Metafile is the per-blob HLS playback index emitted alongside a
 // processed VOD blob. JSON shape mirrors what `muxl hls` produces (see
@@ -76,13 +42,15 @@ type Metafile struct {
 	// the whole blob directly. Zero for legacy [init][segments] blobs whose
 	// offsets are already absolute.
 	FlatHeaderSize int64 `json:"flatHeaderSize,omitempty"`
-	// SourceDID identifies the verified origin streamer account for clips materialized from a livestream.
+	// SourceDID and SourceSigningKey are the account and key the segments' S2PA
+	// manifests name. The key's owner still has to be checked before trusting them.
 	SourceDID        string `json:"sourceDid,omitempty"`
 	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// Recording is set on the metafile of a track whose recording isn't finished:
+	// its bytes can only be read through this node.
+	Recording bool `json:"recording,omitempty"`
 	// ClippingPolicy caches the S2PA-burned clipping policy ("everyone", "mods", "off") of the signed segments.
 	ClippingPolicy string `json:"clippingPolicy,omitempty"`
-	// IsClip marks a standalone content blob materialized for a clip.
-	IsClip bool `json:"isClip,omitempty"`
 }
 
 // HasSegmentClippingPolicies reports whether any track segment carries a per-segment S2PA clippingPolicy.
@@ -116,6 +84,9 @@ type MetafileTrack struct {
 	// Audio-only.
 	Channels   uint32 `json:"channels,omitempty"`
 	SampleRate uint32 `json:"sampleRate,omitempty"`
+	// Text-track encoding: language is BCP 47, label is captions.Source.
+	Language string `json:"language,omitempty"`
+	Label    string `json:"label,omitempty"`
 	// Group is the track's alternateGroup: the lowest is the full mix,
 	// higher ones are stems (absent on older metafiles: all one group).
 	Group uint32 `json:"group,omitempty"`
@@ -127,16 +98,32 @@ type MetafileSegment struct {
 	Size          int64  `json:"size"`
 	DurationTicks uint64 `json:"durationTicks"`
 	SampleCount   uint32 `json:"sampleCount"`
-	// StartTicks records this segment's original pre-redaction timeline offset
-	// (in the track's timescale) when earlier segments were excised via redaction,
-	// so existing timestamp-referenced clips do not shift across jump-cuts.
-	StartTicks *uint64 `json:"startTicks,omitempty"`
-	// WallStartMs records the original livestream wall-clock start timestamp (Unix ms)
-	// for segments finalized from live-rec/ objects so VOD and live-rec/ redactions stay linked.
-	WallStartMs *int64 `json:"wallStartMs,omitempty"`
+	// DecodeTimeKnown distinguishes a genuine zero tfdt from legacy indexes
+	// that lack decode times. Caption placement uses the reference AV clock.
+	FirstDecodeTicks uint64 `json:"firstDecodeTicks,omitempty"`
+	DecodeTimeKnown  bool   `json:"decodeTimeKnown,omitempty"`
+	// Text identity and reference clock belong to this GoP, not to the final
+	// merged catalog or the physical ordering of neighboring byte ranges.
+	CaptionLanguage       string `json:"captionLanguage,omitempty"`
+	CaptionLabel          string `json:"captionLabel,omitempty"`
+	CaptionReferenceTicks uint64 `json:"captionReferenceTicks,omitempty"`
+	CaptionReferenceScale uint32 `json:"captionReferenceScale,omitempty"`
+	CaptionOffsetNanos    int64  `json:"captionOffsetNanos,omitempty"`
 	// Discontinuity marks a segment that begins a new continuous timeline —
-	// its decode time jumped backward or forward across an excised gap.
+	// its decode time jumped backward relative to the previous segment of the
+	// same track. This happens when a recording concatenates multiple ingest
+	// sessions (the streamer disconnected/reconnected or stopped and restarted),
+	// each restarting its tfdt near zero. The HLS playlist generator emits an
+	// EXT-X-DISCONTINUITY before such a segment so players re-anchor the
+	// timeline instead of choking on the backward jump. Omitted (false) for the
+	// common single-session case.
 	Discontinuity bool `json:"discontinuity,omitempty"`
+	// StartTicks is where the segment is on the track's original timeline, when
+	// that isn't the sum of the durations before it: media was cut out, or never
+	// arrived. Times that name a moment of the track keep meaning that moment.
+	StartTicks *uint64 `json:"startTicks,omitempty"`
+	// WallStartMs is when the segment was streamed, in Unix milliseconds.
+	WallStartMs int64 `json:"wallStartMs,omitempty"`
 	// ClippingPolicy records this segment's S2PA-burned clipping policy ("everyone", "mods", "off").
 	ClippingPolicy string `json:"clippingPolicy,omitempty"`
 }
@@ -153,51 +140,117 @@ type metafileBuilder struct {
 	ctx   context.Context
 	store blob.Store
 
-	videoMeta     map[uint32]muxl.MuxlVideoConfig
-	audioMeta     map[uint32]muxl.MuxlAudioConfig
+	catalog       *muxl.MuxlCatalog
 	trackInitCIDs map[string]string // trackID -> initCID
 	trackSegments map[string][]MetafileSegment
 
 	runningOffset int64 // bytes written to the concatenated output so far
-	seenInit      bool
 
-	// leadingInitInBlob is true when the blob being measured physically begins
-	// with the init segment ([init][segments], the legacy/transfer shape), so
-	// segment offsets start after it. False for the flat-MP4 shape, where the
-	// stored blob is [flat-header][bare fragments]: segment offsets are
-	// fragment-relative (from 0) and HLS adds the flat-header size at serve time.
-	leadingInitInBlob bool
+	// wallStart, when set, tells when the segment at an offset of the stream was
+	// streamed. Offsets only go up.
+	wallStart func(offset int64) int64
 
-	// lastTFDT / lastDur / tfdtSeen track each track's previous baseMediaDecodeTime
-	// and duration so backward resets or forward jump-cut gaps can be flagged as discontinuities.
-	lastTFDT      map[string]uint64
-	lastDur       map[string]uint64
-	tfdtSeen      map[string]bool
-	summaryPolicy string
+	// placed, when set, says where segments are on their tracks' timelines, by
+	// track ID and the time they were streamed.
+	placed map[string]map[int64]uint64
+
+	// trackOffsets, when set, counts bytes per track instead: each track is
+	// going into a blob of its own.
+	trackOffsets map[string]int64
+
+	// clocks follow each track's decode time, to flag discontinuities and place
+	// segments on the original timeline.
+	clocks          map[string]*trackClock
+	summaryPolicy   string
+	sourceDID       string
+	sourceKey       string
+	textConfigs     map[string]muxl.TextTrack
+	referenceScale  uint32
+	referenceTicks  uint64
+	referenceOffset time.Duration
 }
 
+// newMetafileBuilder builds a metafile whose segment offsets count from the
+// first canonical segment, whatever header a blob stores ahead of it.
 func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder {
 	return &metafileBuilder{
-		ctx:               ctx,
-		store:             store,
-		videoMeta:         map[uint32]muxl.MuxlVideoConfig{},
-		audioMeta:         map[uint32]muxl.MuxlAudioConfig{},
-		trackInitCIDs:     map[string]string{},
-		trackSegments:     map[string][]MetafileSegment{},
-		leadingInitInBlob: true,
-		lastTFDT:          map[string]uint64{},
-		lastDur:           map[string]uint64{},
-		tfdtSeen:          map[string]bool{},
+		ctx:           ctx,
+		store:         store,
+		trackInitCIDs: map[string]string{},
+		trackSegments: map[string][]MetafileSegment{},
+		clocks:        map[string]*trackClock{},
+		textConfigs:   map[string]muxl.TextTrack{},
 	}
 }
 
-// newFragmentMetafileBuilder builds a metafile whose segment offsets are
-// relative to the bare canonical fragments (from 0), for the flat-MP4 blob
-// shape [flat-header][fragments] where the fragments don't start at byte 0.
-func newFragmentMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder {
-	b := newMetafileBuilder(ctx, store)
-	b.leadingInitInBlob = false
-	return b
+// recordedAt returns when the segment at an offset of a recording was streamed.
+// Offsets have to go up from call to call.
+func recordedAt(segs []s3.RecordedSegment) func(offset int64) int64 {
+	var end int64
+	i := -1
+	return func(offset int64) int64 {
+		for offset >= end && i+1 < len(segs) {
+			i++
+			end += segs[i].Size
+		}
+		if i < 0 {
+			return 0
+		}
+		return segs[i].StartMs
+	}
+}
+
+// trackClock follows a track's decode time from segment to segment.
+type trackClock struct {
+	seen     bool
+	decode   uint64 // decode time of the latest segment
+	duration uint64
+	start    uint64 // where it starts on the original timeline
+	played   uint64 // the durations of every segment so far
+	wall     int64  // when it was streamed
+}
+
+func (b *metafileBuilder) clock(id string) *trackClock {
+	c := b.clocks[id]
+	if c == nil {
+		c = &trackClock{}
+		b.clocks[id] = c
+	}
+	return c
+}
+
+// startTimeline makes a track's timeline count from a decode time, rather than
+// from its first segment.
+func (b *metafileBuilder) startTimeline(id string, decode uint64) {
+	b.clocks[id] = &trackClock{seen: true, decode: decode}
+}
+
+// advance moves on to the next segment, whose place on the original timeline is
+// placed if that is known. It returns the place when it isn't just after the
+// segments before it, and whether playback jumps there: the decode time went
+// back (a concatenated reconnect or restart), or left a gap (media cut out, or
+// lost).
+func (c *trackClock) advance(decode uint64, known bool, duration uint64, placed *uint64) (start *uint64, jump bool) {
+	at := c.start + c.duration
+	if known && c.seen {
+		next := c.decode + c.duration
+		switch {
+		case decode < c.decode:
+			jump = true
+		case decode > next+c.duration/4+1:
+			at, jump = c.start+decode-c.decode, true
+		}
+	}
+	if placed != nil {
+		jump = jump || (c.played > 0 && *placed > c.start+c.duration+c.duration/4+1)
+		at = *placed
+	}
+	c.seen, c.decode, c.duration, c.start = c.seen || known, decode, duration, at
+	if at != c.played {
+		start = &at
+	}
+	c.played += duration
+	return start, jump
 }
 
 // The flat MP4 sample tables address signed chunks in numeric MP4 track ID order.
@@ -206,6 +259,10 @@ func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
 	for id := range ev.Tracks {
 		ids = append(ids, id)
 	}
+	return sortTrackIDs(ids)
+}
+
+func sortTrackIDs(ids []string) []string {
 	sort.Slice(ids, func(i, j int) bool {
 		if len(ids[i]) != len(ids[j]) {
 			return len(ids[i]) < len(ids[j])
@@ -221,21 +278,18 @@ func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
 func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 	switch ev.Type {
 	case "init":
-		if ev.Catalog != nil {
-			if ev.Catalog.Video != nil {
-				for _, c := range ev.Catalog.Video.Renditions {
-					b.videoMeta[c.TrackID()] = c
-				}
-			}
-			if ev.Catalog.Audio != nil {
-				for _, c := range ev.Catalog.Audio.Renditions {
-					b.audioMeta[c.TrackID()] = c
-				}
+		if ev.Catalog != nil && ev.Catalog.Text != nil {
+			for _, c := range ev.Catalog.Text.Renditions {
+				id := strconv.FormatUint(uint64(c.TrackID()), 10)
+				b.textConfigs[id] = muxl.TextTrack{TrackID: c.TrackID(), Language: c.Language, Label: c.Label}
 			}
 		}
+		b.catalog = mergeCatalog(b.catalog, ev.Catalog)
+		// Write per-track init bytes to the blob.Store keyed by their
+		// own BDASL CID.
 		for tid, initBytes := range ev.TrackInits {
 			if b.store == nil {
-				continue
+				break // only the segments are wanted
 			}
 			cid, err := writeInitBlob(b.ctx, b.store, initBytes)
 			if err != nil {
@@ -243,62 +297,77 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			}
 			b.trackInitCIDs[tid] = cid
 		}
-		// Advance past the leading init only on the initial event; mid-stream init
-		// events (e.g. after audio/video track redaction) carry zero physical bytes
-		// in bare fragment streams and must never rewind runningOffset.
-		if !b.seenInit {
-			if b.leadingInitInBlob {
-				b.runningOffset = int64(len(ev.Data))
-			} else {
-				b.runningOffset = 0
-			}
-			b.seenInit = true
-		}
 	case "segment", "signed-segment":
+		var wall int64
+		if b.wallStart != nil {
+			wall = b.wallStart(b.runningOffset)
+		}
 		segPolicy := ""
 		for _, tid := range ids {
-			if cp := media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid]); cp != "" {
-				segPolicy = cp
-				break
+			if b.sourceDID == "" {
+				b.sourceDID, b.sourceKey = segmentSource(b.ctx, ev.Tracks[tid])
+			}
+			if segPolicy == "" {
+				segPolicy = media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid])
 			}
 		}
 		if segPolicy != "" {
-			if b.summaryPolicy == "" {
-				b.summaryPolicy = segPolicy
-			} else {
-				b.summaryPolicy = PermissiveClippingPolicy(b.summaryPolicy, segPolicy)
+			b.summaryPolicy = PermissiveClippingPolicy(cmp.Or(b.summaryPolicy, segPolicy), segPolicy)
+		}
+		refID, scale := catalogCaptionReference(b.catalog, ev.Tracks)
+		refTicks, referenceKnown := muxl.FirstTFDT(ev.Tracks[refID])
+		if b.referenceScale != scale {
+			if b.referenceScale != 0 {
+				b.referenceOffset += captionTicks(b.referenceTicks, b.referenceScale)
 			}
+			b.referenceScale = scale
+			b.referenceTicks = 0
+		}
+		var captionOffset time.Duration
+		if scale != 0 {
+			captionOffset = b.referenceOffset + captionTicks(b.referenceTicks, scale)
 		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
-			// Flag a discontinuity when this track's decode time jumps backward
-			// vs its previous segment — the signature of a concatenated
-			// reconnect/restart. A normal stream's tfdt is strictly increasing
-			// (tfdt[n] = tfdt[n-1] + duration[n-1]), so this never fires for a
-			// clean single-session recording.
-			disc := false
-			if tfdt, ok := firstTFDT(chunk); ok {
-				if b.tfdtSeen[tid] {
-					expected := b.lastTFDT[tid] + b.lastDur[tid]
-					tolerance := max(b.lastDur[tid]/4, uint64(1))
-					if tfdt < b.lastTFDT[tid] || (b.lastDur[tid] > 0 && (tfdt+tolerance < expected || tfdt > expected+tolerance)) {
-						disc = true
-					}
-				}
-				b.lastTFDT[tid] = tfdt
-				b.lastDur[tid] = ev.Durations[tid]
-				b.tfdtSeen[tid] = true
+			tfdt, known := muxl.FirstTFDT(chunk)
+			clock := b.clock(tid)
+			var place *uint64
+			if at, ok := b.placed[tid][wall]; ok && wall != clock.wall {
+				place = &at
 			}
-			b.trackSegments[tid] = append(b.trackSegments[tid], MetafileSegment{
-				Offset:         b.runningOffset,
-				Size:           int64(len(chunk)),
-				DurationTicks:  ev.Durations[tid],
-				SampleCount:    ev.SampleCounts[tid],
-				Discontinuity:  disc,
-				ClippingPolicy: segPolicy,
-			})
+			clock.wall = wall
+			start, disc := clock.advance(tfdt, known, ev.Durations[tid], place)
+			offset := b.runningOffset
 			b.runningOffset += int64(len(chunk))
+			if b.trackOffsets != nil {
+				offset = b.trackOffsets[tid]
+				b.trackOffsets[tid] += int64(len(chunk))
+			}
+			entry := MetafileSegment{
+				Offset:           offset,
+				Size:             int64(len(chunk)),
+				DurationTicks:    ev.Durations[tid],
+				SampleCount:      ev.SampleCounts[tid],
+				Discontinuity:    disc,
+				StartTicks:       start,
+				WallStartMs:      wall,
+				FirstDecodeTicks: tfdt,
+				DecodeTimeKnown:  known,
+				ClippingPolicy:   segPolicy,
+			}
+			if config, ok := b.textConfigs[tid]; ok {
+				entry.CaptionLanguage = config.Language
+				entry.CaptionLabel = config.Label
+				if !referenceKnown || scale == 0 {
+					return fmt.Errorf("caption reference AV clock missing")
+				}
+				entry.CaptionReferenceTicks = refTicks
+				entry.CaptionReferenceScale = scale
+				entry.CaptionOffsetNanos = int64(captionOffset)
+			}
+			b.trackSegments[tid] = append(b.trackSegments[tid], entry)
 		}
+		b.referenceTicks += ev.Durations[refID]
 	default:
 		log.Warn(b.ctx, "metafile: unexpected event type; skipping", "type", ev.Type)
 	}
@@ -321,21 +390,64 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		// Look up the per-track config in the catalog. Track keys are
 		// stringified u32; the catalog stores them in CMAF Container
 		// metadata.
-		if tidUint, err := strconv.ParseUint(tid, 10, 32); err == nil {
-			targetTID := uint32(tidUint)
-			if c, ok := b.videoMeta[targetTID]; ok {
-				track.Type = "video"
-				track.Codec = c.Codec
-				track.Timescale = c.Timescale()
-				track.Width = c.CodedWidth
-				track.Height = c.CodedHeight
-			} else if c, ok := b.audioMeta[targetTID]; ok {
-				track.Type = "audio"
-				track.Codec = c.Codec
-				track.Timescale = c.Timescale()
-				track.Channels = c.NumberOfChannels
-				track.SampleRate = c.SampleRate
-				track.Group = c.AlternateGroup
+		if b.catalog != nil {
+			tidUint, err := strconv.ParseUint(tid, 10, 32)
+			if err == nil {
+				targetTID := uint32(tidUint)
+				if b.catalog.Video != nil {
+					for _, c := range b.catalog.Video.Renditions {
+						if c.TrackID() == targetTID {
+							track.Type = "video"
+							track.Codec = c.Codec
+							track.Timescale = c.Timescale()
+							track.Width = c.CodedWidth
+							track.Height = c.CodedHeight
+							break
+						}
+					}
+				}
+				if track.Type == "unknown" && b.catalog.Audio != nil {
+					for _, c := range b.catalog.Audio.Renditions {
+						if c.TrackID() == targetTID {
+							track.Type = "audio"
+							track.Codec = c.Codec
+							track.Timescale = c.Timescale()
+							track.Channels = c.NumberOfChannels
+							track.SampleRate = c.SampleRate
+							track.Group = c.AlternateGroup
+							break
+						}
+					}
+				}
+				if track.Type == "unknown" && b.catalog.Text != nil {
+					for _, c := range b.catalog.Text.Renditions {
+						if c.TrackID() == targetTID {
+							track.Type = "text"
+							track.Codec = c.Codec
+							track.Timescale = c.Timescale()
+							track.Language = c.Language
+							track.Label = c.Label
+							break
+						}
+					}
+				}
+			}
+		}
+		if track.Type == "text" {
+			first := true
+			for _, seg := range segments {
+				if first {
+					track.Language = seg.CaptionLanguage
+					track.Label = seg.CaptionLabel
+					first = false
+					continue
+				}
+				if track.Language != seg.CaptionLanguage {
+					track.Language = "und"
+				}
+				if track.Label != seg.CaptionLabel {
+					track.Label = ""
+				}
 			}
 		}
 		tracks[tid] = track
@@ -345,7 +457,105 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		BlobSize:       size,
 		Tracks:         tracks,
 		ClippingPolicy: b.summaryPolicy,
+		SourceDID:      b.sourceDID, SourceSigningKey: b.sourceKey,
 	}
+}
+
+// finalizeTrack is the metafile of one track's own blob.
+func (b *metafileBuilder) finalizeTrack(id, cid string, size int64) *Metafile {
+	meta := b.Finalize(cid, size)
+	meta.Tracks = map[string]MetafileTrack{id: meta.Tracks[id]}
+	return meta
+}
+
+// MergeMetafiles is the metafile of a video whose tracks are spread over
+// several blobs. Each track keeps its own BlobCID, and offsets become absolute
+// within that blob. A track whose ID is already taken gets a new one.
+func MergeMetafiles(metas []*Metafile) *Metafile {
+	if len(metas) == 1 {
+		return metas[0]
+	}
+	out := &Metafile{Tracks: map[string]MetafileTrack{}}
+	var last uint64
+	for _, m := range metas {
+		if out.BlobCID == "" {
+			out.BlobCID = m.BlobCID
+		}
+		out.BlobSize += m.BlobSize
+		out.Recording = out.Recording || m.Recording
+		if out.SourceDID == "" {
+			out.SourceDID, out.SourceSigningKey = m.SourceDID, m.SourceSigningKey
+		}
+		if m.ClippingPolicy != "" {
+			out.ClippingPolicy = RestrictiveClippingPolicy(out.ClippingPolicy, m.ClippingPolicy)
+		}
+		for _, id := range sortTrackIDs(slices.Collect(maps.Keys(m.Tracks))) {
+			t := m.Tracks[id]
+			if m.FlatHeaderSize != 0 {
+				t.Segments = slices.Clone(t.Segments)
+				for i := range t.Segments {
+					t.Segments[i].Offset += m.FlatHeaderSize
+				}
+			}
+			if _, taken := out.Tracks[id]; taken {
+				id = strconv.FormatUint(last+1, 10)
+			}
+			if n, err := strconv.ParseUint(id, 10, 32); err == nil {
+				last = max(last, n)
+			}
+			out.Tracks[id] = t
+		}
+	}
+	return out
+}
+
+// FilterSegments returns the subset of segments that overlap
+// [startMS, endMS). Segments are GOP-aligned, so any segment whose
+// time span intersects the requested range is included in full —
+// no sub-segment splitting. Bounds are in the parent video's
+// timeline; clip-record local times must be composed by the caller
+// before they get here.
+// It also returns the discontinuity sequence: the number of discontinuity
+// boundaries at or before the first returned segment (i.e. trimmed off the
+// front), which the caller emits as EXT-X-DISCONTINUITY-SEQUENCE so a clipped
+// playlist's timeline stays correct.
+func FilterSegments(segments []MetafileSegment, timescale uint32, startMS, endMS *int64) ([]MetafileSegment, int) {
+	if startMS == nil && endMS == nil {
+		return segments, 0
+	}
+	tsf := float64(timescale)
+	startTicks := int64(0)
+	endTicks := int64(1 << 62)
+	if startMS != nil {
+		startTicks = int64(float64(*startMS) / 1e3 * tsf)
+	}
+	if endMS != nil {
+		endTicks = int64(float64(*endMS) / 1e3 * tsf)
+	}
+
+	out := segments[:0:0]
+	cursor := int64(0)
+	discontinuitySeq := 0
+	started := false
+	for _, seg := range segments {
+		segStart := cursor
+		if seg.StartTicks != nil {
+			segStart = int64(*seg.StartTicks)
+		}
+		if segStart+int64(seg.DurationTicks) > startTicks && segStart < endTicks {
+			// The first served segment being itself a boundary is reflected in
+			// the discontinuity sequence rather than an inline tag.
+			if !started && seg.Discontinuity {
+				discontinuitySeq++
+			}
+			started = true
+			out = append(out, seg)
+		} else if !started && seg.Discontinuity {
+			discontinuitySeq++
+		}
+		cursor += int64(seg.DurationTicks)
+	}
+	return out, discontinuitySeq
 }
 
 // writeMetafile JSON-encodes m and writes it to the store at

@@ -75,43 +75,43 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlob(ctx, uri)
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
 	if err != nil {
 		return nil, err
 	}
-	var meta *vod.Metafile
-	if resolved.liveMeta != nil {
-		meta = resolved.liveMeta
-	} else {
-		if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
-			return nil, err
-		}
-		meta, err = s.cachedMetafile(ctx, resolved.blobCID)
-		if err != nil {
-			return nil, err
-		}
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
+		return nil, err
 	}
-	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.liveMeta != nil, resolved.clipStartMS, resolved.clipEndMS, start, end)
-	if resolved.clipEndMS != nil && meta != nil && len(meta.Tracks) > 0 {
-		hasPlayableSegments := false
-		for _, tr := range meta.Tracks {
-			segs, _ := filterSegments(tr.Segments, tr.Timescale, effectiveStart, effectiveEnd)
-			if len(segs) > 0 {
-				hasPlayableSegments = true
-				break
-			}
-		}
-		if !hasPlayableSegments {
-			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipRedacted")
-		}
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.gateClipPolicy(ctx, uri, did, resolved, meta); err != nil {
+		return nil, err
+	}
+	effectiveStart, effectiveEnd := composePlaybackBounds(meta, resolved.clipStartMS, resolved.clipEndMS, start, end)
+	if resolved.clipEndMS != nil && !hasSegments(meta, effectiveStart, effectiveEnd) {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "ClipRedacted")
 	}
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
 }
 
+// hasSegments reports whether there is anything to play in [startMS, endMS). The
+// picture decides, if there is one: sound is cut at other places, so a sliver of
+// it can be left at either end.
+func hasSegments(meta *vod.Metafile, startMS, endMS *int64) bool {
+	ref := referenceMetafileTrack(meta)
+	if ref == nil {
+		return false
+	}
+	segs, _ := vod.FilterSegments(ref.Segments, ref.Timescale, startMS, endMS)
+	return len(segs) > 0
+}
+
 // composePlaybackBounds translates presentation-timeline query bounds (start, end)
 // onto the parent blob's original timeline for #sourceClip records and jump-cut VODs.
-func composePlaybackBounds(meta *vod.Metafile, isLiveMeta bool, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {
-	if isLiveMeta || meta == nil || (queryStart == nil && queryEnd == nil) {
+func composePlaybackBounds(meta *vod.Metafile, clipStartMS int64, clipEndMS, queryStart, queryEnd *int64) (*int64, *int64) {
+	if meta == nil || (queryStart == nil && queryEnd == nil) {
 		return composeClipBounds(clipStartMS, clipEndMS, queryStart, queryEnd)
 	}
 	ref := referenceMetafileTrack(meta)
@@ -190,27 +190,27 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlob(ctx, aturi.String())
+	resolved, err := s.resolveVideoBlobs(ctx, aturi.String())
 	if err != nil {
 		return nil, err
 	}
-	if resolved.blobCID == "" {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "BlobNotFound")
-	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
 		return nil, err
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, err
 	}
-	out := &vod.ServableVideo{OwnerDID: did, SID: session.ID, BlobCID: resolved.blobCID, Tracks: make(map[string][]vod.ByteRange, len(meta.Tracks))}
+	if err := s.gateClipPolicy(ctx, aturi.String(), did, resolved, meta); err != nil {
+		return nil, err
+	}
+	out := &vod.ServableVideo{OwnerDID: did, SID: session.ID, Tracks: make(map[string]vod.ServableTrack, len(meta.Tracks))}
 	for id, track := range meta.Tracks {
 		ranges := make([]vod.ByteRange, len(track.Segments))
 		for i, seg := range track.Segments {
 			ranges[i] = vod.ByteRange{Offset: meta.FlatHeaderSize + seg.Offset, Size: seg.Size}
 		}
-		out.Tracks[id] = ranges
+		out.Tracks[id] = vod.ServableTrack{BlobCID: track.BlobCID, Segments: ranges}
 	}
 	return out, nil
 }

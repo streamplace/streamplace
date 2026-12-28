@@ -1,0 +1,66 @@
+appId: ${APP_ID}
+---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "home-stream-card"
+    timeout: 30000
+- tapOn:
+    id: "home-stream-card"
+- extendedWaitUntil:
+    visible:
+      text: ".*e2e test stream.*"
+    timeout: 30000
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-menu-button"
+- tapOn:
+    id: "player-cc-track-off"
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-menu-button"
+- retry:
+    maxRetries: 3
+    commands:
+      - runScript:
+          file: push-caption.js
+          env:
+            CAPTION_API_URL: ${SERVER_HTTP_URL}
+            STREAM_KEY: ${STREAM_KEY}
+            ACCOUNT_DID: ${ACCOUNT_DID}
+      - extendedWaitUntil:
+          visible:
+            id: "player-cc-track-${output.captionTrackID}"
+          timeout: 10000
+# Choosing a track turns captions on.
+- tapOn:
+    id: "player-cc-track-${output.captionTrackID}"
+- assertNotVisible:
+    id: "player-cc-menu"
+- retry:
+    maxRetries: 5
+    commands:
+      - runScript:
+          file: push-caption.js
+          env:
+            CAPTION_API_URL: ${SERVER_HTTP_URL}
+            STREAM_KEY: ${STREAM_KEY}
+            ACCOUNT_DID: ${ACCOUNT_DID}
+      - extendedWaitUntil:
+          visible:
+            text: ".*Maestro live caption proof.*"
+          timeout: 15000
+- assertVisible:
+    id: "caption-overlay-text"
+- takeScreenshot: caption-visible
+- runFlow:
+    file: ../setup/tap-player-control.yaml
+    env:
+      CONTROL_ID: "player-cc-button"
+# The controls may already have faded again; the overlay going away is the
+# proof that captions are off.
+- assertNotVisible:
+    id: "caption-overlay-text"
+- takeScreenshot: caption-off

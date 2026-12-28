@@ -55,6 +55,7 @@ vi.mock("@rn-primitives/dropdown-menu", () => ({
   Root: () => null,
   Trigger: () => null,
   Portal: () => null,
+  useRootContext: () => ({ onOpenChange: () => {} }),
 }));
 vi.mock("react-native-gesture-handler", () => ({}));
 vi.mock("react-native-reanimated", () => ({ default: {} }));

@@ -17,9 +17,9 @@ A collection of tracks representing the canonical source of a video.
 
 **Properties:**
 
-| Name     | Type                                                                                                                                            | Req'd | Description                                                    | Constraints |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | -------------------------------------------------------------- | ----------- |
-| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The canonical list of tracks specifying the source of a video. |             |
+| Name     | Type                                                                                                                                            | Req'd | Description                                                                                                                                       | Constraints |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos. |             |
 
 ---
 
@@ -41,23 +41,21 @@ An object representing that this video's source is a clip from another video.
 
 ---
 
-<a name="sourcelivestream"></a>
+<a name="sourcetracksclip"></a>
 
-### `sourceLivestream`
+### `sourceTracksClip`
 
 **Type:** `object`
 
-An object representing that this video's source is a wall-clock timestamp range of a livestream.
+A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.
 
 **Properties:**
 
-| Name          | Type              | Req'd | Description                                                                           | Constraints        |
-| ------------- | ----------------- | ----- | ------------------------------------------------------------------------------------- | ------------------ |
-| `streamer`    | `string`          | ✅    | DID of the source streamer.                                                           | Format: `did`      |
-| `livestream`  | `string`          | ❌    | Primary place.stream.livestream AT-URI active during the clip.                        | Format: `at-uri`   |
-| `livestreams` | Array of `string` | ❌    | All place.stream.livestream AT-URIs overlapping [start, end], in chronological order. |                    |
-| `start`       | `string`          | ✅    | Wall-clock start time of the clip (RFC3339).                                          | Format: `datetime` |
-| `end`         | `string`          | ✅    | Wall-clock end time of the clip (RFC3339).                                            | Format: `datetime` |
+| Name     | Type                                                                                                                                            | Req'd | Description                                                                                                                 | Constraints |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't. |             |
+| `start`  | `integer`                                                                                                                                       | ✅    | Start time of the clip in milliseconds from the start of the tracks.                                                        | Min: 0      |
+| `end`    | `integer`                                                                                                                                       | ✅    | End time of the clip in milliseconds from the start of the tracks.                                                          | Min: 1      |
 
 ---
 
@@ -96,7 +94,7 @@ A track backed by a MUXL container
       "properties": {
         "tracks": {
           "type": "array",
-          "description": "The canonical list of tracks specifying the source of a video.",
+          "description": "The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos.",
           "items": {
             "type": "ref",
             "ref": "com.atproto.repo.strongRef"
@@ -124,38 +122,28 @@ A track backed by a MUXL container
         }
       }
     },
-    "sourceLivestream": {
+    "sourceTracksClip": {
       "type": "object",
-      "description": "An object representing that this video's source is a wall-clock timestamp range of a livestream.",
-      "required": ["streamer", "start", "end"],
+      "description": "A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.",
+      "required": ["tracks", "start", "end"],
       "properties": {
-        "streamer": {
-          "type": "string",
-          "format": "did",
-          "description": "DID of the source streamer."
-        },
-        "livestream": {
-          "type": "string",
-          "format": "at-uri",
-          "description": "Primary place.stream.livestream AT-URI active during the clip."
-        },
-        "livestreams": {
+        "tracks": {
           "type": "array",
-          "description": "All place.stream.livestream AT-URIs overlapping [start, end], in chronological order.",
+          "description": "The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't.",
           "items": {
-            "type": "string",
-            "format": "at-uri"
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef"
           }
         },
         "start": {
-          "type": "string",
-          "format": "datetime",
-          "description": "Wall-clock start time of the clip (RFC3339)."
+          "type": "integer",
+          "minimum": 0,
+          "description": "Start time of the clip in milliseconds from the start of the tracks."
         },
         "end": {
-          "type": "string",
-          "format": "datetime",
-          "description": "Wall-clock end time of the clip (RFC3339)."
+          "type": "integer",
+          "minimum": 1,
+          "description": "End time of the clip in milliseconds from the start of the tracks."
         }
       }
     },

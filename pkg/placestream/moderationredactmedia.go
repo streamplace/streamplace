@@ -82,7 +82,7 @@ func (t *ModerationRedactMedia_Output) UnmarshalCBOR(r io.Reader) error {
 
 // ModerationRedactMedia calls the XRPC method "place.stream.moderation.redactMedia".
 //
-// Permanently redact video, audio, or both across a time range of a livestream recording or VOD. Requires 'clip' permission. Redactions ripple out to all timestamp-referenced livestream clips and VOD clips.
+// Permanently redact video, audio, or both across a time range of a livestream recording or VOD. Requires 'clip' permission. The redaction reaches everything the node keeps of that time: the live window, recordings, ing.dasl.muxl.track records and the videos and clips that use them, and the words in ing.dasl.taml.transcript records.
 func ModerationRedactMedia(ctx context.Context, c glex.LexClient, input *ModerationRedactMedia_Input) (*ModerationRedactMedia_Output, error) {
 	var out ModerationRedactMedia_Output
 

@@ -88,24 +88,13 @@ export function VodDescription() {
     record.source.$type === "place.stream.media.defs#sourceClip"
       ? (record.source as { video: string; start: number; end: number })
       : null;
-  const sourceLivestream =
-    record.source &&
-    "$type" in record.source &&
-    record.source.$type === "place.stream.media.defs#sourceLivestream"
-      ? (record.source as {
-          streamer: string;
-          livestream?: string;
-          livestreams?: string[];
-          start: string;
-          end: string;
-        })
-      : null;
+  // A clip of a livestream plays the streamer's tracks, not another video.
+  const clippedStreamer = sourceClip ? undefined : video.sourceStreamerDid;
 
   const parentVideoPath = sourceClip?.video
     ? buildParentVideoPath(sourceClip.video, sourceClip.start)
-    : sourceLivestream?.streamer &&
-        VALID_AUTHORITY_RE.test(sourceLivestream.streamer)
-      ? `/${encodeURIComponent(sourceLivestream.streamer)}`
+    : clippedStreamer && VALID_AUTHORITY_RE.test(clippedStreamer)
+      ? `/${encodeURIComponent(clippedStreamer)}`
       : null;
 
   const meta = [views != null ? formatViews(views) : null, posted]
@@ -124,7 +113,7 @@ export function VodDescription() {
 
   const body = (
     <>
-      {parentVideoPath && (sourceClip || sourceLivestream) ? (
+      {parentVideoPath ? (
         <Pressable
           testID="clip-source-link"
           accessibilityRole="link"

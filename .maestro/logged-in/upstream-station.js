@@ -3,9 +3,9 @@
   const station = STATION_HTTP_URL;
   const playlistUrl = `${station}/xrpc/place.stream.playback.getLivePlaylist?streamer=${encodeURIComponent(ACCOUNT_DID)}`;
 
-  function listed() {
+  function listed(sort) {
     const res = http.get(
-      `${station}/xrpc/place.stream.live.getLiveUsers?limit=50`,
+      `${station}/xrpc/place.stream.live.getLiveUsers?limit=10&sort=${sort}`,
     );
     if (!res.ok) throw new Error(`getLiveUsers: HTTP ${res.status}`);
     return res.body.includes(ACCOUNT_DID);
@@ -18,9 +18,12 @@
         `${playlistUrl}: expected 404 before publishing, got ${res.status}`,
       );
     }
-    if (listed()) throw new Error("the unpublished stream is listed publicly");
+    if (listed("latest"))
+      throw new Error("the unpublished stream is listed publicly");
   } else if (STEP === "public") {
-    if (!listed()) throw new Error("the station does not list the livestream");
+    if (!listed("latest")) throw new Error("missing from the moderation feed");
+    if (listed("ranked"))
+      throw new Error("new account on the station home feed");
     const res = http.get(playlistUrl);
     if (!res.ok || !res.body.includes("#EXT-X-STREAM-INF")) {
       throw new Error(

@@ -1,6 +1,8 @@
 package spxrpc
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"math"
@@ -13,8 +15,11 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	placestream "stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -53,12 +58,8 @@ func (s *Server) handlePlaceStreamMediaCreateClip(ctx context.Context, body *pla
 	}
 
 	for _, tr := range res.Tracks {
-		if tr.Record != nil {
-			if tURI, uerr := syntax.ParseATURI(tr.URI); uerr == nil {
-				if ierr := s.model.UpsertMediaTrack(ctx, *tr.Record, tURI); ierr != nil {
-					log.Warn(ctx, "createClip: failed to index media.track locally", "uri", tr.URI, "error", ierr)
-				}
-			}
+		if err := s.indexTrack(ctx, tr); err != nil {
+			log.Warn(ctx, "createClip: failed to index track locally", "uri", tr.Ref.Uri, "error", err)
 		}
 	}
 	if res.Record != nil {
@@ -97,41 +98,28 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if err != nil {
 		return nil, err
 	}
-
-	// Re-clipping a #sourceLivestream clip flattens 1-hop onto the original livestream wall-clock timeline.
-	if videoRec.Source.MediaDefs_SourceLivestream != nil {
-		parent := videoRec.Source.MediaDefs_SourceLivestream
-		resolved, err := s.resolveVideoBlob(ctx, uri)
-		if err != nil {
-			return nil, err
-		}
-		if resolved.liveClip == nil {
-			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
-		}
-		subStart, subEnd, ok := resolved.liveClip.MapPresentationRange(resolved.liveMeta, startMS, endMS)
-		if !ok || !subEnd.After(subStart) {
-			return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
-		}
-		title := strings.TrimSpace(deref(body.Title))
-		if title == "" {
-			title = strings.TrimSpace(videoRec.Title)
-		}
-		return s.publishLiveClipRange(ctx, callerDID, parent.Streamer, subStart, subEnd, title, deref(body.Description))
-	}
-
-	resolved, err := s.resolveVideoBlob(ctx, uri)
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
 		return nil, err
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, err
 	}
-	if s.cli != nil && s.model != nil {
-		_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), resolved.blobCID, meta.FlatHeaderSize+meta.BlobSize, "video/mp4")
+
+	// This node evidently has the video, but listings of the clip only find that
+	// out from an indexed origin.
+	for _, tr := range meta.Tracks {
+		if err := s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), tr.BlobCID, meta.FlatHeaderSize+tr.BlobSize, "video/mp4"); err != nil {
+			log.Warn(ctx, "createClip: failed to index the video's origin", "blob", tr.BlobCID, "error", err)
+		}
+	}
+
+	if clip := videoRec.Source.MediaDefs_SourceTracksClip; clip != nil {
+		return s.reclipTracks(ctx, callerDID, ownerDID, videoRec, meta, startMS, endMS, body)
 	}
 
 	// Flatten clip-of-clip onto the root sourceTracks video so playback stays 1-hop.
@@ -164,12 +152,47 @@ func (s *Server) createVODClip(ctx context.Context, callerDID string, body *plac
 	if title == "" {
 		title = strings.TrimSpace(videoRec.Title)
 	}
-	res, err := vod.PublishVODClip(ctx, s.statefulDB, s.playbackStore, callerDID, rootURI, resolved.blobCID, absStart, absEnd, title, deref(body.Description))
+	res, err := vod.PublishVODClip(ctx, s.statefulDB, s.playbackStore, callerDID, rootURI, meta.BlobCID, absStart, absEnd, title, deref(body.Description))
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	res.SourceStreamerDID = streamerDID
 	return res, nil
+}
+
+// reclipTracks clips a clip of someone's tracks: a shorter range of the same
+// tracks.
+func (s *Server) reclipTracks(ctx context.Context, callerDID, ownerDID string, videoRec *placestream.Video, meta *vod.Metafile, startMS, endMS int64, body *placestream.MediaCreateClip_Input) (*vod.PublishClipResult, error) {
+	clip := videoRec.Source.MediaDefs_SourceTracksClip
+	start, end := mapClipPresentationToOriginalMS(meta, clip.Start, clip.End, startMS, endMS)
+	if end <= start {
+		return nil, echo.NewHTTPError(http.StatusBadRequest, "requested range falls outside the source clip")
+	}
+	streamerDID, policy := s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &start, &end, true)
+	if err := s.checkClipAllowed(ctx, callerDID, streamerDID, policy); err != nil {
+		return nil, err
+	}
+	title := cmp.Or(strings.TrimSpace(deref(body.Title)), strings.TrimSpace(videoRec.Title))
+	res, err := s.Recordings.PublishTracksClip(ctx, callerDID, &vod.TrackRange{Tracks: clip.Tracks, StartMS: start, EndMS: end, PrimaryCID: meta.BlobCID}, livestreamRefs(videoRec), title, deref(body.Description))
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	res.SourceStreamerDID = streamerDID
+	return res, nil
+}
+
+// livestreamRefs lists the livestreams a video is connected to.
+func livestreamRefs(rec *placestream.Video) []comatproto.RepoStrongRef {
+	var out []comatproto.RepoStrongRef
+	for _, c := range rec.Connections {
+		if c.Video_Connection == nil || c.Video_Connection.Ref == nil {
+			continue
+		}
+		if uri, err := syntax.ParseATURI(c.Video_Connection.Ref.Uri); err == nil && uri.Collection().String() == constants.PLACE_STREAM_LIVESTREAM {
+			out = append(out, *c.Video_Connection.Ref)
+		}
+	}
+	return out
 }
 
 func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *placestream.MediaCreateClip_Input) (*vod.PublishClipResult, error) {
@@ -187,11 +210,8 @@ func (s *Server) createLiveClip(ctx context.Context, callerDID string, body *pla
 	if !end.After(start) || end.Sub(start) > vod.MaxClipDuration {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "end must be after start, by at most "+vod.MaxClipDuration.String())
 	}
-	return s.publishLiveClipRange(ctx, callerDID, strings.TrimSpace(*body.Streamer), start, end, strings.TrimSpace(deref(body.Title)), deref(body.Description))
-}
 
-func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerArg string, start, end time.Time, title, description string) (*vod.PublishClipResult, error) {
-	streamerDID, err := s.resolveStreamer(ctx, streamerArg)
+	streamerDID, err := s.resolveStreamer(ctx, strings.TrimSpace(*body.Streamer))
 	if err != nil {
 		return nil, err
 	}
@@ -201,15 +221,18 @@ func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerAr
 		return nil, echo.NewHTTPError(http.StatusForbidden, "StreamUnavailable")
 	}
 
-	// Serialize against DVR expiry (media-redact:<streamerDID>) from segment lookup through local indexing
-	// so newly published #sourceLivestream clips are pinned before any reaping pass can delete their segments.
-	if s.statefulDB != nil {
-		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
-		if lerr != nil {
-			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to lock clip range")
+	// What was streamed up to now has to be in the recording's tracks for the
+	// clip to be a range of them.
+	if s.ATSync != nil && s.ATSync.FlushLiveRecording != nil {
+		if err := s.ATSync.FlushLiveRecording(ctx, streamerDID); err != nil {
+			log.Warn(ctx, "createClip: failed to flush the live recording", "error", err)
 		}
-		defer unlock()
 	}
+	unlock, err := s.statefulDB.GetNamedLock(statedb.StreamMediaLock(streamerDID))
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
+	}
+	defer unlock()
 
 	clip, err := vod.FindClip(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, false)
 	switch {
@@ -228,78 +251,70 @@ func (s *Server) publishLiveClipRange(ctx context.Context, callerDID, streamerAr
 		return nil, err
 	}
 
-	var primaryURI string
-	var livestreamURIs []string
-	var livestreamRefs []comatproto.RepoStrongRef
-	seenURI := map[string]bool{}
-	if s.model != nil {
-		matches, lerr := s.model.GetLivestreamsForRepoInRange(streamerDID, start, end)
-		if lerr == nil {
-			for i := range matches {
-				ls := &matches[i]
-				if ls.URI == "" || seenURI[ls.URI] {
-					continue
-				}
-				seenURI[ls.URI] = true
-				livestreamURIs = append(livestreamURIs, ls.URI)
-				primaryURI = ls.URI
-				if ls.CID != "" {
-					livestreamRefs = append(livestreamRefs, comatproto.RepoStrongRef{Uri: ls.URI, Cid: ls.CID})
-				}
-				if title == "" {
-					if view, verr := ls.ToLivestreamView(); verr == nil {
-						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
-							title = strings.TrimSpace(rec.Title)
-						}
-					}
-				}
-			}
+	title := strings.TrimSpace(deref(body.Title))
+	matches, err := s.model.GetLivestreamsForRepoInRange(streamerDID, start, end)
+	if err != nil {
+		log.Warn(ctx, "createClip: failed to look up the clip's livestreams", "error", err)
+	}
+	var livestreams []comatproto.RepoStrongRef
+	for i := range matches {
+		livestreams = append(livestreams, comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: matches[i].URI, Cid: matches[i].CID})
+		if title != "" {
+			continue
 		}
-		if len(livestreamURIs) == 0 {
-			if ls, lerr := s.model.GetLatestLivestreamForRepo(streamerDID); lerr == nil && ls != nil && ls.URI != "" {
-				primaryURI = ls.URI
-				livestreamURIs = []string{ls.URI}
-				if ls.CID != "" {
-					livestreamRefs = []comatproto.RepoStrongRef{{Uri: ls.URI, Cid: ls.CID}}
-				}
-				if title == "" {
-					if view, verr := ls.ToLivestreamView(); verr == nil {
-						if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
-							title = strings.TrimSpace(rec.Title)
-						}
-					}
-				}
+		if view, err := matches[i].ToLivestreamView(); err == nil {
+			if rec, ok := view.Record.Val.(*placestream.Livestream); ok {
+				title = strings.TrimSpace(rec.Title)
 			}
 		}
 	}
 
-	res, err := vod.PublishLiveClip(ctx, s.statefulDB, vod.LiveClipPublishInput{
-		CallerDID:         callerDID,
-		StreamerDID:       streamerDID,
-		Start:             start,
-		End:               end,
-		PrimaryLivestream: primaryURI,
-		Livestreams:       livestreamURIs,
-		LivestreamRefs:    livestreamRefs,
-		Clip:              clip,
-		Title:             title,
-		Description:       description,
-	})
+	rng, err := s.Recordings.RecordedRange(ctx, streamerDID, clip)
 	if err != nil {
-		if errors.Is(err, vod.ErrClipNotFound) {
-			return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
-		}
+		log.Warn(ctx, "createClip: failed to find the clip in the recording's tracks", "error", err)
+	}
+	var res *vod.PublishClipResult
+	if rng != nil {
+		res, err = s.Recordings.PublishTracksClip(ctx, callerDID, rng, livestreams, title, deref(body.Description))
+	} else {
+		// The streamer doesn't publish the whole stream, so the clip gets records
+		// of just its part.
+		res, err = s.Recordings.PublishLiveClip(ctx, vod.LiveClipInput{
+			CallerDID: callerDID, StreamerDID: streamerDID,
+			Livestreams: livestreams, Clip: clip, Title: title, Description: deref(body.Description),
+			Transcribe: func(ctx context.Context, video string, audio *comatproto.RepoStrongRef, length time.Duration) []comatproto.RepoStrongRef {
+				return s.mm.PublishClipTranscripts(ctx, streamerDID, video, audio, clip.Start(), length)
+			},
+		})
+	}
+	if errors.Is(err, vod.ErrClipNotFound) {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "ClipNotFound")
+	}
+	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	// Index the published clip before releasing media-redact:<streamerDID> so the DVR reaper sees its pin immediately.
-	if s.model != nil && res.Record != nil {
-		if vURI, uerr := syntax.ParseATURI(res.URI); uerr == nil {
-			if ierr := s.model.UpsertClipVideo(ctx, *res.Record, vURI, res.SourceStreamerDID); ierr != nil {
-				log.Warn(ctx, "publishLiveClipRange: failed to index video locally", "uri", res.URI, "error", ierr)
-			}
-		}
-	}
+	res.SourceStreamerDID = streamerDID
 	return res, nil
+}
+
+// indexTrack indexes a track record this node just published, without waiting
+// for the firehose to bring it back.
+func (s *Server) indexTrack(ctx context.Context, tr vod.PublishedTrack) error {
+	uri, err := syntax.ParseATURI(tr.Ref.Uri)
+	if err != nil {
+		return err
+	}
+	switch rec := tr.Record.(type) {
+	case *placestream.MediaTrack:
+		return s.model.UpsertMediaTrack(ctx, *rec, uri)
+	case *ingdasl.MuxlTrack:
+		var buf bytes.Buffer
+		if err := rec.MarshalCBOR(&buf); err != nil {
+			return err
+		}
+		return s.model.UpsertMuxlTrack(ctx, *rec, uri, tr.Ref.Cid, buf.Bytes())
+	}
+	return nil
 }
 
 // mapPresentationToOriginalMS translates a player presentation range [presStartMS, presEndMS]
@@ -333,7 +348,7 @@ type servedSegment struct {
 }
 
 // collectServedSegments returns the original start tick and duration of each segment
-// that filterSegments includes for [startMS, endMS), honoring StartTicks on jump-cut VODs.
+// that vod.FilterSegments includes for [startMS, endMS), honoring StartTicks on jump-cut VODs.
 func collectServedSegments(ref *vod.MetafileTrack, startMS, endMS *int64) []servedSegment {
 	if ref == nil || ref.Timescale == 0 || len(ref.Segments) == 0 {
 		return nil

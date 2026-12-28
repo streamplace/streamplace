@@ -1,4 +1,4 @@
-import { place } from "./lexicons/index.js";
+import { ing, place } from "./lexicons/index.js";
 
 export interface LivestreamViewHydrated
   extends place.stream.livestream.LivestreamView {
@@ -22,5 +22,5 @@ export interface VideoViewHydrated
 }
 
 export interface TrackViewHydrated extends place.stream.media.track.TrackView {
-  record: place.stream.media.track.Main;
+  record: ing.dasl.muxl.track.Main | place.stream.media.track.Main;
 }

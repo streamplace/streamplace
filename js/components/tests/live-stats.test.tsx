@@ -87,7 +87,10 @@ beforeEach(() => {
         lastSeenAt: new Date().toISOString(),
       },
     } as any,
-    segment: { startTime: new Date().toISOString() } as any,
+    segment: {
+      startTime: new Date().toISOString(),
+      distributionPolicy: { dvrEnabled: true },
+    } as any,
   });
   container = document.createElement("div");
   root = createRoot(container);

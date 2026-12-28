@@ -60,8 +60,12 @@ type ATProtoSynchronizer struct {
 	// streamer's livestream record end (see the livestream case in
 	// handleCreateUpdate).
 	LivestreamEnded func(ctx context.Context, streamerDID string)
-	// FlushLiveRecording synchronously closes any open live-rec/ object for streamerDID before redaction.
+	// FlushLiveRecording, if set, completes the open recording of a streamer's
+	// stream and publishes its tracks, when this node is making it.
 	FlushLiveRecording func(ctx context.Context, streamerDID string) error
+	// ViewCountIndexed, if set, is called when a view count of a video
+	// arrives on the firehose.
+	ViewCountIndexed func(ctx context.Context, videoURI string)
 
 	// Liveness, written concurrently by every relay consumer (unix nanos).
 	// lastSeen is the last reception; lastEvent is the newest event stamp,
@@ -489,6 +493,9 @@ var CollectionFilter = []string{
 	constants.APP_BSKY_ACTOR_PROFILE,
 	constants.PLACE_STREAM_LIVE_RECOMMENDATIONS,
 	constants.APP_BSKY_GRAPH_VERIFICATION,
+	constants.TAML_TRANSCRIPT,
+	constants.TAML_CHUNK,
+	constants.MUXL_TRACK,
 }
 
 // indexedCollection is [CollectionFilter] plus our own place.stream.* space.
@@ -762,10 +769,23 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 				}
 			}
 
-			if collection.String() == constants.PLACE_STREAM_MEDIA_TRACK {
+			if collection.String() == constants.PLACE_STREAM_MEDIA_TRACK || collection.String() == constants.MUXL_TRACK {
 				log.Debug(ctx, "deleting media track", "uri", uri)
+				if atsync.StatefulDB != nil {
+					// If it was ours, a recording still being made starts another.
+					if err := atsync.StatefulDB.DeleteRecordedTrack(ctx, uri); err != nil {
+						log.Error(ctx, "failed to forget recorded track", "err", err)
+					}
+				}
 				if err := atsync.Model.DeleteMediaTrack(ctx, uri); err != nil {
 					log.Error(ctx, "failed to delete media track", "err", err)
+				}
+			}
+
+			if collection.String() == constants.TAML_TRANSCRIPT || collection.String() == constants.TAML_CHUNK {
+				log.Debug(ctx, "deleting taml record", "uri", uri)
+				if err := atsync.Model.DeleteTamlRecord(ctx, uri); err != nil {
+					log.Error(ctx, "failed to delete taml record", "err", err)
 				}
 			}
 

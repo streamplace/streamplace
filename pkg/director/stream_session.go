@@ -41,6 +41,7 @@ import (
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/thumbnail"
+	"stream.place/streamplace/pkg/vod"
 )
 
 type StreamSession struct {
@@ -80,14 +81,24 @@ type StreamSession struct {
 	lastViewCountTime  time.Time
 	s3Mu               sync.Mutex
 	s3Uploader         liveRecorder
-	vodRecording       bool
-	dvrOnly            atomic.Bool
-	lastVODCheck       time.Time
-	lastDVRReap        time.Time
-	// s3Queue serializes live recording mode changes, cutovers, and segment writes in FIFO order.
-	s3Queue   []s3WorkItem
-	s3Running bool
-	s3Drained chan struct{}
+	s3Prev             chan struct{} // closed when the latest S3 operation is done; see s3InOrder
+	// s3Livestream is the place.stream.livestream record the latest recorded
+	// segment was signed under, and s3LivestreamURI the URI that tags it; see
+	// recordingLivestreamURI. Dispatch goroutine only.
+	s3Livestream    *placestream.Livestream
+	s3LivestreamURI string
+	// s3Pending counts the s3Uploader's queued segment workers.
+	s3Pending sync.WaitGroup
+	// recordVOD is whether the streamer wants a VOD, as of vodChecked. Dispatch
+	// goroutine only.
+	recordVOD  bool
+	vodChecked time.Time
+	// recording is what the current recording object is for, and recordingCut
+	// when it was last cut over. Written in s3InOrder.
+	recording    atomic.Pointer[sessionRecording]
+	recordingCut time.Time
+	recordings   *vod.Recordings
+	tracksPrev   chan struct{} // closed when the latest extendTracks is done
 	// roles enters the session into the stream's jobs once; see startRoles.
 	// originRoles is separate: it starts on the first segment that makes
 	// this node an origin for the stream (see startOriginRoles).
@@ -119,6 +130,7 @@ func exceedsMaxBitrate(dataLen int, durationNS int64, maxBitrate int) (int, bool
 
 func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotification) error {
 	ctx, cancel := context.WithCancel(ctx)
+	defer ss.mm.EndCaptionSession(notif.Segment.RepoDID)
 	spmetrics.StreamSessions.WithLabelValues(notif.Segment.RepoDID).Inc()
 	ss.g, ctx = errgroup.WithContext(ctx)
 	sid := livepeer.RandomTrailer(8)
@@ -394,12 +406,6 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 			if livestreamModel == nil {
 				log.Warn(ctx, "no livestream found, skipping notification blast", "repoDID", spseg.Creator)
 				return nil
-			}
-			// Refresh the S3 uploader's livestream tag now that this stream's
-			// own record is indexed (it may not have been when the uploader
-			// started), so all objects are attributed to the right stream.
-			if u := ss.uploader(); u != nil {
-				u.SetLivestreamURI(livestreamModel.URI)
 			}
 			lsv, err := livestreamModel.ToLivestreamView()
 			if err != nil {

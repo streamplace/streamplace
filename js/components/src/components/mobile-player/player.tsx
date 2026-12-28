@@ -24,9 +24,6 @@ export function Player(
   props: Partial<PlayerProps> & { children?: React.ReactNode },
 ) {
   const setIngest = usePlayerStore((x) => x.setIngestConnectionState);
-
-  const clearControlsTimeout = usePlayerStore((x) => x.clearControlsTimeout);
-
   const setReportingURL = usePlayerStore((x) => x.setReportingURL);
   const setEmbedded = usePlayerStore((x) => x.setEmbedded);
   const setDvrDisabled = usePlayerStore((x) => x.setDvrDisabled);
@@ -101,12 +98,6 @@ export function Player(
   useEffect(() => {
     if (!props.ingest) setIngest(null);
     else if (ingestState === null) setIngest("new");
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      clearControlsTimeout();
-    };
   }, []);
 
   if (typeof props.src !== "string") {

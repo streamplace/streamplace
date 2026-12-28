@@ -5,6 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { query } from "../upstream-db";
 import { loginThroughPds } from "./login";
 
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;
@@ -72,29 +73,6 @@ async function mutateTarget(
       active,
     );
   }
-}
-
-// A service-auth caller has no space grant, so the node answers it from statedb.
-async function statedbTargets(request: APIRequestContext) {
-  const pds = `${process.env.PDS_HTTP_URL}/xrpc`;
-  const lxm = "place.stream.multistream.listTargets";
-  const session = await request.post(
-    `${pds}/com.atproto.server.createSession`,
-    {
-      data: { identifier: DID, password: process.env.ACCOUNT_PASSWORD },
-    },
-  );
-  expect(session.ok(), await session.text()).toBe(true);
-  const auth = await request.get(`${pds}/com.atproto.server.getServiceAuth`, {
-    headers: { Authorization: `Bearer ${(await session.json()).accessJwt}` },
-    params: { aud: `did:web:${new URL(HTTPS_URL!).host}`, lxm },
-  });
-  expect(auth.ok(), await auth.text()).toBe(true);
-  const response = await request.get(`${process.env.SERVER_URL}/xrpc/${lxm}`, {
-    headers: { Authorization: `Bearer ${(await auth.json()).token}` },
-  });
-  expect(response.ok(), await response.text()).toBe(true);
-  return ((await response.json()) as { targets: Target[] }).targets;
 }
 
 // Counts the space change notifications the node has accepted from the PDS.
@@ -217,10 +195,15 @@ for (const frontend of ["app", "web"]) {
       expect(legacy!.record).toMatchObject({ url: LEGACY_URL, active: false });
       for (const target of initial) expectTargetURI(target);
       await expectSpaceTarget(request, legacy!, LEGACY_NAME, LEGACY_URL);
-      // Once moved, the space is the only store.
+      // Service auth can read the space too, so check the old store directly.
       expect(
-        (await statedbTargets(request)).map((target) => target.record.name),
-      ).toEqual(PDS_KIND === "reference" ? [LEGACY_NAME] : []);
+        query(
+          "station",
+          "state",
+          "SELECT uri FROM multistream_targets WHERE repo_did = ?",
+          [DID],
+        ),
+      ).toEqual(PDS_KIND === "reference" ? [{ uri: legacy!.uri }] : []);
 
       await page.getByTestId("multistream-target-create").click();
       await page.getByTestId("multistream-target-form-name").fill(name);

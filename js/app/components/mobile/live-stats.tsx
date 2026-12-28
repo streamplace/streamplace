@@ -40,7 +40,7 @@ export function LiveDvrControls() {
   const togglePlayPause = usePlayerStore((x) => x.togglePlayPause);
   const jumpToLive = usePlayerStore((x) => x.jumpToLive);
   const dvrEnabled = useLivestreamStore(
-    (x) => x.segment?.distributionPolicy?.dvrEnabled !== false,
+    (x) => x.segment?.distributionPolicy?.dvrEnabled === true,
   );
 
   const rawBehindSec =

@@ -263,10 +263,6 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	atproto.ServerRepo = nil
-	atproto.ServerCarStore = nil
-	atproto.ServerPubMultibase = ""
-
 	const (
 		streamerDID = "did:plc:streamer1234567890abcd"
 		clipModDID  = "did:plc:clipmod1234567890abcde"
@@ -281,6 +277,19 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		case "/xrpc/com.atproto.repo.uploadBlob":
 			body, _ := io.ReadAll(r.Body)
 			_, _ = io.WriteString(w, `{"blob":{"$type":"blob","ref":{"$link":"bafkreithumb"},"mimeType":"image/jpeg","size":`+strconv.Itoa(len(body))+`}}`)
+		case "/xrpc/com.atproto.repo.applyWrites":
+			var payload struct {
+				Writes []struct{ Collection string }
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+			pdsMu.Lock()
+			for _, w := range payload.Writes {
+				putCollections = append(putCollections, w.Collection)
+			}
+			pdsMu.Unlock()
+			_, _ = io.WriteString(w, `{}`)
+		case "/xrpc/com.atproto.repo.deleteRecord":
+			_, _ = io.WriteString(w, `{}`)
 		case "/xrpc/com.atproto.repo.putRecord", "/xrpc/com.atproto.repo.createRecord":
 			var payload map[string]any
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
@@ -302,8 +311,12 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	t.Cleanup(pds.Close)
 
 	m := newTestModel(t)
-	state, err := statedb.MakeDB(ctx, &config.CLI{DBURL: ":memory:"}, nil, m)
+	cli := &config.CLI{DBURL: ":memory:", BroadcasterHost: "example.com", ServerHost: "node.example.com", DataDir: t.TempDir()}
+	state, err := statedb.MakeDB(ctx, cli, nil, m)
 	require.NoError(t, err)
+	repo, err := atproto.MakeServerRepo(ctx, cli, state)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = repo.Close() })
 	op := oatproxy.New(&oatproxy.Config{
 		Host:               "stream.example",
 		CreateOAuthSession: state.CreateOAuthSession,
@@ -344,9 +357,12 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		return context.WithValue(c, oatproxy.OAuthSessionContextKey, sess)
 	}
 
-	store, err := blob.NewFileStore(t.TempDir())
+	files, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
-	mm := media.NewOffline(&config.CLI{DataDir: t.TempDir()})
+	store := vod.WithRecordedTracks(files, state)
+	mm := media.NewOffline(cli)
+	signingKeyDID := ""
+	recordings := &vod.Recordings{CLI: cli, State: state, Store: store, SigningKey: func(string) string { return signingKeyDID }}
 	s := &Server{
 		e:             echo.New(),
 		model:         m,
@@ -354,7 +370,8 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		op:            op,
 		mm:            mm,
 		playbackStore: store,
-		cli:           &config.CLI{DataDir: t.TempDir()},
+		cli:           cli,
+		Recordings:    recordings,
 	}
 	s.e.IPExtractor = echo.ExtractIPDirect()
 	sessKey := []byte("01234567890123456789012345678901")
@@ -376,7 +393,8 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 	}, parse("at://"+streamerDID+"/place.stream.moderation.permission/3lclipmod")))
 
-	segs, signingKeyDID := mintFixtureSegmentsWithPolicy(t, streamerDID, true, constants.ClippingPolicyEveryone)
+	segs, signingKey := mintFixtureSegmentsWithPolicy(t, streamerDID, true, constants.ClippingPolicyEveryone)
+	signingKeyDID = signingKey
 	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{URI: "at://" + streamerDID + "/place.stream.key/3ldvrkey", DID: signingKeyDID, RepoDID: streamerDID, CreatedAt: time.Now()}))
 
 	t0 := time.UnixMilli(1_760_100_000_000).UTC()
@@ -424,18 +442,21 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, spanClipOut.Uri)
 
-	// Verify zero media.track records were created and record uses #sourceLivestream referencing BOTH livestreams.
+	// Nobody keeps records of this stream, so the clip has tracks of its own, in the streamer's repo.
 	pdsMu.Lock()
-	require.Equal(t, []string{constants.PLACE_STREAM_VIDEO}, putCollections, "live clips must not publish standalone media.track records")
+	require.Equal(t, []string{constants.MUXL_TRACK, constants.MUXL_TRACK, constants.PLACE_STREAM_VIDEO}, putCollections)
 	pdsMu.Unlock()
 
 	savedLiveClip, err := m.GetVideoByURI(ctx, spanClipOut.Uri)
 	require.NoError(t, err)
-	require.NotNil(t, savedLiveClip.Source.MediaDefs_SourceLivestream)
-	require.Nil(t, savedLiveClip.Source.MediaDefs_SourceTracks)
-	require.Equal(t, []string{ls1URI, ls2URI}, savedLiveClip.Source.MediaDefs_SourceLivestream.Livestreams)
+	require.NotNil(t, savedLiveClip.Source.MediaDefs_SourceTracks)
+	for _, ref := range savedLiveClip.Source.MediaDefs_SourceTracks.Tracks {
+		require.Contains(t, ref.Uri, "at://"+streamerDID+"/ing.dasl.muxl.track/")
+	}
+	require.Len(t, savedLiveClip.Connections, 2)
+	require.Equal(t, []string{ls1URI, ls2URI}, []string{savedLiveClip.Connections[0].Video_Connection.Ref.Uri, savedLiveClip.Connections[1].Video_Connection.Ref.Uri})
 
-	// Update ls2 in-place (changing game/title again) and verify virtual HLS, MSE manifest, and MP4 export all succeed.
+	// Update ls2 in-place (changing game/title again) and verify HLS, MSE manifest, and MP4 export all succeed.
 	indexLivestream(ls2URI, "Switched to Game C", t0.Add(3*time.Second))
 
 	reqMaster := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(spanClipOut.Uri), nil)
@@ -454,14 +475,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqMedia, recMedia)))
 	}
 	require.Equal(t, http.StatusOK, recMedia.Code)
-	require.Contains(t, recMedia.Body.String(), "part=init.m4s")
-	require.Contains(t, recMedia.Body.String(), "part=body.m4s")
-
-	reqInit := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?uri="+url.QueryEscape(spanClipOut.Uri)+"&part=init.m4s&track=1", nil)
-	recInit := httptest.NewRecorder()
-	require.NoError(t, s.HandleGetVideoBlob(s.e.NewContext(reqInit, recInit)))
-	require.Equal(t, http.StatusOK, recInit.Code)
-	require.NotEmpty(t, recInit.Body.Bytes())
+	require.Equal(t, 3, strings.Count(recMedia.Body.String(), "#EXTINF:"))
 
 	reqManifest := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoManifest?uri="+url.QueryEscape(spanClipOut.Uri), nil)
 	recManifest := httptest.NewRecorder()
@@ -480,8 +494,8 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, archivedFrag)
 
-	// 3. DVR disabled blocks live clipping & preview, while ?redact=1 still lets streamer & clip-mod load redaction preview.
-	dvrOffSegs, _ := mintFixtureSegmentsWithPolicy(t, streamerDID, false, constants.ClippingPolicyEveryone)
+	// 3. The clipping policy blocks live clipping & preview, while ?redact=1 still lets streamer & clip-mod load redaction preview.
+	dvrOffSegs, _ := mintFixtureSegmentsWithPolicy(t, streamerDID, true, constants.ClippingPolicyOff)
 	tOff := t0.Add(10 * time.Minute)
 	storeLiveRecording(t, state, store, streamerDID, "live-rec/"+streamerDID+"/dvr-off.m4s", dvrOffSegs[:1], []time.Time{tOff})
 
@@ -507,31 +521,47 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, livePreviewReq(viewerSess, true)).Code)
 	require.NoError(t, livePreviewReq(clipModDIDSession(modSess), true))
 
-	// An imported #sourceLivestream record referencing dvrEnabled:false segments cannot bypass restrictions on playback or listings.
-	forgedDvrOffClipURI := "at://" + viewerDID + "/place.stream.video/3lforgeddvroff"
+	// Nor is a record someone wrote themselves of a stream that is on the
+	// protocol, but not for clipping: the whole of its tracks, or a range.
+	offTracks := recordings.NewLiveTracks(streamerDID)
+	offObjs, err := state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
+	require.NoError(t, err)
+	require.NoError(t, offTracks.Add(ctx, offObjs[len(offObjs)-1].ID))
+	offRows, err := state.RecordedTracksInRange(ctx, streamerDID, tOff, tOff.Add(time.Second))
+	require.NoError(t, err)
+	require.Len(t, offRows, 2)
+	var offRefs []comatproto.RepoStrongRef
+	for _, row := range offRows {
+		offRefs = append(offRefs, comatproto.RepoStrongRef{Uri: row.URI, Cid: row.RecordCID})
+	}
 	isClipTrue := true
-	require.NoError(t, m.UpsertClipVideo(ctx, placestream.Video{
-		Title:      "Forged DVR-Off Clip",
-		DurationMs: 2000,
-		CreatedAt:  tOff.Format(time.RFC3339),
-		IsClip:     &isClipTrue,
-		Source: placestream.Video_Source{
-			MediaDefs_SourceLivestream: &placestream.MediaDefs_SourceLivestream{
-				LexiconTypeID: "place.stream.media.defs#sourceLivestream",
-				Streamer:      streamerDID,
-				Start:         offStart,
-				End:           offEnd,
-			},
-		},
-	}, parse(forgedDvrOffClipURI), streamerDID))
-	reqForged := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(forgedDvrOffClipURI), nil)
-	recForged := httptest.NewRecorder()
-	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqForged, recForged))).Code)
+	forged := map[string]placestream.Video_Source{
+		"3lforgedwhole": {MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: offRefs}},
+		"3lforgedrange": {MediaDefs_SourceTracksClip: &placestream.MediaDefs_SourceTracksClip{Tracks: offRefs, Start: 0, End: 1000}},
+	}
+	for rkey, source := range forged {
+		uri := "at://" + viewerDID + "/place.stream.video/" + rkey
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Title: rkey, DurationMs: 1000, CreatedAt: offStart, IsClip: &isClipTrue, Source: source}, parse(uri)))
+		req := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(uri), nil)
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoPlaylist(s.e.NewContext(req, httptest.NewRecorder()))).Code)
+	}
 	listBefore, err := m.GetVideoList(ctx, viewerDID, 25, "", "")
 	require.NoError(t, err)
 	for _, v := range listBefore.Videos {
-		require.NotEqual(t, forgedDvrOffClipURI, v.Uri, "imported #sourceLivestream clip bypassing DVR/clipping policy must be omitted from listings")
+		require.NotContains(t, v.Uri, "3lforged")
 	}
+	// The streamer can still play their own.
+	ownURI := "at://" + streamerDID + "/place.stream.video/3lown"
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Title: "own", DurationMs: 1000, CreatedAt: offStart, Source: forged["3lforgedwhole"]}, parse(ownURI)))
+	ownReq := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(ownURI), nil)
+	require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(ownReq, httptest.NewRecorder())))
+
+	// With records of the whole stream, a clip of it is a range of them.
+	dvrTracks := recordings.NewLiveTracks(streamerDID)
+	require.NoError(t, dvrTracks.Add(ctx, offObjs[0].ID))
+	pdsMu.Lock()
+	putCollections = nil
+	pdsMu.Unlock()
 
 	// 4. Live "both" redaction ripples out: clip wholly inside redacted segment fails playback & drops from list; wider clip survives.
 	midOnlyStart := t0.Add(2 * time.Second).Format(time.RFC3339Nano)
@@ -542,6 +572,13 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		End:      &midOnlyEnd,
 	})
 	require.NoError(t, err)
+	pdsMu.Lock()
+	require.Equal(t, []string{constants.PLACE_STREAM_VIDEO}, putCollections)
+	pdsMu.Unlock()
+	midRec, err := m.GetVideoByURI(ctx, midLiveClip.Uri)
+	require.NoError(t, err)
+	require.NotNil(t, midRec.Source.MediaDefs_SourceTracksClip)
+	require.Greater(t, midRec.Source.MediaDefs_SourceTracksClip.Start, int64(0))
 
 	// Non-mod viewer is forbidden from redacting.
 	redactStart := t0.Add(2100 * time.Millisecond).Format(time.RFC3339Nano)
@@ -572,7 +609,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	listOut, err := m.GetVideoList(ctx, viewerDID, 25, "", "")
 	require.NoError(t, err)
 	for _, v := range listOut.Videos {
-		require.NotEqual(t, midLiveClip.Uri, v.Uri, "wholly excised #sourceLivestream clip must drop out of video list")
+		require.NotEqual(t, midLiveClip.Uri, v.Uri, "wholly excised clip must drop out of video list")
 	}
 
 	reqSpanAfter := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoPlaylist?uri="+url.QueryEscape(spanClipOut.Uri)+"&track=1", nil)
@@ -583,25 +620,8 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		recSpanAfter = httptest.NewRecorder()
 		require.NoError(t, s.HandleGetVideoPlaylist(s.e.NewContext(reqSpanAfter, recSpanAfter)))
 	}
-	require.Equal(t, http.StatusOK, recSpanAfter.Code, "partially overlapping #sourceLivestream clip must still play remaining segments")
+	require.Equal(t, http.StatusOK, recSpanAfter.Code, "partially overlapping clip must still play remaining segments")
 	require.Contains(t, recSpanAfter.Body.String(), "#EXT-X-DISCONTINUITY", "single excised live segment must emit HLS discontinuity marker")
-
-	// Re-clipping the jump-cut #sourceLivestream clip across the second surviving segment selects the post-cut segment (t0+4s), not the excised gap (t0+2s).
-	reclipStartMS, reclipEndMS := int64(1100), int64(1950)
-	reclipTitle := "Post-Cut Reclip"
-	reclipOut, err := s.handlePlaceStreamMediaCreateClip(authCtx(viewerSess), &placestream.MediaCreateClip_Input{
-		Video:   &spanClipOut.Uri,
-		StartMs: &reclipStartMS,
-		EndMs:   &reclipEndMS,
-		Title:   &reclipTitle,
-	})
-	require.NoError(t, err)
-	reclipRec, err := m.GetVideoByURI(ctx, reclipOut.Uri)
-	require.NoError(t, err)
-	require.NotNil(t, reclipRec.Source.MediaDefs_SourceLivestream)
-	reclipParsedStart, err := time.Parse(time.RFC3339, reclipRec.Source.MediaDefs_SourceLivestream.Start)
-	require.NoError(t, err)
-	require.Equal(t, t0.Add(4*time.Second).UnixMilli(), reclipParsedStart.UnixMilli(), "re-clip must map post-cut playback range onto surviving post-cut wall-clock segment")
 
 	// Live getClip preview after an earlier jump-cut must emit X-Clip-Segments listing only surviving segments.
 	postCutGetClipReq := httptest.NewRequest(http.MethodGet,
@@ -618,6 +638,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Len(t, segEntries, 2, "X-Clip-Segments must list only the 2 surviving segments, got %q", segHeader)
 	require.True(t, strings.HasPrefix(segEntries[0], strconv.FormatInt(t0.UnixMilli(), 10)+":"))
 	require.True(t, strings.HasPrefix(segEntries[1], strconv.FormatInt(t0.Add(4*time.Second).UnixMilli(), 10)+":"))
+
 	// 5. VOD redaction ("audio" and "both") ripples out to #sourceClip child clips while preserving post-cut clip timestamps.
 	vodCID, vodMeta := buildStoredVODFromSegments(t, store, threeSegs)
 	refTrack := vodMeta.Tracks["1"]
@@ -689,9 +710,6 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	require.Equal(t, int64(1), audioRedactOut.RedactedSegments)
 	_, err = store.Open(ctx, vod.BlobsPrefix+vodCID+".mp4")
 	require.ErrorIs(t, err, blob.ErrNotFound, "original unredacted VOD blob must be deleted from storage")
-	isRed, err := state.IsBlobRedacted(ctx, vodCID)
-	require.NoError(t, err)
-	require.True(t, isRed, "superseded VOD blob CID must be recorded as redacted in statedb")
 	reqOldBlob := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(streamerDID)+"&cid="+url.QueryEscape(vodCID)+".m4s", nil)
 	recOldBlob := httptest.NewRecorder()
 	require.Equal(t, http.StatusNotFound, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(reqOldBlob, recOldBlob))).Code)
@@ -786,8 +804,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	syncVodCID, syncVodMeta := buildStoredVODFromSegments(t, store, threeSegs)
 	for tid, tr := range syncVodMeta.Tracks {
 		for i := range tr.Segments {
-			ws := syncStarts[i].UnixMilli()
-			tr.Segments[i].WallStartMs = &ws
+			tr.Segments[i].WallStartMs = syncStarts[i].UnixMilli()
 		}
 		syncVodMeta.Tracks[tid] = tr
 	}
@@ -866,8 +883,7 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	draftVodCID, draftVodMeta := buildStoredVODFromSegments(t, store, threeSegs)
 	for tid, tr := range draftVodMeta.Tracks {
 		for i := range tr.Segments {
-			ws := draftStarts[i].UnixMilli()
-			tr.Segments[i].WallStartMs = &ws
+			tr.Segments[i].WallStartMs = draftStarts[i].UnixMilli()
 		}
 		draftVodMeta.Tracks[tid] = tr
 	}
@@ -900,9 +916,8 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 	updatedUpload, err := state.GetUpload(ctx, draftUploadID)
 	require.NoError(t, err)
 	require.NotEqual(t, draftVodCID, updatedUpload.ContentCID, "unpublished finalized draft upload must point to redacted CID")
-	wasRedacted, err := state.IsBlobRedacted(ctx, draftVodCID)
-	require.NoError(t, err)
-	require.True(t, wasRedacted, "old unpublished draft blob CID must be marked redacted")
+	_, err = store.Open(ctx, vod.BlobsPrefix+draftVodCID+".mp4")
+	require.ErrorIs(t, err, blob.ErrNotFound)
 	// A second draft sharing the same recording must be repointed too, not left on the deleted blob.
 	siblingUpload, err := state.GetUpload(ctx, siblingUploadID)
 	require.NoError(t, err)

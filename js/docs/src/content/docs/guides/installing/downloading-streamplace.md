@@ -24,7 +24,13 @@ sudo apt update
 sudo apt install streamplace
 ```
 
-This will install the `streamplace` systemd service. To configure it, you will
+The same repository has the Streamplace desktop app:
+
+```shell
+sudo apt install streamplace-desktop
+```
+
+`sudo apt install streamplace` installs the `streamplace` systemd service. To configure it, you will
 want to edit the environment variables at `/etc/streamplace/streamplace.env`. An
 example production env file might look something like this:
 
@@ -54,10 +60,32 @@ SP_TLS_CERT=/tls/tls.crt
 SP_TLS_KEY=/tls/tls.key
 ```
 
+For speech-recognition resources, caption relaying, and origin latency settings,
+see [Operating a node with captions](/docs/guides/installing/captions/).
 Set `SP_ATPROTO_DID=did:plc:...` (or `--atproto-did`) to override the DID returned
 by `/.well-known/atproto-did` on all node hosts, including the broadcaster host
 in a multi-node cluster. Without an override, discovery returns the host-specific
 `did:web` identity. This does not change the node's repository DIDs or DID documents.
+
+### Front page visibility
+
+By default, accounts must be at least 24 hours old to appear in the ranked live
+feed. Set `SP_FRONT_PAGE_MIN_AGE` (or `--front-page-min-age`) to a duration such
+as `48h`, or to `0` to disable the check. Direct stream links and the chronological
+moderation feed remain available.
+
+The station checks the first operation in the PLC directory's audit log. Accounts
+with unknown creation times, including `did:web` accounts, stay off the front page.
+An active `verified` label on the account DID from any labeler in `SP_LABELERS`
+bypasses the age check. Labels on individual records do not qualify. Verification
+does not override `!hide`.
+
+### Handle typeahead
+
+The node proxies the login form's handle suggestions, so viewers' IP addresses
+aren't sent to a third party. `SP_TYPEAHEAD_URL` (or `--typeahead-url`) can name
+any service that implements `app.bsky.actor.searchActorsTypeahead`; the default
+is `https://typeahead.waow.tech`.
 
 ### Reusing a former PDS hostname
 
@@ -163,8 +191,7 @@ routing traffic.
 If the new node still has access to the old VOD objects but lost its server
 repository, point it at the original playback bucket (or local playback store).
 Make sure the node's SQLite model index is up to date: recovery uses the
-published `place.stream.video` and `place.stream.media.track` records already in
-that index. It does not fetch records from the network.
+published `place.stream.video` and track records already in that index. It does not fetch records from the network.
 
 Run on the node against the private admin listener:
 

@@ -1,33 +1,29 @@
 package vod
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bluesky-social/indigo/xrpc"
+	"github.com/google/uuid"
 	glex "github.com/streamplace/glex/runtime"
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/statedb"
 )
 
-// PublishedTrack pairs a published place.stream.media.track URI/CID with its record.
-type PublishedTrack struct {
-	URI    string
-	CID    string
-	Record *placestream.MediaTrack
-}
-
-// PublishClipResult carries the published place.stream.video identity and any tracks created for it.
+// PublishClipResult is a published clip: its video record, and any track records made for it.
 type PublishClipResult struct {
 	URI               string
 	CID               string
@@ -62,165 +58,172 @@ func PublishVODClip(ctx context.Context, state *statedb.StatefulDB, store blob.S
 		}
 	}
 
-	uri, cid, err := putVideoRecord(ctx, client, callerDID, video)
+	uri, cid, err := putVideoRecord(ctx, client, callerDID, spid.TIDClock.Next().String(), video)
 	if err != nil {
 		return nil, err
 	}
 	return &PublishClipResult{URI: uri, CID: cid, Record: video}, nil
 }
 
-// LiveClipPublishInput specifies the target livestream(s) and wall-clock bounds of a zero-copy livestream clip.
-type LiveClipPublishInput struct {
-	CallerDID         string
-	StreamerDID       string
-	Start             time.Time
-	End               time.Time
-	PrimaryLivestream string
-	Livestreams       []string
-	LivestreamRefs    []comatproto.RepoStrongRef
-	Clip              *Clip
-	Title             string
-	Description       string
+// LiveClipInput is a clip of a livestream to publish.
+type LiveClipInput struct {
+	CallerDID, StreamerDID string
+	Livestreams            []comatproto.RepoStrongRef
+	Clip                   *Clip
+	Title                  string
+	Description            string
+	// Transcribe, when set, publishes the clip's transcripts, given the URI its
+	// video record will have, its audio track and its length, and returns them.
+	Transcribe func(ctx context.Context, video string, audio *comatproto.RepoStrongRef, length time.Duration) []comatproto.RepoStrongRef
 }
 
-// PublishLiveClip writes a zero-copy #sourceLivestream place.stream.video record into callerDID's repo,
-// referencing the streamer's place.stream.livestream record(s) and wall-clock timestamps without creating
-// standalone MUXL content blobs or media.track records.
-func PublishLiveClip(ctx context.Context, state *statedb.StatefulDB, in LiveClipPublishInput) (*PublishClipResult, error) {
-	if in.Clip == nil || len(in.Clip.parts) == 0 {
-		return nil, ErrClipNotFound
-	}
-	client, err := getUserXRPCClient(ctx, state, in.CallerDID)
+// PublishLiveClip stores a clip's segments, signatures included, as tracks of
+// their own. The track records, which cover just the clip, go in the
+// streamer's repo; the video record that names them goes in the caller's.
+func (r *Recordings) PublishLiveClip(ctx context.Context, in LiveClipInput) (*PublishClipResult, error) {
+	client, err := r.clientFor(ctx, in.CallerDID)
 	if err != nil {
 		return nil, fmt.Errorf("get user xrpc client: %w", err)
 	}
-
-	durationMS := in.End.Sub(in.Start).Milliseconds()
-	if meta, _, merr := in.Clip.BuildVirtualMetafile(ctx); merr == nil && meta != nil {
-		if probe := metafileToVODResult(meta); probe.DurationMS > 0 {
-			durationMS = probe.DurationMS
-		}
+	streamerClient, err := r.clientFor(ctx, in.StreamerDID)
+	if err != nil {
+		return nil, fmt.Errorf("get streamer's xrpc client: %w", err)
 	}
 
-	startMillis := in.Start.UnixMilli()
-	if first := in.Clip.StartMs(); first > 0 && first < startMillis {
-		startMillis = first
-	}
-	endMillis := in.End.UnixMilli()
-	if last := in.Clip.EndMs(); last > endMillis {
-		endMillis = last
-	}
-	if endMillis <= startMillis {
-		endMillis = startMillis + max(durationMS, 1000)
-	}
-
-	srcLive := &placestream.MediaDefs_SourceLivestream{
-		LexiconTypeID: "place.stream.media.defs#sourceLivestream",
-		Streamer:      in.StreamerDID,
-		Start:         time.UnixMilli(startMillis).UTC().Format(time.RFC3339Nano),
-		End:           time.UnixMilli(endMillis).UTC().Format(time.RFC3339Nano),
-	}
-	if in.PrimaryLivestream != "" {
-		primary := in.PrimaryLivestream
-		srcLive.Livestream = &primary
-	}
-	if len(in.Livestreams) > 0 {
-		srcLive.Livestreams = append([]string(nil), in.Livestreams...)
-	}
-
-	video := buildClipVideoRecord(in.Title, in.Description, durationMS)
-	video.Source = placestream.Video_Source{
-		MediaDefs_SourceLivestream: srcLive,
-	}
-	if len(in.LivestreamRefs) > 0 {
-		conns := make([]placestream.Video_Connections_Elem, 0, len(in.LivestreamRefs))
-		for i := range in.LivestreamRefs {
-			ref := in.LivestreamRefs[i]
-			if ref.Uri == "" || ref.Cid == "" {
-				continue
-			}
-			conns = append(conns, placestream.Video_Connections_Elem{
-				Video_Connection: &placestream.Video_Connection{
-					LexiconTypeID: "place.stream.video#connection",
-					Ref:           &ref,
-				},
-			})
-		}
-		if len(conns) > 0 {
-			video.Connections = conns
-		}
-	}
-
-	if midBytes, merr := in.Clip.MidpointSegmentBytes(ctx); merr == nil && len(midBytes) > 0 {
-		var thumbBuf bytes.Buffer
-		if terr := media.SegmentThumbnail(ctx, midBytes, &thumbBuf, thumbnailFormat); terr != nil {
-			log.Warn(ctx, "publishLiveClip: midpoint thumbnail render failed; publishing without thumb", "error", terr)
-		} else {
-			var uploadOut comatproto.RepoUploadBlob_Output
-			if uerr := client.Do(ctx, xrpc.Procedure, thumbnailMimeType, "com.atproto.repo.uploadBlob", nil, bytes.NewReader(thumbBuf.Bytes()), &uploadOut); uerr != nil {
-				log.Warn(ctx, "publishLiveClip: thumbnail upload failed; publishing without thumb", "error", uerr)
-			} else {
-				video.Thumb = &uploadOut.Blob
-			}
-		}
-	}
-
-	uri, cid, err := putVideoRecord(ctx, client, in.CallerDID, video)
+	segments, closeParts, err := in.Clip.open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &PublishClipResult{
-		URI:               uri,
-		CID:               cid,
-		Record:            video,
-		SourceStreamerDID: in.StreamerDID,
-	}, nil
+	defer closeParts()
+	blobs, err := splitTracks(ctx, r.Store, StagingPrefix+"clip-"+uuid.NewString(), segments, in.Clip.recorded())
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range blobs {
+		if err := r.host(ctx, t.CID, t); err != nil {
+			return nil, err
+		}
+	}
+	tracks, err := publishTracks(ctx, streamerClient, in.StreamerDID, r.SigningKey(in.StreamerDID), blobs, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.remember(ctx, in.StreamerDID, in.Clip, tracks); err != nil {
+		return nil, err
+	}
+
+	video := buildClipVideoRecord(in.Title, in.Description, tracksDurationMS(blobs))
+	video.Source.MediaDefs_SourceTracks = sourceTracks(trackRefs(tracks))
+	rkey := spid.TIDClock.Next().String()
+	connections := in.Livestreams
+	if in.Transcribe != nil {
+		uri := fmt.Sprintf("at://%s/%s/%s", in.CallerDID, constants.PLACE_STREAM_VIDEO, rkey)
+		connections = append(slices.Clone(connections), in.Transcribe(ctx, uri, audioTrack(blobs, tracks), time.Duration(video.DurationMs)*time.Millisecond)...)
+	}
+	video.Connections = videoConnections(connections)
+	if thumb, terr := generateAndUploadThumbnail(ctx, client, r.Store, primaryTrack(blobs).CID); terr != nil {
+		log.Warn(ctx, "publishLiveClip: thumbnail generation failed; publishing without thumb", "error", terr)
+	} else {
+		video.Thumb = thumb
+	}
+
+	uri, cid, err := putVideoRecord(ctx, client, in.CallerDID, rkey, video)
+	if err != nil {
+		return nil, err
+	}
+	return &PublishClipResult{URI: uri, CID: cid, Record: video, Tracks: tracks, SourceStreamerDID: in.StreamerDID}, nil
 }
 
-// NewVODClip returns a *Clip over [firstIdx, firstIdx+count) canonical MUXL segments of a stored VOD blob.
-func NewVODClip(ctx context.Context, store blob.Store, blobCID string, meta *Metafile, firstIdx, count int) (*Clip, error) {
-	if count <= 0 || meta == nil {
-		return nil, ErrClipNotFound
-	}
-	var firstTrack *MetafileTrack
-	var firstID string
-	for tid := range meta.Tracks {
-		tr := meta.Tracks[tid]
-		if len(tr.Segments) == 0 {
+// remember notes when the tracks of a clip were streamed, so that a redaction of
+// the stream finds them.
+func (r *Recordings) remember(ctx context.Context, did string, clip *Clip, tracks []PublishedTrack) error {
+	session := spid.TIDClock.Next().String()
+	now := time.Now().UTC()
+	var rows []*statedb.RecordedTrack
+	for _, t := range tracks {
+		if _, ok := t.Record.(*ingdasl.MuxlTrack); !ok {
 			continue
 		}
-		if firstID == "" || len(tid) < len(firstID) || (len(tid) == len(firstID) && tid < firstID) {
-			firstID = tid
-			firstTrack = &tr
+		meta, err := readMetafile(ctx, r.Store, t.Blob.CID)
+		if err != nil {
+			return err
+		}
+		meta.Tracks = nil
+		desc, err := json.Marshal(recordedTrack{Blob: t.Blob, Meta: *meta})
+		if err != nil {
+			return err
+		}
+		rows = append(rows, &statedb.RecordedTrack{
+			URI: t.Ref.Uri, RepoDID: did, Session: session, TrackID: t.Blob.ID,
+			CID: t.Blob.CID, RecordCID: t.Ref.Cid, PublishedCID: t.Blob.CID, Type: t.Blob.Type, Track: string(desc),
+			StartMs: clip.Start().UnixMilli(), EndMs: clip.LastStart().Add(maxSegmentGap).UnixMilli(),
+			CreatedAt: now, UpdatedAt: now, EndedAt: &now,
+		})
+	}
+	return r.State.SaveRecordedTracks(ctx, rows, nil)
+}
+
+// audioTrack is the published record of the main audio, if there is one.
+func audioTrack(blobs []TrackBlob, tracks []PublishedTrack) *comatproto.RepoStrongRef {
+	for _, b := range blobs {
+		if b.Type != "audio" {
+			continue
+		}
+		for i := range tracks {
+			if tracks[i].Blob.CID == b.CID {
+				return &tracks[i].Ref
+			}
 		}
 	}
-	if firstTrack == nil || firstIdx < 0 || firstIdx >= len(firstTrack.Segments) {
+	return nil
+}
+
+// NewVODClip returns the segments of a stored video that overlap [startMS,
+// endMS) as a Clip: its source video, and one encoding of each audio track.
+func NewVODClip(store blob.Store, meta *Metafile, startMS, endMS *int64) (*Clip, error) {
+	ids := exportTracks(meta)
+	segs := make([][]MetafileSegment, len(ids))
+	gops := 0
+	for i, id := range ids {
+		segs[i], _ = FilterSegments(meta.Tracks[id].Segments, meta.Tracks[id].Timescale, startMS, endMS)
+		gops = max(gops, len(segs[i]))
+	}
+	c := &Clip{store: store}
+	for gop := range gops {
+		for i, id := range ids {
+			if gop < len(segs[i]) {
+				seg := segs[i][gop]
+				c.parts = append(c.parts, clipPart{key: BlobsPrefix + meta.Tracks[id].BlobCID + ".mp4", off: meta.FlatHeaderSize + seg.Offset, size: seg.Size})
+			}
+		}
+	}
+	if len(c.parts) == 0 {
 		return nil, ErrClipNotFound
 	}
-	if firstIdx+count > len(firstTrack.Segments) {
-		count = len(firstTrack.Segments) - firstIdx
-	}
+	return c, nil
+}
 
-	key := BlobsPrefix + blobCID + ".mp4"
-	r, err := store.Open(ctx, key)
-	if err != nil {
-		return nil, fmt.Errorf("open content blob: %w", err)
+// exportTracks picks the tracks of a downloaded MP4, in track ID order: one
+// video, and one encoding of each audio group, AAC where there is one.
+func exportTracks(meta *Metafile) []string {
+	var video string
+	audio := map[uint32]string{}
+	for _, id := range sortTrackIDs(slices.Collect(maps.Keys(meta.Tracks))) {
+		switch t := meta.Tracks[id]; {
+		case len(t.Segments) == 0:
+		case t.Type == "video" && video == "":
+			video = id
+		case t.Type == "audio":
+			if cur, ok := audio[t.Group]; !ok || (meta.Tracks[cur].Codec == "opus" && t.Codec != "opus") {
+				audio[t.Group] = id
+			}
+		}
 	}
-	totalSize := r.Size()
-	_ = r.Close()
-
-	startOff := meta.FlatHeaderSize + firstTrack.Segments[firstIdx].Offset
-	endOff := totalSize
-	if firstIdx+count < len(firstTrack.Segments) {
-		endOff = meta.FlatHeaderSize + firstTrack.Segments[firstIdx+count].Offset
+	ids := slices.Collect(maps.Values(audio))
+	if video != "" {
+		ids = append(ids, video)
 	}
-	if startOff < 0 || endOff <= startOff || endOff > totalSize {
-		return nil, ErrClipNotFound
-	}
-	return &Clip{
-		store: store,
-		parts: []clipPart{{key: key, off: startOff, size: endOff - startOff}},
-	}, nil
+	return sortTrackIDs(ids)
 }
 
 func buildClipVideoRecord(title, description string, durationMS int64) *placestream.Video {
@@ -245,11 +248,7 @@ func buildClipVideoRecord(title, description string, durationMS int64) *placestr
 	return video
 }
 
-func putVideoRecord(ctx context.Context, client XRPCClient, did string, video *placestream.Video) (string, string, error) {
-	return putVideoRecordWithRkey(ctx, client, did, spid.TIDClock.Next().String(), video)
-}
-
-func putVideoRecordWithRkey(ctx context.Context, client XRPCClient, did, rkey string, video *placestream.Video) (string, string, error) {
+func putVideoRecord(ctx context.Context, client XRPCClient, did, rkey string, video *placestream.Video) (string, string, error) {
 	inp := comatproto.RepoPutRecord_Input{
 		Collection: constants.PLACE_STREAM_VIDEO,
 		Record:     &glex.LexiconTypeDecoder{Val: video},
@@ -261,4 +260,95 @@ func putVideoRecordWithRkey(ctx context.Context, client XRPCClient, did, rkey st
 		return "", "", fmt.Errorf("putRecord video: %w", err)
 	}
 	return out.Uri, out.Cid, nil
+}
+
+// TrackRange is a time range of the published tracks of a recording.
+type TrackRange struct {
+	Tracks         []comatproto.RepoStrongRef
+	StartMS, EndMS int64
+	// PrimaryCID is the content of the source video, or of the first track.
+	PrimaryCID string
+}
+
+// RecordedRange finds the published tracks of one recording of did's stream
+// that have every segment of clip, or returns nil.
+func (r *Recordings) RecordedRange(ctx context.Context, did string, clip *Clip) (*TrackRange, error) {
+	first, last := clip.Start(), clip.LastStart()
+	rows, err := r.State.RecordedTracksInRange(ctx, did, first, last)
+	if err != nil {
+		return nil, err
+	}
+	bySession := map[string][]*statedb.RecordedTrack{}
+	for _, row := range rows {
+		if row.PublishedCID == row.CID && row.StartMs <= first.UnixMilli() && row.EndMs > last.UnixMilli() {
+			bySession[row.Session] = append(bySession[row.Session], row)
+		}
+	}
+	for _, session := range bySession {
+		primary := session[0]
+		if i := slices.IndexFunc(session, func(row *statedb.RecordedTrack) bool { return row.Type == "video" }); i >= 0 {
+			primary = session[i]
+		}
+		meta, err := readMetafile(ctx, r.Store, primary.CID)
+		if err != nil {
+			return nil, err
+		}
+		out := &TrackRange{PrimaryCID: primary.CID, StartMS: -1}
+		found := 0
+		for _, s := range gopSpans(meta) {
+			if s.seg.WallStartMs < first.UnixMilli() || s.seg.WallStartMs > last.UnixMilli() {
+				continue
+			}
+			if out.StartMS < 0 {
+				out.StartMS = s.startMS
+				if !s.exact {
+					out.StartMS++ // rounded down, it would be in the segment before
+				}
+			}
+			out.EndMS = s.endMS
+			found++
+		}
+		if found < clip.Len() {
+			continue
+		}
+		for _, row := range session {
+			out.Tracks = append(out.Tracks, comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: row.URI, Cid: row.RecordCID})
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// PublishTracksClip writes a video record in callerDID's repo that plays a range
+// of a streamer's own track records.
+func (r *Recordings) PublishTracksClip(ctx context.Context, callerDID string, rng *TrackRange, livestreams []comatproto.RepoStrongRef, title, description string) (*PublishClipResult, error) {
+	client, err := r.clientFor(ctx, callerDID)
+	if err != nil {
+		return nil, fmt.Errorf("get user xrpc client: %w", err)
+	}
+	video := buildClipVideoRecord(title, description, rng.EndMS-rng.StartMS)
+	video.Source.MediaDefs_SourceTracksClip = &placestream.MediaDefs_SourceTracksClip{
+		LexiconTypeID: "place.stream.media.defs#sourceTracksClip", Tracks: rng.Tracks, Start: rng.StartMS, End: rng.EndMS,
+	}
+	video.Connections = videoConnections(livestreams)
+	if thumb, terr := generateAndUploadThumbnailAt(ctx, client, r.Store, rng.PrimaryCID, (rng.StartMS+rng.EndMS)/2); terr != nil {
+		log.Warn(ctx, "publishTracksClip: thumbnail generation failed; publishing without thumb", "error", terr)
+	} else {
+		video.Thumb = thumb
+	}
+	uri, cid, err := putVideoRecord(ctx, client, callerDID, spid.TIDClock.Next().String(), video)
+	if err != nil {
+		return nil, err
+	}
+	return &PublishClipResult{URI: uri, CID: cid, Record: video}, nil
+}
+
+func videoConnections(refs []comatproto.RepoStrongRef) []placestream.Video_Connections_Elem {
+	var out []placestream.Video_Connections_Elem
+	for i := range refs {
+		out = append(out, placestream.Video_Connections_Elem{
+			Video_Connection: &placestream.Video_Connection{LexiconTypeID: "place.stream.video#connection", Ref: &refs[i]},
+		})
+	}
+	return out
 }

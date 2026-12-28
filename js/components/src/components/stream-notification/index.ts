@@ -1,3 +1,4 @@
+export { PinnedCommentNotification } from "./pin-notification";
 export { StreamNotificationProvider } from "./stream-notification";
 export {
   streamNotification,

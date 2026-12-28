@@ -109,7 +109,7 @@ func (r *WebsocketReplicator) serveMoQ(ctx context.Context) error {
 			// Each session gets a private origin for what the peer
 			// pushes: an announcement proves nothing, so it must never
 			// become a route this node serves.
-			pushed := official.NewOriginProducer()
+			pushed := newMoqOrigin(r.cli)
 			if err := req.SetConsume(pushed); err != nil {
 				_ = req.Reject(gctx, 500)
 				continue
@@ -122,6 +122,8 @@ func (r *WebsocketReplicator) serveMoQ(ctx context.Context) error {
 		}
 		return nil
 	})
+	// Served broadcasts live in an origin of their own: a standalone one has no byte cap.
+	served := newMoqOrigin(r.cli)
 	g.Go(func() error {
 		var wg sync.WaitGroup
 		defer wg.Wait()
@@ -132,7 +134,7 @@ func (r *WebsocketReplicator) serveMoQ(ctx context.Context) error {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				r.serveBroadcast(gctx, req)
+				r.serveBroadcast(gctx, req, served)
 			}()
 		}
 		return nil
@@ -140,24 +142,35 @@ func (r *WebsocketReplicator) serveMoQ(ctx context.Context) error {
 	return g.Wait()
 }
 
+// newMoqOrigin makes an origin whose cache --moq-cache-mb bounds: without a
+// byte cap, a long-lived broadcast's tracks keep every group they are fed.
+func newMoqOrigin(cli *config.CLI) *official.OriginProducer {
+	var cfg official.OriginConfig
+	if cli.MoqCacheMB > 0 {
+		capacity := uint64(cli.MoqCacheMB) << 20
+		cfg.CacheCapacityBytes = &capacity
+	}
+	return official.NewOriginProducerWithConfig(cfg)
+}
+
 // serveBroadcast answers a peer's request for a streamer's broadcast: a
 // stream that is not live here is refused rather than waited on, and a
 // live one is served until it ends on the bus. A vod/ path is a viewer's
 // request for a video instead (see serveVOD).
-func (r *WebsocketReplicator) serveBroadcast(ctx context.Context, req *official.BroadcastRequest) {
+func (r *WebsocketReplicator) serveBroadcast(ctx context.Context, req *official.BroadcastRequest, served *official.OriginProducer) {
 	streamer, err := req.Path()
 	if err != nil {
 		return
 	}
 	if parts := strings.Split(streamer, "/"); r.cli.VODMoQ && parts[0] == "vod" {
-		r.serveVOD(ctx, req, parts)
+		r.serveVOD(ctx, req, parts, served)
 		return
 	}
 	if r.cli.DisableSyndication || !r.bus.HasSegments(streamer, moqSourceChannel) {
 		_ = req.Reject(404)
 		return
 	}
-	broadcast, err := official.NewBroadcastProducer()
+	broadcast, err := served.CreateBroadcast(streamer)
 	if err != nil {
 		_ = req.Reject(500)
 		return
@@ -339,7 +352,7 @@ func (r *WebsocketReplicator) dialMoq(ctx context.Context, rawURL string, publis
 	}
 	opts := []official.ClientOption{
 		official.WithPublishOrigin(publish),
-		official.WithSubscribeOrigin(official.NewOriginProducer()),
+		official.WithSubscribeOrigin(newMoqOrigin(r.cli)),
 		// The pull and push loops own reconnects, so each attempt
 		// rediscovers the URL and its certificate hash.
 		official.WithReconnect(false),

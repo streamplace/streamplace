@@ -172,6 +172,25 @@ test("access-control: admin gates streamer role at runtime, grants account, and 
     expect(startRes.status()).toBe(200);
     const startBody = await startRes.json();
     startedLivestreamUri = startBody.uri ?? null;
+
+    // Going live announces the stream in both of the station's Bluesky feeds.
+    const recordRes = await request.get(
+      `${PDS_HTTP_URL}/xrpc/com.atproto.repo.getRecord?repo=${USER_DID}&collection=place.stream.livestream&rkey=${startBody.uri.split("/").pop()}`,
+    );
+    const { value: livestream } = await recordRes.json();
+    for (const feed of ["live-streams", "all-streams"]) {
+      await expect
+        .poll(
+          async () => {
+            const res = await request.get(
+              `/xrpc/app.bsky.feed.getFeedSkeleton?feed=at://${ADMIN_DID}/app.bsky.feed.generator/${feed}`,
+            );
+            return (await res.json()).feed;
+          },
+          { timeout: 30_000 },
+        )
+        .toContainEqual({ post: livestream.post.uri });
+    }
   } finally {
     // End the livestream record on the PDS so PRELIVE_ACCOUNT returns to
     // unpublished pre-live state for subsequent specs in the same shard.

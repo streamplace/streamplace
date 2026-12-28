@@ -6,14 +6,11 @@ import {
 } from "@playwright/test";
 import { uploadFixture } from "./upload-fixture";
 
-// A VOD's track record names a CID that is the BDASL of the canonical
-// fragments alone, while the blob served over HTTP is
-// [flat-header][fragments]. Transfer must verify the fragment stream, not the
-// whole file, or it rejects every current VOD.
+// A VOD is one blob per track, and a transfer must bring all of them.
 //
 // The harness has two nodes. Upload real media through the app, then ask the
-// peer (via its internal admin API) to pull the blob from the first node. The
-// peer has no blob of its own, so this exercises the real network download,
+// peer (via its internal admin API) to pull the blobs from the first node. The
+// peer has no blobs of its own, so this exercises the real network download,
 // CID check, and sidecar rebuild. Only request-level coverage is possible:
 // vod-transfer has no web or mobile UI.
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;
@@ -71,21 +68,34 @@ test("vod-transfer: a peer pulls an uploaded VOD", async ({
   const text = await response.text();
   expect(response.ok(), text).toBe(true);
 
-  const body = JSON.parse(text) as {
-    contentCid: string;
-    downloaded: boolean;
-    trackCount: number;
+  const { blobs } = JSON.parse(text) as {
+    blobs: {
+      contentCid: string;
+      size: number;
+      downloaded: boolean;
+      trackCount: number;
+    }[];
   };
-  expect(body.contentCid).toMatch(/^bafkr4i/);
-  expect(body.downloaded).toBe(true);
-  expect(body.trackCount).toBeGreaterThan(0);
+  expect(blobs.length).toBeGreaterThan(1);
+  for (const { contentCid, size, downloaded, trackCount } of blobs) {
+    expect(contentCid).toMatch(/^bafkr4i/);
+    expect(downloaded).toBe(true);
+    expect(trackCount).toBe(1);
 
-  // The fetched blob is now served by the peer, whole-file wrapper included.
-  const blob = await request.get(
-    `${SERVER2_URL}/xrpc/place.stream.playback.getVideoBlob`,
-    { params: { cid: body.contentCid, did: ACCOUNT_DID as string } },
+    // The fetched blob is now served by the peer.
+    const blob = await request.get(
+      `${SERVER2_URL}/xrpc/place.stream.playback.getVideoBlob`,
+      { params: { cid: contentCid, did: ACCOUNT_DID as string } },
+    );
+    expect(blob.ok()).toBe(true);
+    expect(await blob.body()).toHaveLength(size);
+  }
+
+  // The peer plays it from its own sidecars.
+  const playlist = await request.get(
+    `${SERVER2_URL}/xrpc/place.stream.playback.getVideoPlaylist`,
+    { params: { uri } },
   );
-  expect(blob.ok()).toBe(true);
-  const bytes = await blob.body();
-  expect(bytes.subarray(4, 8).toString()).toBe("ftyp");
+  expect(playlist.ok(), await playlist.text()).toBe(true);
+  expect(await playlist.text()).toContain("#EXT-X-MEDIA:TYPE=AUDIO");
 });

@@ -6,749 +6,386 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/google/uuid"
-
-	"stream.place/streamplace/pkg/atproto"
-	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
-	"stream.place/streamplace/pkg/comatproto"
-	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
-	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/media"
-	"stream.place/streamplace/pkg/muxl"
-	"stream.place/streamplace/pkg/placestream"
-	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
 )
 
-// ErrRedactAllSegments refuses a "both" redaction that would excise 100% of a VOD's segments.
-var ErrRedactAllSegments = errors.New("cannot excise every segment of the video; delete the video instead")
+// Redaction removes part of a streamer's media from everything this node keeps
+// of it. Its caller holds StreamMediaLock for the streamer.
+type Redaction struct {
+	*Recordings
+	DID  string
+	Mode string // one of constants.RedactMode*
+	// Hit picks the segments to redact, given when each starts and ends on its
+	// track's timeline.
+	Hit func(seg MetafileSegment, startMS, endMS int64) bool
 
-// RedactLiveSegments permanently redacts ("both", "audio", or "video") all live/DVR segments
-// of streamerDID whose time span overlaps [from, to], across both RAM buffers and completed
-// live-rec/ recording objects in store.
-func RedactLiveSegments(ctx context.Context, state *statedb.StatefulDB, store blob.Store, mm *media.MediaManager, streamerDID string, from, to time.Time, mode string) (int, error) {
-	if state != nil {
-		unlock, err := state.GetNamedLock("media-redact:" + streamerDID)
-		if err != nil {
-			return 0, fmt.Errorf("acquire redaction lock: %w", err)
-		}
-		defer unlock()
-	}
-	count, _, err := RedactLiveSegmentsUnlocked(ctx, state, store, mm, streamerDID, from, to, mode)
-	return count, err
+	// Segments counts the segments redacted.
+	Segments int
+	// Replaced lists what each blob that had to go was replaced with: nothing
+	// when all of it was cut out.
+	Replaced map[string]Replacement
+
+	fresh     map[string]bool // the CIDs of what replaced them
+	cert, key []byte
 }
 
-// RedactLiveSegmentsUnlocked performs RedactLiveSegments when the caller already holds
-// the per-streamer "media-redact:<did>" lock, also returning any affected livestream URIs.
-func RedactLiveSegmentsUnlocked(ctx context.Context, state *statedb.StatefulDB, store blob.Store, mm *media.MediaManager, streamerDID string, from, to time.Time, mode string) (int, []string, error) {
-	if !isValidRedactMode(mode) {
-		return 0, nil, fmt.Errorf("invalid redaction mode %q", mode)
-	}
-	fromMs, toMs := from.UnixMilli(), to.UnixMilli()
-	if toMs <= fromMs {
-		return 0, nil, fmt.Errorf("end must be after start")
-	}
-
-	var cert, keyPEM []byte
-	if mode != constants.RedactModeBoth {
-		var err error
-		if mm != nil {
-			cert, keyPEM, err = mm.RedactionSigner()
-		} else {
-			cert, keyPEM, err = media.EphemeralRedactionSigner()
-		}
-		if err != nil {
-			return 0, nil, fmt.Errorf("prepare redaction signer: %w", err)
-		}
-	}
-
-	redactedStarts := map[int64]bool{}
-	seenLivestreams := map[string]bool{}
-	var livestreamURIs []string
-	var redactErr error
-
-	// RedactLiveWindow uses an inclusive [fromMs, toMs] end while redaction matches [fromMs, toMs).
-	windowFromMs, windowToMs := fromMs, toMs-1
-	replInits := map[int64]map[string][]byte{}
-
-	var buffered []media.BufferedSegment
-	if mm != nil {
-		buffered = mm.BufferedSegments(streamerDID)
-	}
-	var objs []statedb.S3Segment
-	if state != nil && store != nil {
-		var err error
-		objs, err = state.ListCompletedS3SegmentsForRepo(ctx, streamerDID)
-		if err != nil {
-			return 0, nil, fmt.Errorf("list live recordings: %w", err)
-		}
-	}
-
-	// Build a global next-start index across RAM and all completed objects so boundary
-	// segments at the end of an object resolve accurately against the next object.
-	allStarts := make([]int64, 0, len(buffered))
-	for _, seg := range buffered {
-		allStarts = append(allStarts, seg.Start.UnixMilli())
-	}
-	for _, obj := range objs {
-		for _, seg := range obj.Segments {
-			allStarts = append(allStarts, seg.StartMs)
-		}
-	}
-	sort.Slice(allStarts, func(i, j int) bool { return allStarts[i] < allStarts[j] })
-	nextStart := map[int64]int64{}
-	for i := 0; i+1 < len(allStarts); i++ {
-		if allStarts[i+1] > allStarts[i] && allStarts[i+1]-allStarts[i] <= 15_000 {
-			nextStart[allStarts[i]] = allStarts[i+1]
-		}
-	}
-
-	segmentOverlaps := func(segStart int64, readRaw func() ([]byte, error)) bool {
-		if segStart >= toMs {
-			return false
-		}
-		if segStart >= fromMs {
-			return true
-		}
-		if ns, ok := nextStart[segStart]; ok {
-			return ns > fromMs
-		}
-		if fromMs-segStart > 15_000 {
-			return false
-		}
-		if readRaw != nil {
-			if raw, rerr := readRaw(); rerr == nil && len(raw) > 0 {
-				if durMs, derr := media.SegmentDurationMs(ctx, raw); derr == nil && durMs > 0 {
-					return segStart+durMs > fromMs
-				}
-			}
-		}
-		return segStart+2500 > fromMs
-	}
-
-	// 1. Redact in-memory buffered segments + active livehls window.
-	if mm != nil {
-		matchStarts := map[int64]bool{}
-		var minMatchMs, maxMatchMs int64
-		for _, seg := range buffered {
-			segStart := seg.Start.UnixMilli()
-			segData := seg.Data
-			if segmentOverlaps(segStart, func() ([]byte, error) { return segData, nil }) {
-				matchStarts[segStart] = true
-				if len(matchStarts) == 1 || segStart < minMatchMs {
-					minMatchMs = segStart
-				}
-				if segStart > maxMatchMs {
-					maxMatchMs = segStart
-				}
-			}
-		}
-		if len(matchStarts) > 0 {
-			redactedCache := map[int64][]byte{}
-			if mode != constants.RedactModeBoth {
-				for _, seg := range buffered {
-					ms := seg.Start.UnixMilli()
-					if !matchStarts[ms] {
-						continue
-					}
-					repl, rerr := media.RedactCanonicalSegment(ctx, seg.Data, mode, streamerDID, cert, keyPEM)
-					if rerr != nil {
-						return 0, nil, rerr
-					}
-					redactedCache[ms] = repl
-					if inits, ierr := media.ExtractTrackInits(ctx, repl); ierr == nil && len(inits) > 0 {
-						replInits[ms] = inits
-					}
-				}
-			}
-			mm.MutateBufferedSegments(streamerDID, minMatchMs, maxMatchMs, func(startMs int64, data []byte) ([]byte, bool) {
-				if !matchStarts[startMs] {
-					return data, true
-				}
-				redactedStarts[startMs] = true
-				if mode == constants.RedactModeBoth {
-					return nil, false
-				}
-				return redactedCache[startMs], true
-			})
-			windowFromMs = min(windowFromMs, minMatchMs)
-			windowToMs = max(windowToMs, maxMatchMs)
-			mm.RedactLiveWindowWithInits(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth, replInits)
-		}
-	}
-
-	// 2. Redact completed live-rec/ objects in playbackStore + statedb.
-	if state != nil && store != nil {
-		for _, obj := range objs {
-			if len(obj.Segments) == 0 {
-				continue
-			}
-
-			var r blob.Reader
-			openObj := func() (blob.Reader, error) {
-				if r != nil {
-					return r, nil
-				}
-				var oerr error
-				r, oerr = store.Open(ctx, obj.Key)
-				return r, oerr
-			}
-
-			objMatches := false
-			matchIdx := make([]bool, len(obj.Segments))
-			var scanOff int64
-			for i, seg := range obj.Segments {
-				segOff := scanOff
-				scanOff += seg.Size
-				segSize := seg.Size
-				if segmentOverlaps(seg.StartMs, func() ([]byte, error) {
-					rd, oerr := openObj()
-					if oerr != nil {
-						return nil, oerr
-					}
-					buf := make([]byte, segSize)
-					if _, rerr := rd.ReadAt(buf, segOff); rerr != nil && !errors.Is(rerr, io.EOF) {
-						return nil, rerr
-					}
-					return buf, nil
-				}) {
-					matchIdx[i] = true
-					objMatches = true
-				}
-			}
-			if !objMatches {
-				if r != nil {
-					_ = r.Close()
-				}
-				continue
-			}
-			if obj.LivestreamURI != "" && !seenLivestreams[obj.LivestreamURI] {
-				seenLivestreams[obj.LivestreamURI] = true
-				livestreamURIs = append(livestreamURIs, obj.LivestreamURI)
-			}
-
-			var err error
-			r, err = openObj()
-			if err != nil {
-				if errors.Is(err, blob.ErrNotFound) {
-					continue
-				}
-				return 0, nil, fmt.Errorf("open recording %s: %w", obj.Key, err)
-			}
-
-			var newSegs []s3.RecordedSegment
-			newKey := fmt.Sprintf("live-rec/%s/%s-redacted-%s.m4s", streamerDID, time.Now().UTC().Format("2006-01-02T15-04-05"), uuid.NewString()[:8])
-			w, err := store.NewWriter(ctx, newKey, "video/iso.segment")
-			if err != nil {
-				_ = r.Close()
-				return 0, nil, fmt.Errorf("open redacted writer: %w", err)
-			}
-
-			var curOff int64
-			var newSize int64
-			for i, seg := range obj.Segments {
-				segOff := curOff
-				curOff += seg.Size
-				if !matchIdx[i] {
-					n, cerr := io.Copy(w, io.NewSectionReader(r, segOff, seg.Size))
-					if cerr != nil {
-						redactErr = cerr
-						break
-					}
-					newSize += n
-					newSegs = append(newSegs, seg)
-					continue
-				}
-				redactedStarts[seg.StartMs] = true
-				windowFromMs = min(windowFromMs, seg.StartMs)
-				windowToMs = max(windowToMs, seg.StartMs)
-				if mode == constants.RedactModeBoth {
-					continue
-				}
-				rawBuf := make([]byte, seg.Size)
-				if _, rerr := r.ReadAt(rawBuf, segOff); rerr != nil && !errors.Is(rerr, io.EOF) {
-					redactErr = rerr
-					break
-				}
-				repl, rerr := media.RedactCanonicalSegment(ctx, rawBuf, mode, streamerDID, cert, keyPEM)
-				if rerr != nil {
-					redactErr = rerr
-					break
-				}
-				if inits, ierr := media.ExtractTrackInits(ctx, repl); ierr == nil && len(inits) > 0 {
-					replInits[seg.StartMs] = inits
-				}
-				if _, werr := w.Write(repl); werr != nil {
-					redactErr = werr
-					break
-				}
-				newSize += int64(len(repl))
-				newSegs = append(newSegs, s3.RecordedSegment{
-					StartMs: seg.StartMs,
-					Size:    int64(len(repl)),
-				})
-			}
-			_ = r.Close()
-			if redactErr != nil {
-				_ = w.Abort()
-				return 0, nil, redactErr
-			}
-
-			if len(newSegs) == 0 {
-				_ = w.Abort()
-				if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil {
-					return 0, nil, fmt.Errorf("delete recording index %s: %w", obj.ID, err)
-				}
-				if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-					return 0, nil, fmt.Errorf("delete redacted recording %s: %w", obj.Key, err)
-				}
-				continue
-			}
-
-			if err := w.Complete(); err != nil {
-				_ = w.Abort()
-				return 0, nil, fmt.Errorf("complete redacted recording: %w", err)
-			}
-			if err := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, obj.Key, newKey, newSize, newSegs); err != nil {
-				_ = store.Delete(ctx, newKey)
-				return 0, nil, fmt.Errorf("update recording index: %w", err)
-			}
-			if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-				return 0, nil, fmt.Errorf("delete superseded recording %s: %w", obj.Key, err)
-			}
-		}
-	}
-
-	if mm != nil && len(redactedStarts) > 0 {
-		mm.RedactLiveWindowWithInits(streamerDID, windowFromMs, windowToMs, mode == constants.RedactModeBoth, replInits)
-	}
-	if len(redactedStarts) == 0 {
-		return 0, nil, ErrClipNotFound
-	}
-	return len(redactedStarts), livestreamURIs, nil
+// Replacement is what became of a blob, and the range redacted on its timeline.
+type Replacement struct {
+	Tracks         []TrackBlob
+	StartMS, EndMS int64
 }
 
-// RedactVODInput carries the resolved root VOD record and original-timeline millisecond bounds to redact.
-type RedactVODInput struct {
-	RepoDID     string
-	VideoURI    string
-	UploadID    string
-	VideoRecord *placestream.Video
-	OldBlobCID  string
-	OldMeta     *Metafile
-	OrigStartMS int64
-	OrigEndMS   int64
-	Mode        string
-	SigningKey  string
-}
-
-// RedactVODResult returns the rewritten content blob CID, updated video record, and published tracks.
-type RedactVODResult struct {
-	RedactedSegments int
-	NewBlobCID       string
-	VideoURI         string
-	VideoCID         string
-	VideoRecord      *placestream.Video
-	Tracks           []PublishedTrack
-	BlobSize         int64
-	DurationMS       int64
-	ProbeJSON        string
-	WallStartMs      *int64
-	WallEndMs        *int64
-}
-
-// RepointUpload points an upload (and its draft) at a redacted replacement blob.
-func RepointUpload(ctx context.Context, state *statedb.StatefulDB, uploadID, signingKey string, res *RedactVODResult) error {
-	if err := state.SetUploadProcessed(ctx, uploadID, res.DurationMS, res.NewBlobCID, signingKey, res.ProbeJSON, res.BlobSize); err != nil {
-		return fmt.Errorf("update redacted upload %s: %w", uploadID, err)
+// HitWallClock picks the segments that overlap [from, to) of the livestream
+// they were recorded from.
+func HitWallClock(from, to time.Time) func(MetafileSegment, int64, int64) bool {
+	return func(seg MetafileSegment, startMS, endMS int64) bool {
+		return seg.WallStartMs != 0 && seg.WallStartMs < to.UnixMilli() && seg.WallStartMs+endMS-startMS > from.UnixMilli()
 	}
-	_ = state.SetUploadTrackURIs(ctx, uploadID, "")
-	_ = state.SyncDraftFromUpload(ctx, uploadID)
+}
+
+func (r *Redaction) signer(mm *media.MediaManager) error {
+	if r.Mode == constants.RedactModeBoth || r.cert != nil {
+		return nil
+	}
+	var err error
+	if r.cert, r.key, err = mm.RedactionSigner(); err != nil {
+		return fmt.Errorf("prepare redaction signer: %w", err)
+	}
 	return nil
 }
 
-// RedactVOD rewrites a root sourceTracks VOD blob with the specified range redacted ("both", "audio",
-// or "video"), preserves original segment StartTicks across jump-cuts so downstream #sourceClip records
-// never shift, updates the user's track & video records in place, and purges the unredacted blob + sidecars.
-func RedactVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, store blob.Store, mm *media.MediaManager, in RedactVODInput) (*RedactVODResult, error) {
-	if !isValidRedactMode(in.Mode) {
-		return nil, fmt.Errorf("invalid redaction mode %q", in.Mode)
+// touches reports whether the redaction can change a track of a kind.
+func (r *Redaction) touches(kind string) bool {
+	switch r.Mode {
+	case constants.RedactModeAudio:
+		return kind == "audio" || kind == "text"
+	case constants.RedactModeVideo:
+		return kind == "video"
 	}
-	if in.OrigEndMS <= in.OrigStartMS {
-		return nil, fmt.Errorf("endMs must be greater than startMs")
-	}
-	if in.OldMeta == nil || len(in.OldMeta.Tracks) == 0 {
-		return nil, ErrClipNotFound
-	}
-	var aturi syntax.ATURI
-	if in.VideoURI != "" {
-		var err error
-		aturi, err = syntax.ParseATURI(in.VideoURI)
-		if err != nil {
-			return nil, fmt.Errorf("parse video URI: %w", err)
-		}
-	} else if in.UploadID == "" {
-		return nil, fmt.Errorf("video URI or upload ID is required")
-	}
-
-	// Pick lowest-ID track (matching canonical segment storage order) and reference video/first track for timing.
-	var firstTrack *MetafileTrack
-	var firstID string
-	var refTrack *MetafileTrack
-	for tid := range in.OldMeta.Tracks {
-		tr := in.OldMeta.Tracks[tid]
-		if len(tr.Segments) == 0 {
-			continue
-		}
-		if firstID == "" || len(tid) < len(firstID) || (len(tid) == len(firstID) && tid < firstID) {
-			firstID = tid
-			tCopy := tr
-			firstTrack = &tCopy
-		}
-		if tr.Type == "video" && refTrack == nil {
-			tCopy := tr
-			refTrack = &tCopy
-		}
-	}
-	if firstTrack == nil {
-		return nil, ErrClipNotFound
-	}
-	if refTrack == nil {
-		refTrack = firstTrack
-	}
-	totalSegs := len(firstTrack.Segments)
-	if len(refTrack.Segments) != totalSegs || refTrack.Timescale == 0 {
-		return nil, fmt.Errorf("inconsistent VOD track segment table")
-	}
-
-	ts := float64(refTrack.Timescale)
-	startTicks := uint64(max(int64(0), int64(float64(in.OrigStartMS)/1e3*ts)))
-	endTicks := uint64(max(int64(1), int64(float64(in.OrigEndMS)/1e3*ts)))
-
-	redactIdx := make([]bool, totalSegs)
-	redactedCount := 0
-	var cursor uint64
-	var minWallStartMs, maxWallEndMs *int64
-	for i, seg := range refTrack.Segments {
-		segOrigStart := cursor
-		if seg.StartTicks != nil {
-			segOrigStart = *seg.StartTicks
-		}
-		segOrigEnd := segOrigStart + seg.DurationTicks
-		if segOrigEnd > startTicks && segOrigStart < endTicks {
-			redactIdx[i] = true
-			redactedCount++
-			if seg.WallStartMs != nil {
-				ws := *seg.WallStartMs
-				durMS := max(int64(1), int64(float64(seg.DurationTicks)*1e3/ts))
-				we := ws + durMS
-				if minWallStartMs == nil || ws < *minWallStartMs {
-					minWallStartMs = &ws
-				}
-				if maxWallEndMs == nil || we > *maxWallEndMs {
-					maxWallEndMs = &we
-				}
-			}
-		}
-		cursor = segOrigEnd
-	}
-	if redactedCount == 0 {
-		return nil, ErrClipNotFound
-	}
-	if in.Mode == constants.RedactModeBoth && redactedCount >= totalSegs {
-		return nil, ErrRedactAllSegments
-	}
-
-	// Precompute each track's per-segment original StartTicks, WallStartMs, and ClippingPolicy before any segments are excised.
-	origStartsByTrack := map[string][]uint64{}
-	origWallsByTrack := map[string][]*int64{}
-	origPolicyByTrack := map[string][]string{}
-	for tid, tr := range in.OldMeta.Tracks {
-		starts := make([]uint64, len(tr.Segments))
-		walls := make([]*int64, len(tr.Segments))
-		policies := make([]string, len(tr.Segments))
-		var cur uint64
-		for i, seg := range tr.Segments {
-			s := cur
-			if seg.StartTicks != nil {
-				s = *seg.StartTicks
-			}
-			starts[i] = s
-			if seg.WallStartMs != nil {
-				ws := *seg.WallStartMs
-				walls[i] = &ws
-			}
-			policies[i] = seg.ClippingPolicy
-			cur = s + seg.DurationTicks
-		}
-		origStartsByTrack[tid] = starts
-		origWallsByTrack[tid] = walls
-		origPolicyByTrack[tid] = policies
-	}
-
-	var cert, keyPEM []byte
-	var err error
-	if in.Mode != constants.RedactModeBoth {
-		if mm != nil {
-			cert, keyPEM, err = mm.RedactionSigner()
-		} else {
-			cert, keyPEM, err = media.EphemeralRedactionSigner()
-		}
-		if err != nil {
-			return nil, fmt.Errorf("prepare redaction signer: %w", err)
-		}
-	}
-
-	oldContentKey := BlobsPrefix + in.OldBlobCID + ".mp4"
-	contentReader, err := store.Open(ctx, oldContentKey)
-	if err != nil {
-		return nil, fmt.Errorf("open VOD content blob: %w", err)
-	}
-	defer contentReader.Close()
-
-	readSeg := muxl.RunMuxlReadSegments
-	if in.OldMeta.FlatHeaderSize == 0 {
-		readSeg = muxl.RunMuxlReadSegmentsAtFileOffset
-	}
-
-	stagingKey := StagingPrefix + "redact-" + uuid.NewString() + ".mp4"
-	defer func() { _ = store.Delete(ctx, stagingKey) }()
-
-	pr, pw := io.Pipe()
-	hasher := bdasl.NewWriter()
-	counter := &countingWriter{}
-	mb := newFragmentMetafileBuilder(ctx, store)
-
-	staging, err := store.NewWriter(ctx, stagingKey, "video/mp4")
-	if err != nil {
-		return nil, fmt.Errorf("open staging writer: %w", err)
-	}
-	defer staging.Close()
-
-	var survivingIndices []int
-	feedErrCh := make(chan error, 1)
-	go func() {
-		var ferr error
-		for i := 0; i < totalSegs; i++ {
-			if in.Mode == constants.RedactModeBoth && redactIdx[i] {
-				continue
-			}
-			rawGOP, rerr := readSeg(ctx, contentReader, contentReader.Size(), firstTrack.Segments[i].Offset, 1)
-			if rerr != nil {
-				ferr = fmt.Errorf("read GOP %d: %w", i, rerr)
-				break
-			}
-			outGOP := rawGOP
-			if redactIdx[i] {
-				outGOP, rerr = media.RedactCanonicalSegment(ctx, rawGOP, in.Mode, in.RepoDID, cert, keyPEM)
-				if rerr != nil {
-					ferr = fmt.Errorf("redact GOP %d: %w", i, rerr)
-					break
-				}
-			}
-			survivingIndices = append(survivingIndices, i)
-			if _, werr := pw.Write(outGOP); werr != nil {
-				ferr = werr
-				break
-			}
-		}
-		_ = pw.CloseWithError(ferr)
-		feedErrCh <- ferr
-	}()
-
-	tee := io.TeeReader(pr, io.MultiWriter(hasher, counter, staging))
-	eventCh := make(chan *muxl.MuxlEvent, 16)
-	unwrapErrCh := make(chan error, 1)
-	go func() {
-		unwrapErrCh <- muxl.RunMuxlUnwrapEvents(ctx, tee, eventCh)
-		close(eventCh)
-	}()
-
-	var obsErr error
-	for ev := range eventCh {
-		if e := mb.Observe(ev, sortedTrackIDs(ev)); e != nil && obsErr == nil {
-			obsErr = e
-		}
-	}
-	uerr := <-unwrapErrCh
-	ferr := <-feedErrCh
-	if ferr != nil {
-		return nil, ferr
-	}
-	if uerr != nil {
-		return nil, fmt.Errorf("unwrap redacted VOD: %w", uerr)
-	}
-	if obsErr != nil {
-		return nil, fmt.Errorf("build redacted metafile: %w", obsErr)
-	}
-	if err := staging.Complete(); err != nil {
-		return nil, fmt.Errorf("complete redacted staging: %w", err)
-	}
-
-	newCID := hasher.CID()
-	fragSize := counter.load()
-	flatHeader, err := synthFlatHeaderForObjects(ctx, store, []string{stagingKey})
-	if err != nil {
-		return nil, fmt.Errorf("synthesize redacted flat header: %w", err)
-	}
-	blobSize := int64(len(flatHeader)) + fragSize
-	newContentKey := BlobsPrefix + newCID + ".mp4"
-	if err := assembleContentBlob(ctx, store, flatHeader, []string{stagingKey}, newContentKey); err != nil {
-		return nil, fmt.Errorf("assemble redacted content blob: %w", err)
-	}
-
-	newMeta := mb.Finalize(newCID, fragSize)
-	newMeta.FlatHeaderSize = int64(len(flatHeader))
-	newMeta.ClippingPolicy = in.OldMeta.ClippingPolicy
-	newMeta.SourceDID = in.OldMeta.SourceDID
-	newMeta.SourceSigningKey = in.OldMeta.SourceSigningKey
-
-	// Stamp original pre-redaction StartTicks, WallStartMs, ClippingPolicy, and jump-cut Discontinuity flags onto surviving segments.
-	for tid, tr := range newMeta.Tracks {
-		origStarts := origStartsByTrack[tid]
-		origWalls := origWallsByTrack[tid]
-		origPolicies := origPolicyByTrack[tid]
-		if len(origStarts) == 0 || len(tr.Segments) != len(survivingIndices) {
-			continue
-		}
-		for j, origIdx := range survivingIndices {
-			if origIdx < len(origStarts) {
-				st := origStarts[origIdx]
-				tr.Segments[j].StartTicks = &st
-			}
-			if origIdx < len(origWalls) && origWalls[origIdx] != nil {
-				ws := *origWalls[origIdx]
-				tr.Segments[j].WallStartMs = &ws
-			}
-			if origIdx < len(origPolicies) && origPolicies[origIdx] != "" {
-				tr.Segments[j].ClippingPolicy = origPolicies[origIdx]
-			}
-			if j > 0 && survivingIndices[j] > survivingIndices[j-1]+1 {
-				tr.Segments[j].Discontinuity = true
-			}
-		}
-		newMeta.Tracks[tid] = tr
-	}
-
-	populateMetafileFromStore(ctx, store, newCID, newMeta)
-	if err := writeMetafile(ctx, store, newCID, newMeta); err != nil {
-		return nil, fmt.Errorf("write redacted metafile: %w", err)
-	}
-
-	if cli != nil && atproto.ServerCarStore != nil {
-		if err := PublishOrigin(ctx, cli, newCID, blobSize, "video/mp4"); err != nil {
-			return nil, fmt.Errorf("publish redacted origin: %w", err)
-		}
-	}
-	if state != nil {
-		if err := state.IndexOwnMediaOrigin(ctx, newCID, blobSize, "video/mp4"); err != nil {
-			log.Warn(ctx, "redactVOD: failed to index own media.origin", "cid", newCID, "error", err)
-		}
-	}
-
-	probe := metafileToVODResult(newMeta)
-	probeJSON, err := json.Marshal(probe)
-	if err != nil {
-		return nil, fmt.Errorf("marshal redacted probe: %w", err)
-	}
-	result := &RedactVODResult{
-		RedactedSegments: redactedCount,
-		NewBlobCID:       newCID,
-		BlobSize:         blobSize,
-		DurationMS:       probe.DurationMS,
-		ProbeJSON:        string(probeJSON),
-		WallStartMs:      minWallStartMs,
-		WallEndMs:        maxWallEndMs,
-	}
-	var publishedTracks []PublishedTrack
-	var videoURI, videoCID string
-	var updatedVideoPtr *placestream.Video
-	if in.VideoURI != "" {
-		client, err := getUserXRPCClient(ctx, state, in.RepoDID)
-		if err != nil {
-			return nil, fmt.Errorf("get streamer xrpc client: %w", err)
-		}
-		var trackRefs []comatproto.RepoStrongRef
-		if probe.Video != nil {
-			ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, probe.Video.TrackID, "video", in.SigningKey, probe.Video, nil)
-			if err != nil {
-				return nil, err
-			}
-			trackRefs = append(trackRefs, *ref)
-			publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
-		}
-		for i := range probe.Audio {
-			a := &probe.Audio[i]
-			ref, rec, err := publishTrackWithRecord(ctx, client, in.RepoDID, newCID, blobSize, probe.DurationMS, a.TrackID, "audio", in.SigningKey, nil, a)
-			if err != nil {
-				return nil, err
-			}
-			trackRefs = append(trackRefs, *ref)
-			publishedTracks = append(publishedTracks, PublishedTrack{URI: ref.Uri, CID: ref.Cid, Record: rec})
-		}
-
-		updatedVideo := *in.VideoRecord
-		updatedVideo.DurationMs = probe.DurationMS
-		updatedVideo.Source = placestream.Video_Source{
-			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
-				LexiconTypeID: "place.stream.media.defs#sourceTracks",
-				Tracks:        trackRefs,
-			},
-		}
-		if in.Mode != constants.RedactModeAudio {
-			if thumb, terr := generateAndUploadThumbnailAt(ctx, client, store, newCID, -1); terr == nil && thumb != nil {
-				updatedVideo.Thumb = thumb
-			}
-		}
-
-		videoURI, videoCID, err = putVideoRecordWithRkey(ctx, client, in.RepoDID, aturi.RecordKey().String(), &updatedVideo)
-		if err != nil {
-			return nil, err
-		}
-		updatedVideoPtr = &updatedVideo
-	} else if state != nil && in.UploadID != "" {
-		if err := RepointUpload(ctx, state, in.UploadID, in.SigningKey, result); err != nil {
-			return nil, err
-		}
-	}
-
-	// Block direct access to the superseded CID in statedb first, then physically purge the unredacted blob + sidecars.
-	if newCID != in.OldBlobCID {
-		_ = contentReader.Close()
-		if state != nil {
-			if err := state.MarkBlobRedacted(ctx, in.OldBlobCID, in.RepoDID, oldContentKey); err != nil {
-				return nil, fmt.Errorf("record redacted VOD blob %s: %w", in.OldBlobCID, err)
-			}
-		}
-		if err := store.Delete(ctx, oldContentKey); err != nil && !errors.Is(err, blob.ErrNotFound) {
-			return nil, fmt.Errorf("delete superseded VOD blob %s: %w", oldContentKey, err)
-		}
-		if err := store.Delete(ctx, BlobsPrefix+in.OldBlobCID+".json"); err != nil && !errors.Is(err, blob.ErrNotFound) {
-			return nil, fmt.Errorf("delete superseded VOD metafile %s: %w", in.OldBlobCID, err)
-		}
-		if sbKeys, lerr := store.List(ctx, StoryboardPrefix+in.OldBlobCID+"/"); lerr == nil {
-			for _, k := range sbKeys {
-				_ = store.Delete(ctx, k)
-			}
-		}
-	}
-
-	result.VideoURI, result.VideoCID = videoURI, videoCID
-	result.VideoRecord, result.Tracks = updatedVideoPtr, publishedTracks
-	return result, nil
+	return true
 }
 
-func isValidRedactMode(mode string) bool {
-	switch mode {
-	case constants.RedactModeBoth, constants.RedactModeAudio, constants.RedactModeVideo:
-		return true
-	default:
-		return false
+// Recorded redacts the tracks of the streamer's recordings that cover any of
+// [from, to), and updates their records.
+func (r *Redaction) Recorded(ctx context.Context, mm *media.MediaManager, from, to time.Time) error {
+	rows, err := r.State.RecordedTracksInRange(ctx, r.DID, from, to)
+	if err != nil {
+		return err
 	}
+	for len(rows) > 0 {
+		session := rows[0].Session
+		n := slices.IndexFunc(rows, func(row *statedb.RecordedTrack) bool { return row.Session != session })
+		if n < 0 {
+			n = len(rows)
+		}
+		if err := r.session(ctx, mm, session, rows[0].EndedAt != nil); err != nil {
+			return fmt.Errorf("redact recording %s: %w", session, err)
+		}
+		rows = rows[n:]
+	}
+	return nil
+}
+
+func (r *Redaction) session(ctx context.Context, mm *media.MediaManager, session string, ended bool) error {
+	rows, err := r.State.RecordedTracksForSession(ctx, session)
+	if err != nil {
+		return err
+	}
+	if !ended {
+		// The recording's objects are redacted already; read the tracks again
+		// from them. The session making it notices, and does the same.
+		live := &LiveTracks{Recordings: r.Recordings, did: r.DID, session: session}
+		if err := live.reload(ctx, rows); err != nil {
+			return err
+		}
+		return r.publish(ctx, r.DID, live.rows())
+	}
+	kept := rows[:0]
+	for _, row := range rows {
+		tracks, err := r.Blob(ctx, mm, row.CID)
+		if err != nil {
+			return err
+		}
+		if len(tracks) == 0 {
+			if err := r.unpublish(ctx, row); err != nil {
+				return err
+			}
+			continue
+		}
+		if tracks[0].CID != row.CID {
+			var desc recordedTrack
+			if err := json.Unmarshal([]byte(row.Track), &desc); err != nil {
+				return err
+			}
+			desc.Blob = inherit(tracks[0], desc.Blob)
+			data, err := json.Marshal(desc)
+			if err != nil {
+				return err
+			}
+			row.CID, row.Track = tracks[0].CID, string(data)
+		}
+		kept = append(kept, row)
+	}
+	// Older versions of the tracks are made of the recording's objects.
+	if err := r.State.DeleteRecordedTrackParts(ctx, session); err != nil {
+		return err
+	}
+	if err := r.State.SaveRecordedTracks(ctx, kept, nil); err != nil {
+		return err
+	}
+	return r.publish(ctx, r.DID, kept)
+}
+
+// Blob redacts a stored blob and returns the tracks that replace it: none when
+// all of it was cut out, and the blob's own when nothing was hit. The old blob
+// is left for Purge, once no record names it.
+func (r *Redaction) Blob(ctx context.Context, mm *media.MediaManager, cid string) ([]TrackBlob, error) {
+	if done, ok := r.Replaced[cid]; ok {
+		return done.Tracks, nil
+	}
+	fresh := r.fresh[cid]
+	meta, err := readMetafile(ctx, r.Store, cid)
+	if err != nil {
+		return nil, err
+	}
+	same := make([]TrackBlob, 0, len(meta.Tracks))
+	for _, id := range sortTrackIDs(slices.Collect(maps.Keys(meta.Tracks))) {
+		n, _ := parseTrackID(id)
+		t := trackBlob(n, cid, meta.BlobSize, meta.Tracks[id])
+		t.DurationMS = metafileTrackDurationMS(meta.Tracks[id])
+		same = append(same, t)
+	}
+	if fresh || !slices.ContainsFunc(same, func(t TrackBlob) bool { return r.touches(t.Type) }) {
+		return same, nil
+	}
+	spans := gopSpans(meta)
+	hits := make([]bool, len(spans))
+	var done Replacement
+	n := 0
+	for i, s := range spans {
+		if hits[i] = r.Hit(s.seg, s.startMS, s.endMS); !hits[i] {
+			continue
+		}
+		if n == 0 {
+			done.StartMS = s.startMS
+		}
+		done.EndMS = s.endMS
+		n++
+	}
+	if n == 0 {
+		return same, nil
+	}
+	r.Segments = max(r.Segments, n)
+	if r.Mode != constants.RedactModeBoth || n < len(spans) {
+		if err := r.signer(mm); err != nil {
+			return nil, err
+		}
+		if done.Tracks, err = r.rewrite(ctx, meta, spans, hits); err != nil {
+			return nil, err
+		}
+	}
+	if r.Replaced == nil {
+		r.Replaced, r.fresh = map[string]Replacement{}, map[string]bool{}
+	}
+	r.Replaced[cid] = done
+	for _, t := range done.Tracks {
+		r.fresh[t.CID] = true
+	}
+	return done.Tracks, nil
+}
+
+// gopSpan is one GoP of a blob: the bytes from its lowest track's segment to
+// the next, and when it starts and ends.
+type gopSpan struct {
+	off, size      int64
+	seg            MetafileSegment
+	startMS, endMS int64
+	exact          bool // startMS isn't rounded down
+}
+
+func gopSpans(meta *Metafile) []gopSpan {
+	ids := sortTrackIDs(slices.Collect(maps.Keys(meta.Tracks)))
+	first, timing := meta.Tracks[ids[0]], meta.Tracks[ids[0]]
+	for _, id := range ids {
+		if t := meta.Tracks[id]; t.Type == "video" && len(t.Segments) == len(first.Segments) {
+			timing = t
+			break
+		}
+	}
+	spans := make([]gopSpan, len(first.Segments))
+	end := meta.FlatHeaderSize
+	for _, t := range meta.Tracks {
+		for _, seg := range t.Segments {
+			end = max(end, meta.FlatHeaderSize+seg.Offset+seg.Size)
+		}
+	}
+	for i := len(spans) - 1; i >= 0; i-- {
+		off := meta.FlatHeaderSize + first.Segments[i].Offset
+		spans[i] = gopSpan{off: off, size: end - off, seg: timing.Segments[i]}
+		end = off
+	}
+	var at uint64
+	for i, seg := range timing.Segments {
+		start := at
+		if seg.StartTicks != nil {
+			start = *seg.StartTicks
+		}
+		spans[i].startMS, spans[i].endMS = ticksMS(start, timing.Timescale), ticksMS(start+seg.DurationTicks, timing.Timescale)
+		spans[i].exact = start*1000%uint64(max(timing.Timescale, 1)) == 0
+		at += seg.DurationTicks
+	}
+	return spans
+}
+
+func (r *Redaction) rewrite(ctx context.Context, meta *Metafile, spans []gopSpan, hits []bool) ([]TrackBlob, error) {
+	src, err := r.Store.Open(ctx, BlobsPrefix+meta.BlobCID+".mp4")
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", meta.BlobCID, err)
+	}
+	defer src.Close()
+	// Metafiles used not to say when each segment decodes.
+	for _, t := range meta.Tracks {
+		for i := range t.Segments {
+			if seg := &t.Segments[i]; !seg.DecodeTimeKnown {
+				seg.FirstDecodeTicks, seg.DecodeTimeKnown = livehls.ReadFirstTFDT(src, meta.FlatHeaderSize+seg.Offset, seg.Size)
+			}
+		}
+	}
+	split := newTrackSplitter(ctx, r.Store, StagingPrefix+"redact-"+uuid.NewString())
+	defer split.Close()
+	for id, t := range meta.Tracks {
+		if len(t.Segments) > 0 {
+			base := t.Segments[0].FirstDecodeTicks
+			if s := t.Segments[0].StartTicks; s != nil {
+				base -= *s
+			}
+			split.meta.startTimeline(id, base)
+		}
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() {
+		pw.CloseWithError(func() error {
+			for i, s := range spans {
+				if hits[i] && r.Mode == constants.RedactModeBoth {
+					continue
+				}
+				data := make([]byte, s.size)
+				if _, err := src.ReadAt(data, s.off); err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				if hits[i] {
+					if data, err = media.RedactCanonicalSegment(ctx, data, r.Mode, r.DID, r.cert, r.key); err != nil {
+						return err
+					}
+				}
+				if _, err := pw.Write(data); err != nil {
+					return err
+				}
+			}
+			return nil
+		}())
+	}()
+	if err := unwrapEach(ctx, pr, split.Observe); err != nil {
+		return nil, err
+	}
+	if len(split.writers) == 0 {
+		return nil, nil
+	}
+	tracks, err := split.Finish(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range tracks {
+		if err := carryOver(ctx, r.Store, meta, &tracks[i]); err != nil {
+			return nil, err
+		}
+	}
+	return tracks, nil
+}
+
+// carryOver copies to a redacted track's metafile what its bytes alone don't
+// say, from the segments it still has of the original.
+func carryOver(ctx context.Context, store blob.Store, old *Metafile, t *TrackBlob) error {
+	meta, err := readMetafile(ctx, store, t.CID)
+	if err != nil {
+		return err
+	}
+	id := trackIDString(t.ID)
+	was, track := old.Tracks[id], meta.Tracks[id]
+	starts := make([]uint64, len(was.Segments))
+	var at uint64
+	for i, seg := range was.Segments {
+		if starts[i] = at; seg.StartTicks != nil {
+			starts[i] = *seg.StartTicks
+		}
+		at += seg.DurationTicks
+	}
+	next := 0 // the first segment of the original not passed yet
+	var cut time.Duration
+	var played, start, end uint64
+	for i := range track.Segments {
+		seg := &track.Segments[i]
+		match := next
+		for match < len(was.Segments) && was.Segments[match].FirstDecodeTicks != seg.FirstDecodeTicks {
+			match++
+		}
+		switch {
+		case match < len(was.Segments):
+			for ; next < match; next++ {
+				cut += captionTicks(was.Segments[next].DurationTicks, max(was.Timescale, 1))
+			}
+			from := was.Segments[match]
+			next++
+			start, seg.WallStartMs = starts[match], from.WallStartMs
+			if from.CaptionReferenceScale != 0 {
+				seg.CaptionReferenceTicks, seg.CaptionReferenceScale = from.CaptionReferenceTicks, from.CaptionReferenceScale
+				seg.CaptionOffsetNanos = from.CaptionOffsetNanos - int64(cut)
+			}
+		case i > 0:
+			// A silent or black segment can come out in several pieces.
+			start = end
+			if prev := track.Segments[i-1]; prev.WallStartMs != 0 {
+				seg.WallStartMs = prev.WallStartMs + ticksMS(prev.DurationTicks, track.Timescale)
+			}
+		}
+		if seg.StartTicks = nil; start != played {
+			place := start
+			seg.StartTicks = &place
+			seg.Discontinuity = seg.Discontinuity || (i > 0 && start > end+seg.DurationTicks/4+1)
+		}
+		played += seg.DurationTicks
+		end = start + seg.DurationTicks
+	}
+	meta.Tracks[id] = track
+	if meta.SourceDID == "" {
+		meta.SourceDID, meta.SourceSigningKey = old.SourceDID, old.SourceSigningKey
+	}
+	return writeMetafile(ctx, store, t.CID, meta)
+}
+
+// Purge deletes the blobs the redaction replaced, and what was made from them.
+func (r *Redaction) Purge(ctx context.Context) error {
+	for cid := range r.Replaced {
+		keys := []string{BlobsPrefix + cid + ".mp4", BlobsPrefix + cid + ".json"}
+		boards, err := r.Store.List(ctx, StoryboardPrefix+cid+"/")
+		if err != nil {
+			return fmt.Errorf("list storyboards of %s: %w", cid, err)
+		}
+		for _, key := range append(keys, boards...) {
+			if err := r.Store.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+				return fmt.Errorf("delete %s: %w", key, err)
+			}
+		}
+	}
+	return nil
 }

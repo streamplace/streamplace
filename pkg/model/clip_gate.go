@@ -54,6 +54,13 @@ func (m *DBModel) GetUserClipGates(ctx context.Context, userDID string) ([]*Clip
 	return gates, nil
 }
 
+// HasClipGates reports whether any of the accounts has hidden a clip.
+func (m *DBModel) HasClipGates(ctx context.Context, repoDIDs []string) (bool, error) {
+	var count int64
+	err := m.DB.WithContext(ctx).Model(&ClipGate{}).Where("repo_did IN ?", repoDIDs).Limit(1).Count(&count).Error
+	return count > 0, err
+}
+
 // HasClipGateForURI reports whether any place.stream.clip.gate record targets clipURI.
 func (m *DBModel) HasClipGateForURI(ctx context.Context, clipURI string) (bool, error) {
 	if clipURI == "" {

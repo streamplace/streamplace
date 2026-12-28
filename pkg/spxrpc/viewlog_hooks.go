@@ -40,7 +40,8 @@ func (s *Server) logManifestRequest(c echo.Context, uri, sid, track, kind string
 // aggregator joins CID → place.stream.video.AT-URI via the MediaTrack
 // index (one row per (track, blob)); we log raw CID + owner here so
 // the handler doesn't pay a DB roundtrip on the hot path.
-func (s *Server) logSegmentRequest(c echo.Context, cid, ownerDID, sid string, rangeStart, rangeEnd int64) {
+// starter marks media inlined in a page rather than requested by a player.
+func (s *Server) logSegmentRequest(c echo.Context, cid, ownerDID, sid string, rangeStart, rangeEnd int64, starter bool) {
 	if s.viewLog == nil {
 		return
 	}
@@ -60,5 +61,6 @@ func (s *Server) logSegmentRequest(c echo.Context, cid, ownerDID, sid string, ra
 		OwnerDID:   ownerDID,
 		RangeStart: rangeStart,
 		RangeEnd:   rangeEnd,
+		Starter:    starter,
 	})
 }

@@ -1,10 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { loginThroughPds } from "./login";
 import { expectPlaying } from "./playback";
 
 const HTTPS_URL = process.env.SERVER_HTTPS_URL;
 const VIDEO_URI = process.env.VIDEO_URI!;
 const ACCOUNT_HANDLE = process.env.ACCOUNT_HANDLE!;
+const DID = process.env.ACCOUNT_DID!;
+const STREAM_KEY = process.env.STREAM_KEY!;
+const CLIPPING_OFF = "Off";
+const CLIPPING_ON = "Everyone";
 
 const videoPath = () =>
   VIDEO_URI.replace(
@@ -26,19 +30,97 @@ function parseSeconds(label: string): number {
   return parts[0] ?? 0;
 }
 
+async function listRecords(page: Page, collection: string) {
+  const response = await page.request.get(
+    `${process.env.PDS_HTTP_URL}/xrpc/com.atproto.repo.listRecords`,
+    { params: { repo: DID, collection, limit: 100 } },
+  );
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()).records as Array<{
+    uri: string;
+    cid: string;
+    value: any;
+  }>;
+}
+
+async function setDistribution(
+  page: Page,
+  { dvr, clipping }: { dvr: boolean; clipping: string },
+) {
+  await page.goto(`${HTTPS_URL}/live`);
+  await page.getByText("Metadata", { exact: true }).first().click();
+  await page.getByText("Distribution", { exact: true }).first().click();
+  const toggle = page
+    .getByTestId("content-metadata-dvr-enabled")
+    .getByText("Allow live DVR & rewind");
+  const windowTabs = page.getByTestId("content-metadata-dvr-window");
+  const policyTabs = page.getByTestId("content-metadata-clipping-policy");
+  await expect(toggle).toBeVisible({ timeout: 30_000 });
+  await expect(async () => {
+    if ((await windowTabs.isVisible()) !== dvr) await toggle.click();
+    await expect(windowTabs).toBeVisible({ visible: dvr, timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
+  if (dvr) await windowTabs.getByText("Full stream", { exact: true }).click();
+  await policyTabs.getByText(clipping, { exact: true }).click();
+  await page
+    .getByText(/^(Save|Update) Metadata$/)
+    .first()
+    .click();
+  await expect(
+    page.getByText("Your settings have been saved successfully").first(),
+  ).toBeVisible({ timeout: 15_000 });
+}
+
+// Captions a phrase on the running stream, and waits for the transcript in the
+// streamer's repo to have it.
+async function publishCaption(page: Page, text: string) {
+  const now = Date.now();
+  const response = await page.request.post(
+    `${HTTPS_URL}/xrpc/place.stream.caption.pushCaptions`,
+    {
+      headers: { Authorization: `Bearer ${STREAM_KEY}` },
+      ignoreHTTPSErrors: true,
+      data: {
+        streamer: DID,
+        language: "en",
+        source: "human",
+        cues: [
+          {
+            id: `dvr-${now}`,
+            startTime: new Date(now).toISOString(),
+            endTime: new Date(now + 3000).toISOString(),
+            text,
+            final: true,
+          },
+        ],
+      },
+    },
+  );
+  expect(response.ok(), await response.text()).toBe(true);
+  await expect
+    .poll(() => transcribed(page, text), { timeout: 90_000 })
+    .toBe(true);
+}
+
+const transcribed = async (page: Page, text: string) =>
+  (await listRecords(page, "ing.dasl.taml.chunk")).some((r) =>
+    r.value.text.includes(text),
+  );
+
 test.describe("live DVR and media redaction", () => {
   test.skip(
     !HTTPS_URL || Boolean(process.env.E2E_UPSTREAM_STATION),
     "requires standalone HTTPS OAuth harness",
   );
 
-  test("seeks backward on a running livestream via DVR, jumps back to live, and enforces DVR enable/window settings", async ({
+  test("seeks backward on a running livestream via DVR, jumps back to live, and hides the seekbar with DVR off", async ({
     page,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(240_000);
     await loginThroughPds(page);
 
     await page.setViewportSize({ width: 1440, height: 900 });
+    await setDistribution(page, { dvr: true, clipping: CLIPPING_ON });
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
     await expectPlaying(page);
 
@@ -84,67 +166,60 @@ test.describe("live DVR and media redaction", () => {
     await expect(liveBadge).toBeHidden({ timeout: 15_000 });
     await expectPlaying(page);
 
-    // Configure DVR window (5m) and then disable DVR in Content Metadata -> Distribution; verify both DVR seekbar and live Clip button hide.
-    await page.goto(`${HTTPS_URL}/live`);
-    await page.getByText("Metadata", { exact: true }).first().click();
-    await page.getByText("Distribution", { exact: true }).first().click();
+    // The stream's tracks and transcript are in the streamer's repo, and grow.
+    const trackSizes = async () =>
+      new Map(
+        (await listRecords(page, "ing.dasl.muxl.track")).map((r) => [
+          r.uri,
+          r.value.content.size as number,
+        ]),
+      );
+    let before = await trackSizes();
+    await expect
+      .poll(
+        async () => {
+          const now = await trackSizes();
+          const grew = [...now].some(
+            ([uri, size]) => before.has(uri) && size > before.get(uri)!,
+          );
+          before = now;
+          return grew;
+        },
+        { timeout: 120_000, intervals: [5000] },
+      )
+      .toBe(true);
+    await publishCaption(page, `Rewind words ${Date.now()}`);
+    const trackUris = [...before.keys()];
+    await expect
+      .poll(async () =>
+        (await listRecords(page, "ing.dasl.taml.transcript")).some((r) =>
+          trackUris.includes(r.value.media?.audio?.uri),
+        ),
+      )
+      .toBe(true);
 
-    const dvrCheckbox = page.getByTestId("content-metadata-dvr-enabled");
-    const dvrToggle = dvrCheckbox.getByText("Allow live DVR & rewind");
-    const dvrWindowTabs = page.getByTestId("content-metadata-dvr-window");
-    await expect(dvrToggle).toBeVisible({ timeout: 30_000 });
-    await expect(dvrWindowTabs).toBeVisible();
-    await dvrWindowTabs.getByText("5m", { exact: true }).click();
-    await dvrToggle.click();
-    await expect(dvrWindowTabs).toBeHidden();
-
-    await page
-      .getByText(/^(Save|Update) Metadata$/)
-      .first()
-      .click();
-    await expect(
-      page.getByText("Your settings have been saved successfully").first(),
-    ).toBeVisible({ timeout: 15_000 });
-
+    // Turning DVR off takes away the seekbar, and leaves clipping alone.
+    await setDistribution(page, { dvr: false, clipping: CLIPPING_ON });
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
     await expectPlaying(page);
-    await expect(page.getByTestId("live-clip-button").first()).toBeHidden({
-      timeout: 25_000,
+    await expect(page.getByTestId("live-clip-button").first()).toBeVisible({
+      timeout: 30_000,
     });
     await surface.hover();
     await expect(
       page.getByLabel("Live DVR position", { exact: true }),
     ).toBeHidden({ timeout: 15_000 });
-
-    // Restore DVR enabled + Full stream + Everyone clipping policy.
-    await page.goto(`${HTTPS_URL}/live`);
-    await page.getByText("Metadata", { exact: true }).first().click();
-    await page.getByText("Distribution", { exact: true }).first().click();
-    await expect(dvrToggle).toBeVisible({ timeout: 30_000 });
-    await dvrToggle.click();
-    await expect(dvrWindowTabs).toBeVisible();
-    await dvrWindowTabs.getByText("Full stream", { exact: true }).click();
-    await page
-      .getByTestId("content-metadata-clipping-policy")
-      .getByText("Everyone", { exact: true })
-      .click();
-    await page
-      .getByText(/^(Save|Update) Metadata$/)
-      .first()
-      .click();
-    await expect(
-      page.getByText("Your settings have been saved successfully").first(),
-    ).toBeVisible({ timeout: 15_000 });
   });
 
   test("preserves livestream clips across livestream record updates and ripples live + VOD media redaction out to clips", async ({
     page,
   }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(360_000);
     await loginThroughPds(page);
     await page.setViewportSize({ width: 1440, height: 900 });
+    await setDistribution(page, { dvr: true, clipping: CLIPPING_ON });
 
-    // 1. Publish a #sourceLivestream clip, update livestream metadata, and confirm the clip stays playable.
+    // 1. Publish a clip of the stream's own tracks, then redact the stream, and confirm the clip stays playable.
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
     await expectPlaying(page);
 
@@ -177,6 +252,21 @@ test.describe("live DVR and media redaction", () => {
     });
     await expectPlaying(page);
     const liveClipUrl = page.url();
+    const clip = (await listRecords(page, "place.stream.video")).find(
+      (r) => r.value.title === chapterClipTitle,
+    )!;
+    expect(clip.value.isClip).toBe(true);
+    expect(clip.value.source.$type).toBe(
+      "place.stream.media.defs#sourceTracksClip",
+    );
+    const streamTracks = (await listRecords(page, "ing.dasl.muxl.track")).map(
+      (r) => r.uri,
+    );
+    for (const { uri } of clip.value.source.tracks)
+      expect(streamTracks).toContain(uri);
+
+    const secret = `Secret words ${Date.now()}`;
+    await publishCaption(page, secret);
 
     // Redact audio on the running livestream via the live Redact modal.
     await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
@@ -200,6 +290,7 @@ test.describe("live DVR and media redaction", () => {
       .getByTestId("redact-mode-tabs")
       .getByText("Audio only", { exact: true })
       .click();
+    await page.getByTestId("clip-preset-full").click();
     // Clicking inside the redaction modal body/trimmer must not dismiss the modal,
     // and Cancel + Redact range buttons must sit side-by-side (width="min", not full-width).
     await page.getByTestId("clip-trimmer-track").click();
@@ -227,9 +318,19 @@ test.describe("live DVR and media redaction", () => {
     });
     await page.getByTestId("redact-done-button").click();
 
-    // Confirm our #sourceLivestream clip still plays cleanly after live audio redaction.
+    // The redaction reaches the transcript, and the clip still plays.
+    await expect
+      .poll(() => transcribed(page, secret), { timeout: 60_000 })
+      .toBe(false);
     await page.goto(liveClipUrl);
     await expectPlaying(page);
+
+    // Clipping can be off while DVR is on.
+    await setDistribution(page, { dvr: true, clipping: CLIPPING_OFF });
+    await page.goto(`${HTTPS_URL}/${ACCOUNT_HANDLE}`);
+    await expectPlaying(page);
+    await expect(page.getByTestId("live-clip-button")).toHaveCount(0);
+    await setDistribution(page, { dvr: false, clipping: CLIPPING_ON });
 
     // 2. VOD Redaction ("Video + Audio" jump-cut) near the tail of VIDEO_URI ripples out to clips:
     //    a clip wholly inside the redacted window becomes 404, while a clip AFTER the cut keeps its timestamps and plays!

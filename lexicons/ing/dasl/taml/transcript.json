@@ -1,0 +1,135 @@
+{
+  "lexicon": 1,
+  "id": "ing.dasl.taml.transcript",
+  "description": "TAML 0.21 (draft release candidate, 22 December 2026), with the audio named by a plain strongRef instead of a pin. Provisional copy until DASL publishes the lexicons.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One version of a transcript in one language, listing its chunks. A finished version is never changed: a correction is a new record whose derivedFrom names the version it corrects. The transcript of a stream that is still live is one version, rewritten as it grows.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["media", "language", "chunks", "createdAt"],
+        "properties": {
+          "media": {
+            "type": "union",
+            "refs": ["#hostedMedia", "#fileMedia"],
+            "description": "What the transcript is of."
+          },
+          "originMs": {
+            "type": "integer",
+            "description": "The point on the media's timeline that a chunk's startMs 0 refers to. Default 0."
+          },
+          "language": {
+            "type": "string",
+            "format": "language",
+            "description": "BCP 47 language of the text."
+          },
+          "speakers": {
+            "type": "array",
+            "items": { "type": "ref", "ref": "#speaker" },
+            "description": "The speakers that speaker facets refer to."
+          },
+          "provenance": { "type": "ref", "ref": "#provenance" },
+          "chunks": {
+            "type": "array",
+            "items": { "type": "ref", "ref": "com.atproto.repo.strongRef" },
+            "description": "The chunk records in time order."
+          },
+          "derivedFrom": {
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef",
+            "description": "The earlier version, in the same language, this one was made from."
+          },
+          "translatedFrom": {
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef",
+            "description": "The version in the original language that this translation follows."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    },
+    "hostedMedia": {
+      "type": "object",
+      "description": "Media that a host has a record for.",
+      "required": ["record"],
+      "properties": {
+        "record": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "The host's record for the recording. The DID it begins with is the recording's owner."
+        },
+        "audio": {
+          "type": "ref",
+          "ref": "com.atproto.repo.strongRef",
+          "description": "The host's record for the audio track the timings were measured against, such as an ing.dasl.muxl.track. Its CID changes when the audio does. Absent when the track has no record."
+        }
+      }
+    },
+    "fileMedia": {
+      "type": "object",
+      "description": "Media with no host record, such as a local recording.",
+      "required": ["cid", "mimeType", "size"],
+      "properties": {
+        "cid": {
+          "type": "string",
+          "format": "cid",
+          "description": "BLAKE3 (BDASL) CID of the file's bytes."
+        },
+        "mimeType": { "type": "string" },
+        "size": { "type": "integer" },
+        "url": { "type": "string", "format": "uri" }
+      }
+    },
+    "speaker": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "did": { "type": "string", "format": "did" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "description": "How the transcript was made.",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "description": "The transcription engine and its version."
+        },
+        "timingResolutionMs": { "type": "integer" },
+        "alignment": {
+          "type": "string",
+          "knownValues": ["forced", "estimated"]
+        },
+        "timingGranularity": {
+          "type": "string",
+          "knownValues": ["word", "sentence", "paragraph"],
+          "description": "How fine the timings really are. Default word."
+        },
+        "method": {
+          "type": "string",
+          "knownValues": ["automatic", "corrected", "manual"]
+        },
+        "corrector": { "type": "string", "format": "did" },
+        "correctedAt": { "type": "string", "format": "datetime" },
+        "producer": { "type": "ref", "ref": "#producer" },
+        "live": {
+          "type": "boolean",
+          "description": "True for a transcript made during a live stream."
+        }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "description": "The app or service that wrote the record.",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "did": { "type": "string", "format": "did" }
+      }
+    }
+  }
+}

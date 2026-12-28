@@ -78,7 +78,7 @@ func (t *MediaCreateClip_Output) UnmarshalCBOR(r io.Reader) error {
 
 // MediaCreateClip calls the XRPC method "place.stream.media.createClip".
 //
-// Publish a clip as a place.stream.video record in the authenticated user's repository. Accepts either a VOD/clip source (`video` + `startMs` + `endMs`, creating a zero-copy `sourceClip` record and flattening clips of clips to the root `sourceTracks` video) or a livestream source (`streamer` + `start` + `end`, assembling the published MUXL segments in range with their C2PA signatures intact).
+// Publish a clip as a place.stream.video record in the authenticated user's repository. Accepts either a VOD/clip source (`video` + `startMs` + `endMs`, creating a zero-copy `sourceClip` record and flattening clips of clips to the root `sourceTracks` video) or a livestream source (`streamer` + `start` + `end`, whose segments in range, S2PA signatures intact, become ing.dasl.muxl.track records in the streamer's repository covering just the clip, with ing.dasl.taml.transcript records of its captions; with DVR on, the clip instead refers to the stream's own track records).
 func MediaCreateClip(ctx context.Context, c glex.LexClient, input *MediaCreateClip_Input) (*MediaCreateClip_Output, error) {
 	var out MediaCreateClip_Output
 

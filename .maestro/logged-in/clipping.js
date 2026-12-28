@@ -46,14 +46,17 @@ if (!liveClip) {
 }
 if (
   !liveClip.value.source ||
-  liveClip.value.source.$type !== "place.stream.media.defs#sourceLivestream" ||
-  liveClip.value.source.streamer !== ACCOUNT_DID ||
-  !liveClip.value.source.start ||
-  !liveClip.value.source.end
+  liveClip.value.source.$type !== "place.stream.media.defs#sourceTracks" ||
+  liveClip.value.source.tracks.length < 2
 ) {
   throw new Error(
-    `live clip expected #sourceLivestream reference, got: ${JSON.stringify(liveClip.value.source)}`,
+    `live clip expected tracks of its own, got: ${JSON.stringify(liveClip.value.source)}`,
   );
+}
+for (const track of liveClip.value.source.tracks) {
+  if (track.uri.indexOf(`at://${ACCOUNT_DID}/ing.dasl.muxl.track/`) !== 0) {
+    throw new Error(`live clip track is not the streamer's: ${track.uri}`);
+  }
 }
 
 // Verify place.stream.clip.gate record was written in the streamer's repo.

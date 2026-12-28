@@ -3,6 +3,7 @@ package statedb
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // IndexOwnMediaOrigin records in the local index that this node holds the given
@@ -20,13 +21,32 @@ import (
 // holds a *StatefulDB — so this is the seam that reaches the index without
 // widening that dependency.
 func (state *StatefulDB) IndexOwnMediaOrigin(ctx context.Context, blobCID string, size int64, mimeType string) error {
+	return state.IndexOwnMediaOriginAt(ctx, blobCID, blobCID, size, mimeType)
+}
+
+// IndexOwnMediaOriginAt is IndexOwnMediaOrigin for an origin record whose key
+// isn't its blob's CID: one that follows a track as its content changes.
+func (state *StatefulDB) IndexOwnMediaOriginAt(ctx context.Context, rkey, blobCID string, size int64, mimeType string) error {
 	if state.model == nil {
 		// Standalone/microservice deployments run without an index; the
 		// firehose path on the indexing node is then the only writer.
 		return nil
 	}
-	if err := state.model.UpsertOwnMediaOrigin(ctx, state.CLI.ServerDID(), blobCID, size, mimeType); err != nil {
+	if err := state.model.UpsertOwnMediaOriginAt(ctx, state.CLI.ServerDID(), rkey, blobCID, size, mimeType); err != nil {
 		return fmt.Errorf("index own media origin: %w", err)
 	}
 	return nil
+}
+
+// OwnMediaOriginKey is the key of this node's origin record of a blob: the CID
+// itself, unless the record used to name other content.
+func (state *StatefulDB) OwnMediaOriginKey(ctx context.Context, blobCID string) (string, error) {
+	if state.model == nil {
+		return blobCID, nil
+	}
+	uri, err := state.model.OwnMediaOriginURI(ctx, state.CLI.ServerDID(), blobCID)
+	if err != nil || uri == "" {
+		return blobCID, err
+	}
+	return uri[strings.LastIndexByte(uri, '/')+1:], nil
 }

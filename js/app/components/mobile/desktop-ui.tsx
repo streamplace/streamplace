@@ -7,6 +7,7 @@ import {
   useOffline,
   usePlayerDimensions,
   usePlayerStore,
+  useToggleCaptions,
   View,
   zero,
 } from "@streamplace/components";
@@ -175,6 +176,13 @@ export function DesktopUi({
     };
   }, [resetFadeTimer]);
 
+  // Captions rise above the bottom bar while it shows.
+  const setShowControls = usePlayerStore((state) => state.setShowControls);
+  useEffect(() => {
+    setShowControls(isControlsVisible);
+    return () => setShowControls(false);
+  }, [isControlsVisible, setShowControls]);
+
   const animatedFadeStyle = useAnimatedStyle(() => ({
     opacity: fadeOpacity.value,
   }));
@@ -226,26 +234,29 @@ export function DesktopUi({
     };
   }, [videoRef]);
 
-  // Keyboard shortcuts (F for fullscreen)
+  // Keyboard shortcuts (F for fullscreen, C for captions)
+  const toggleCaptions = useToggleCaptions();
   useEffect(() => {
     if (Platform.OS !== "web") return;
 
     function handleKeyDown(e: KeyboardEvent) {
       keyboardInput.current = true;
       if (controlsFocused) resetFadeTimer();
-      if (e.key === "f" || e.key === "F") {
-        // are we in an input/textarea or contenteditable element?
-        const activeEl = document.activeElement;
-        const isInput =
-          activeEl &&
-          (activeEl.tagName === "INPUT" ||
-            activeEl.tagName === "TEXTAREA" ||
-            (activeEl as HTMLElement).isContentEditable);
-        if (isInput) return;
-        e.preventDefault();
-        toggleFullscreen();
-        resetFadeTimer();
-      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== "f" && key !== "c") return;
+      // are we in an input/textarea or contenteditable element?
+      const activeEl = document.activeElement;
+      const isInput =
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          (activeEl as HTMLElement).isContentEditable);
+      if (isInput) return;
+      e.preventDefault();
+      if (key === "f") toggleFullscreen();
+      else toggleCaptions();
+      resetFadeTimer();
     }
 
     document.addEventListener("keydown", handleKeyDown);
@@ -253,7 +264,7 @@ export function DesktopUi({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [toggleFullscreen, controlsFocused, resetFadeTimer]);
+  }, [toggleFullscreen, toggleCaptions, controlsFocused, resetFadeTimer]);
 
   const handlePip = useCallback(() => {
     if (pipAction) pipAction();

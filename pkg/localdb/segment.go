@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/aqtime"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -101,6 +102,27 @@ type DistributionPolicy struct {
 	ClippingPolicy     *string `json:"clippingPolicy,omitempty"`
 	DVREnabled         *bool   `json:"dvrEnabled,omitempty"`
 	DVRWindowSeconds   *int64  `json:"dvrWindowSeconds,omitempty"`
+}
+
+// DVR is whether viewers may rewind the stream, and how many seconds back: zero
+// or less for all of it. A nil policy, or an undeclared one, is the default.
+func (d *DistributionPolicy) DVR() (enabled bool, windowSeconds int64) {
+	enabled, windowSeconds = constants.DefaultDVREnabled, constants.DefaultDVRWindowSeconds
+	if d != nil && d.DVREnabled != nil {
+		enabled = *d.DVREnabled
+	}
+	if d != nil && d.DVRWindowSeconds != nil {
+		windowSeconds = *d.DVRWindowSeconds
+	}
+	return enabled, windowSeconds
+}
+
+// KeepsRecords is whether the stream's tracks and transcripts are published
+// while it is live. With a limited window they aren't: the records would name
+// content the streamer wants gone.
+func (d *DistributionPolicy) KeepsRecords() bool {
+	enabled, window := d.DVR()
+	return enabled && window <= 0
 }
 
 // Scan scan value into DistributionPolicy, implements sql.Scanner interface

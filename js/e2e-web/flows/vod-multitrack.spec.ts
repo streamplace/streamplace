@@ -1,6 +1,5 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { uploadFixture } from "./upload-fixture";
 
@@ -24,10 +23,7 @@ type Stream = {
   sample_rate?: string;
 };
 
-function probe(
-  file: string,
-  trackId?: string,
-): {
+function probe(input: string): {
   streams: Stream[];
   packets: { stream_index: number; data_hash: string }[];
 } {
@@ -35,25 +31,25 @@ function probe(
     execFileSync("ffprobe", [
       "-v",
       "error",
-      ...(trackId ? ["-select_streams", `i:${trackId}`] : []),
       "-show_entries",
       "stream=index,codec_type,codec_name,channels,sample_rate:packet=stream_index,data_hash",
       "-show_data_hash",
       "sha256",
       "-of",
       "json",
-      file,
+      input,
     ]).toString(),
   );
 }
 
-test("draft publication retains each imported AV1/AAC track", async ({
+test("draft publication gives each imported AV1/AAC track its own record and blob", async ({
   page,
   request,
-}, testInfo) => {
+}) => {
   test.setTimeout(4 * 60_000);
   if (!pds || !repo) throw new Error("expected local PDS and account DID");
   const watchPath = await uploadFixture(page, fixture);
+  const rkey = watchPath.split("/").pop()!;
   const getRecord = async (collection: string, rkey: string) => {
     const url = `${pds}/xrpc/com.atproto.repo.getRecord`;
     const response = await request.get(url, {
@@ -62,73 +58,88 @@ test("draft publication retains each imported AV1/AAC track", async ({
     expect(response.ok(), await response.text()).toBe(true);
     return response.json();
   };
-  const video = await getRecord(
-    "place.stream.video",
-    watchPath.split("/").pop()!,
-  );
+  const video = await getRecord("place.stream.video", rkey);
   const refs: { uri: string; cid: string }[] = video.value.source.tracks;
   expect(refs).toHaveLength(13);
   const tracks = await Promise.all(
     refs.map(async ({ uri, cid }) => {
-      const rkey = uri.split("/").pop()!;
-      const record = await getRecord("place.stream.media.track", rkey);
+      const record = await getRecord(
+        "ing.dasl.muxl.track",
+        uri.split("/").pop()!,
+      );
       expect(record).toMatchObject({ uri, cid });
       return record.value;
     }),
   );
-  const blob = tracks[0].track.blob;
-  const blobs = new Set(tracks.map(({ track }) => track.blob));
-  expect(blobs).toEqual(new Set([blob]));
-  const ids = tracks.map(({ track }) => Number(track.trackId));
-  expect(new Set(ids).size).toBe(13);
+  expect(new Set(tracks.map(({ content }) => content.cid)).size).toBe(13);
 
-  const blobUrl = "/xrpc/place.stream.playback.getVideoBlob";
-  const response = await request.get(blobUrl, {
-    params: { cid: blob, did: repo },
+  // The record describes exactly the bytes the node serves for its CID.
+  for (const { content } of tracks) {
+    const response = await request.get(
+      "/xrpc/place.stream.playback.getVideoBlob",
+      { params: { cid: content.cid, did: repo } },
+    );
+    expect(response.ok()).toBe(true);
+    expect(await response.body()).toHaveLength(content.size);
+  }
+
+  expect(tracks[0].media).toMatchObject({
+    $type: "ing.dasl.muxl.track#video",
+    codec: expect.stringMatching(/^av01\./),
+    codedWidth: 128,
+    codedHeight: 72,
   });
-  expect(response.ok()).toBe(true);
-  const file = testInfo.outputPath("published.mp4");
-  await writeFile(file, await response.body());
-  expect(probe(file).streams).toHaveLength(13);
+
+  // Every source track plays. The master playlist lists audio in track order,
+  // and AAC packets pass through: match each to the source by a packet's
+  // payload.
   const source = probe(fixture);
   const matched = new Set<number>();
-  for (const { track, metadata } of tracks) {
-    // ffprobe 4 can select an MP4 track by ID even though it omits stream.id.
-    const output = probe(file, track.trackId);
-    expect(output.streams).toHaveLength(1);
-    const [stream] = output.streams;
-    expect(stream.codec_type).toBe(track.mediaType);
-    const packets = output.packets;
-    expect(packets.length).toBeGreaterThan(0);
-    if (track.mediaType === "video") {
-      expect(stream.codec_name).toBe("av1");
-      expect(metadata.video).toMatchObject({
-        codec: "av1",
-        width: 128,
-        height: 72,
-      });
-      continue;
-    }
-    // AAC packets pass through. Identify this track by an interior packet's
-    // payload, independently of both input and output stream ordering.
+  const audio = tracks.slice(1);
+  const uri = encodeURIComponent(`at://${repo}/place.stream.video/${rkey}`);
+  const playlistUrl = `${process.env.SERVER_URL}/xrpc/place.stream.playback.getVideoPlaylist?uri=${uri}`;
+  // The node indexes the video off the PDS firehose.
+  let master = "";
+  await expect
+    .poll(
+      async () => {
+        const response = await request.get(playlistUrl);
+        master = await response.text();
+        return response.status();
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(200);
+  const audioUrls = [
+    ...master.matchAll(/^#EXT-X-MEDIA:TYPE=AUDIO.*URI="([^"]+)"/gm),
+  ].map((m) => new URL(m[1], process.env.SERVER_URL).href);
+  expect(audioUrls).toHaveLength(audio.length);
+  for (const url of audioUrls) {
+    const { streams, packets } = probe(url);
+    expect(streams).toHaveLength(1);
     const hash = packets[Math.floor(packets.length / 2)].data_hash;
     const original = source.packets.find((p) => p.data_hash === hash);
-    expect(original, `source packet for track ${track.trackId}`).toBeDefined();
+    expect(original, `source packet for ${url}`).toBeDefined();
     const input = source.streams.find(
       (s) => s.index === original!.stream_index,
     )!;
     matched.add(input.index);
-    expect(input.codec_type).toBe("audio");
-    expect(stream).toMatchObject({
+    expect(streams[0]).toMatchObject({
       codec_name: "aac",
       sample_rate: input.sample_rate,
       channels: input.channels,
     });
-    expect(metadata.audio).toMatchObject({
-      codec: "aac",
-      rate: Number(input.sample_rate),
-      channels: input.channels,
-    });
   }
   expect(matched.size).toBe(12);
+  const shape = (rate: unknown, channels: unknown) => `${rate}/${channels}`;
+  expect(
+    audio
+      .map(({ media }) => shape(media.sampleRate, media.numberOfChannels))
+      .sort(),
+  ).toEqual(
+    source.streams
+      .filter((s) => s.codec_type === "audio")
+      .map((s) => shape(s.sample_rate, s.channels))
+      .sort(),
+  );
 });

@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"stream.place/streamplace/pkg/linking"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/vod"
 )
 
 func (s *Server) handlePlaceStreamPlaybackGetVideoManifest(ctx context.Context, end int, sid string, start int, uri string) (*placestream.PlaybackGetVideoManifest_Output, error) {
@@ -54,20 +55,14 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 	out := &placestream.PlaybackGetVideoManifest_Output{Uri: playback.uri, Sid: playback.session.SID, Tracks: make([]placestream.PlaybackGetVideoManifest_Track, 0, len(ids))}
 	for _, id := range ids {
 		track := meta.Tracks[id]
-		segments, _ := filterSegments(track.Segments, track.Timescale, playback.start, playback.end)
+		segments, _ := vod.FilterSegments(track.Segments, track.Timescale, playback.start, playback.end)
 		bandwidth, frameRate := computeBandwidth(track)
 		var totalTicks uint64
 		for _, segment := range track.Segments {
 			totalTicks += segment.DurationTicks
 		}
 		expires := cdn.tokenExpiry(ticksToDuration(totalTicks, track.Timescale))
-		var trackURL string
-		if playback.resolved != nil && playback.resolved.liveClip != nil {
-			trackURL = liveClipBodyURL(playback.uri, playback.did, playback.session.SID)
-		} else {
-			trackURL = blobURL(cdn, playback.did, track.BlobCID, playback.session.SID, expires)
-		}
-		t := placestream.PlaybackGetVideoManifest_Track{Id: id, Type: track.Type, Codec: track.Codec, Bandwidth: int64(bandwidth), Timescale: int64(track.Timescale), Init: inits[id], Url: trackURL, Offsets: make([]int64, 0, len(segments)), Sizes: make([]int64, 0, len(segments)), Durations: make([]int64, 0, len(segments))}
+		t := placestream.PlaybackGetVideoManifest_Track{Id: id, Type: track.Type, Codec: track.Codec, Bandwidth: int64(bandwidth), Timescale: int64(track.Timescale), Init: inits[id], Url: blobURL(cdn, playback.did, track.BlobCID, playback.session.SID, expires), Offsets: make([]int64, 0, len(segments)), Sizes: make([]int64, 0, len(segments)), Durations: make([]int64, 0, len(segments))}
 		if track.Type == "video" {
 			width, height := int64(track.Width), int64(track.Height)
 			t.Width, t.Height = &width, &height
@@ -100,11 +95,7 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 		out.Tracks = append(out.Tracks, t)
 	}
 	rkey := playback.uri[strings.LastIndexByte(playback.uri, '/')+1:]
-	if playback.resolved != nil && playback.resolved.liveClip != nil {
-		out.Sources = []placestream.PlaybackGetVideoManifest_Source{{Type: "http"}}
-	} else {
-		out.Sources = manifestSources(advertised, playback.did, rkey, playback.session.SID, cdn.URL != "")
-	}
+	out.Sources = manifestSources(advertised, playback.did, rkey, playback.session.SID, cdn.URL != "")
 	return out
 }
 
@@ -113,15 +104,7 @@ func (s *Server) videoManifest(c echo.Context) (*videoPlayback, *vodParts, *plac
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if playback.resolved.liveClip != nil {
-		inits := make(map[string]string, len(playback.resolved.liveInits))
-		for id, raw := range playback.resolved.liveInits {
-			inits[id] = base64.StdEncoding.EncodeToString(raw)
-		}
-		manifest := buildVideoManifest(playback, inits, vodCDN{}, "")
-		return playback, nil, manifest, nil
-	}
-	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobCID)
+	parts, err := s.videoParts(c.Request().Context(), playback.resolved.blobs)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -132,7 +115,7 @@ func (s *Server) videoManifest(c echo.Context) (*videoPlayback, *vodParts, *plac
 	if s.cli != nil && s.cli.VODMoQ && s.MoqURL != nil {
 		advertised = s.MoqURL()
 	}
-	manifest := buildVideoManifest(playback, parts.inits, s.vodCDN(), advertised)
+	manifest := buildVideoManifest(playback, parts.inits, s.cdnFor(parts.meta), advertised)
 	return playback, parts, manifest, nil
 }
 
@@ -159,7 +142,7 @@ func (s *Server) VideoBootPayload(req *http.Request, uri string, hasTime bool) (
 		return nil, err
 	}
 	payload := &linking.VODBootPayload{Manifest: manifest}
-	if parts != nil && starterAllowed(playback, hasTime) {
+	if starterAllowed(playback, hasTime) {
 		payload.Starter, err = s.loadStarter(request.Context(), parts)
 		if err != nil {
 			return nil, err
@@ -184,7 +167,7 @@ func (s *Server) VideoBootPayload(req *http.Request, uri string, hasTime bool) (
 			}
 			if size > 0 {
 				offset := playback.meta.FlatHeaderSize + segment.Offset
-				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1)
+				s.logSegmentRequest(c, track.BlobCID, playback.did, playback.session.ID, offset, offset+size-1, true)
 			}
 		}
 		logBytes(payload.Starter.Video.Track, payload.Starter.Video.Key, payload.Starter.Video.Rest)

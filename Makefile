@@ -71,14 +71,27 @@ version:
 install:
 	pnpm install
 
+# whisper-wasm runs once install is done: under make -j, its own pnpm install
+# on a fresh checkout would run beside install's, and both fail.
 .PHONY: app
 app: install
 	$(MAKE) js-lexicons
+	$(MAKE) whisper-wasm
 	pnpm run build
+
+# The pinned browser captioner make whisper-wasm builds into the app's assets.
+WHISPER_WASM := js/app/assets/whisper/$(shell sed -n 's/^REV=//p' hack/whisper-wasm/build.sh)/caption-whisper.wasm
 
 .PHONY: app-cached
 app-cached:
-	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; else echo "frontends already built, run make app to rebuild"; fi
+	if [ ! -f js/app/dist/index.html ] || [ ! -f js/web/dist/index.html ]; then $(MAKE) app; elif [ ! -f $(WHISPER_WASM) ]; then $(MAKE) whisper-wasm; else echo "frontends already built, run make app to rebuild"; fi
+
+# Worker generation uses the workspace TypeScript compiler, which a fresh
+# checkout may not have installed yet.
+.PHONY: whisper-wasm
+whisper-wasm:
+	test -f node_modules/typescript/package.json || pnpm install
+	bash hack/whisper-wasm/build.sh
 
 .PHONY: ci-ios
 ci-ios: version install app
@@ -135,13 +148,14 @@ android-release: .build/bundletool.jar android-keystore
 	&& unzip -o streamplace-$(VERSION)-android-release.apks && mv universal.apk streamplace-$(VERSION)-android-release.apk && rm toc.pb
 
 # The release build for the Maestro suite (hack/e2e-local.sh): it trusts
-# user-installed CAs and never takes OTA updates (SP_E2E_BUILD in
-# js/app/app.config.ts). For testing only; never ship it.
+# user-installed CAs, never takes OTA updates and keeps the player's controls
+# up (SP_E2E_BUILD in js/app/app.config.ts, which both prebuild and the
+# Gradle build read). For testing only; never ship it.
 ANDROID_E2E_ARCHS?=$(if $(filter arm64,$(BUILDARCH)),arm64-v8a,x86_64)
 .PHONY: android-e2e
 android-e2e: .build/bundletool.jar android-keystore
 	cd js/app && SP_E2E_BUILD=true pnpm run prebuild
-	export NODE_ENV=production \
+	export NODE_ENV=production SP_E2E_BUILD=true \
 	&& cd ./js/app/android \
 	&& ./gradlew :app:bundleRelease -PreactNativeArchitectures=$(ANDROID_E2E_ARCHS) -x lintVitalRelease \
 	&& cd - \
@@ -433,7 +447,7 @@ dev-setup:
 	$(MAKE) -j16 app-cached dev-setup-meson
 
 .PHONY: dev
-dev: app-cached $(LEXICON_STAMP)
+dev: app-cached $(LEXICON_STAMP) captions-assets
 	if [ ! -d $(BUILDDIR) ]; then $(MAKE) dev-setup; fi
 	cp ./util/streamplace-dev.sh $(BUILDDIR)/streamplace
 	$(MAKE) dev-rust
@@ -449,6 +463,10 @@ dev-web: app-cached $(LEXICON_STAMP)
 	PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) \
 	CGO_LDFLAGS="$(NATIVE_CGO_LDFLAGS)" \
 	LD_LIBRARY_PATH=$(BUILDDIR)/lib $(NATIVE_ENV) go build -tags mainnet -o $(BUILDDIR)/libstreamplace ./cmd/libstreamplace/...
+
+.PHONY: captions-assets
+captions-assets:
+	CGO_ENABLED=0 go run ./hack/captions-assets
 
 .PHONY: dev-setup-meson
 dev-setup-meson:
@@ -759,14 +777,16 @@ desktop-linux-amd64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch x64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage
+	&& mv "js/desktop/out/make/AppImage/x64/Streamplace-$(VERSION_ELECTRON)-x64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& mv "js/desktop/out/make/deb/x64/streamplace-desktop_$(VERSION_ELECTRON)_amd64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 
 .PHONY: desktop-linux-arm64
 desktop-linux-arm64:
 	cd js/desktop \
 	&& pnpm run make --platform linux --arch arm64 \
 	&& cd - \
-	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage
+	&& mv "js/desktop/out/make/AppImage/arm64/Streamplace-$(VERSION_ELECTRON)-arm64.AppImage" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& mv "js/desktop/out/make/deb/arm64/streamplace-desktop_$(VERSION_ELECTRON)_arm64.deb" ./bin/streamplace-desktop-$(VERSION)-linux-arm64.deb
 
 .PHONY: desktop-windows-amd64
 desktop-windows-amd64:
@@ -805,7 +825,7 @@ linux-arm64:
 .PHONY: windows-amd64
 windows-amd64:
 	rustup target add x86_64-pc-windows-gnu \
-	&& CC=x86_64-w64-mingw32-gcc \
+	&& CC=x86_64-w64-mingw32-gcc-posix \
 	LD=x86_64-w64-mingw32-ld \
 	CROSS_COMPILE=1 \
 	CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
@@ -1101,10 +1121,12 @@ deb-release:
 	aptly repo create -distribution=all -component=main streamplace-releases
 	aptly mirror create old-version $$S3_PUBLIC_URL/debian all
 	aptly mirror update old-version
-	aptly repo import old-version streamplace-releases streamplace
+	aptly repo import old-version streamplace-releases 'Name (streamplace) | Name (streamplace-desktop)'
 	aptly repo add streamplace-releases \
 		bin/streamplace-$(VERSION)-linux-arm64.deb \
-		bin/streamplace-$(VERSION)-linux-amd64.deb
+		bin/streamplace-$(VERSION)-linux-amd64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-arm64.deb \
+		bin/streamplace-desktop-$(VERSION)-linux-amd64.deb
 	aptly snapshot create streamplace-$(VERSION) from repo streamplace-releases
 	aptly publish snapshot -distribution=all streamplace-$(VERSION) s3:streamplace-releases:
 
@@ -1112,6 +1134,8 @@ deb-release:
 ci-deb-release:
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-amd64.deb
 	$(MAKE) ci-download-file download_file=streamplace-$(VERSION)-linux-arm64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-amd64.deb
+	$(MAKE) ci-download-file download_file=streamplace-desktop-$(VERSION)-linux-arm64.deb
 	echo $$CI_SIGNING_KEY_BASE64 | base64 -d | gpg --import
 	gpg --armor --export | gpg --no-default-keyring --keyring trustedkeys.gpg --import
 	echo '{"S3PublishEndpoints":{"streamplace-releases":{"region":"'$$S3_REGION'","bucket":"'$$S3_BUCKET_NAME'","endpoint":"'$$S3_ENDPOINT'","acl":"public-read","prefix":"debian"}}}' > ~/.aptly.conf
@@ -1140,12 +1164,14 @@ $(addprefix ci-upload-release-node-,$(OBS_PLUGIN_TARGETS)): ci-upload-release-no
 ci-upload-node-linux-amd64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-amd64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-amd64.deb
 
 .PHONY: ci-upload-node-linux-arm64
 ci-upload-node-linux-arm64:
 	$(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.tar.gz \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.AppImage \
+	&& $(MAKE) ci-upload-file upload_file=streamplace-desktop-$(VERSION)-linux-arm64.deb \
 	&& $(MAKE) ci-upload-file upload_file=streamplace-$(VERSION)-linux-arm64.deb
 
 .PHONY: ci-upload-node-darwin-arm64

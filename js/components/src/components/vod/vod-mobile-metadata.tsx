@@ -82,17 +82,9 @@ export function VodMobileMetadata() {
     record.source.$type === "place.stream.media.defs#sourceClip"
       ? (record.source as { video: string })
       : null;
-  const sourceLivestream =
-    record?.source &&
-    "$type" in record.source &&
-    record.source.$type === "place.stream.media.defs#sourceLivestream"
-      ? (record.source as { streamer: string })
-      : null;
   const sourceStreamerDid =
-    video?.sourceStreamerDid ??
-    sourceLivestream?.streamer ??
-    authorityFromAturi(sourceClip?.video);
-  const isClip = Boolean(sourceStreamerDid || sourceClip || sourceLivestream);
+    video?.sourceStreamerDid ?? authorityFromAturi(sourceClip?.video);
+  const isClip = Boolean(sourceStreamerDid || sourceClip);
 
   const modTargetDid = isClip ? sourceStreamerDid : video?.author.did;
   const modPerms = useCanModerate(modTargetDid);
@@ -193,7 +185,6 @@ export function VodMobileMetadata() {
       }
       setShowDeleteDialog(false);
       setClipDeleted(true);
-      playerStore?.getState().setUserInteraction();
       toast.show("Clip deleted", "This clip has been hidden and disabled.");
     } catch (err) {
       toast.show(
@@ -208,7 +199,6 @@ export function VodMobileMetadata() {
     canGateClip,
     isClipAuthor,
     modPerms.isOwner,
-    playerStore,
     sourceStreamerDid,
     toast,
     video,

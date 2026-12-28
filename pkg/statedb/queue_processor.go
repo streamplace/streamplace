@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -184,7 +185,8 @@ func (state *StatefulDB) ProcessQueue(ctx context.Context, vodConcurrency int) e
 
 	// General worker: everything except VOD.
 	group.Go(func() error {
-		return state.runQueueWorker(ctx, "queue_processor", nonVODTaskTypes)
+		types := append(slices.Clone(nonVODTaskTypes), viewCountAggregateTaskFor(state.CLI.ServerDID()))
+		return state.runQueueWorker(ctx, "queue_processor", types)
 	})
 
 	// Dedicated VOD pool. Live-to-VOD finalize also runs here: it's heavy
@@ -249,7 +251,7 @@ func (state *StatefulDB) processTask(ctx context.Context, task *AppTask) error {
 		return state.processVODProcessTask(ctx, task)
 	case TaskFinalizeLivestreamVOD:
 		return state.processFinalizeLivestreamVODTask(ctx, task)
-	case TaskViewCountAggregate:
+	case TaskViewCountAggregate, viewCountAggregateTaskFor(state.CLI.ServerDID()):
 		return state.processViewCountAggregateTask(ctx, task)
 	case TaskCDNLogIngest:
 		return state.processCDNLogIngestTask(ctx, task)
@@ -356,9 +358,9 @@ func (state *StatefulDB) processFinalizeLivestreamVODTask(ctx context.Context, t
 		return state.CompleteTask(ctx, task.ID)
 	}
 	if t.RepoDID != "" {
-		unlock, lerr := state.GetNamedLock("media-redact:" + t.RepoDID)
+		unlock, lerr := state.GetNamedLock(StreamMediaLock(t.RepoDID))
 		if lerr != nil {
-			return fmt.Errorf("acquire redaction lock for %s: %w", t.RepoDID, lerr)
+			return fmt.Errorf("lock the recordings of %s: %w", t.RepoDID, lerr)
 		}
 		defer unlock()
 	}
@@ -422,6 +424,12 @@ func (state *StatefulDB) SetViewCountAggregator(f ViewCountAggregator) {
 	state.viewCountAggregator = f
 }
 
+// viewCountAggregateTaskFor is the aggregation task type only node reporter
+// takes, for a window whose records are in its repo.
+func viewCountAggregateTaskFor(reporter string) string {
+	return TaskViewCountAggregate + "@" + reporter
+}
+
 func (state *StatefulDB) processViewCountAggregateTask(ctx context.Context, task *AppTask) error {
 	ctx = log.WithLogValues(ctx, "func", "processViewCountAggregateTask")
 	var t ViewCountAggregateTask
@@ -431,6 +439,17 @@ func (state *StatefulDB) processViewCountAggregateTask(ctx context.Context, task
 	if state.viewCountAggregator == nil {
 		log.Warn(ctx, "no view-count aggregator configured; dropping task",
 			"windowStart", t.WindowStart, "windowEnd", t.WindowEnd)
+		return state.CompleteTask(ctx, task.ID)
+	}
+	me := state.CLI.ServerDID()
+	owner, err := state.ClaimViewCountWindow(ctx, t.WindowStart, t.WindowEnd, me)
+	if err != nil {
+		return fmt.Errorf("view-count aggregation: claim window: %w", err)
+	}
+	if owner != me {
+		if _, err := state.EnqueueTask(ctx, viewCountAggregateTaskFor(owner), t); err != nil {
+			return fmt.Errorf("view-count aggregation: hand window to %s: %w", owner, err)
+		}
 		return state.CompleteTask(ctx, task.ID)
 	}
 	if err := state.viewCountAggregator(ctx, t); err != nil {

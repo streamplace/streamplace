@@ -17,10 +17,13 @@ import (
 	"github.com/slok/go-http-metrics/middleware"
 	echomiddleware "github.com/slok/go-http-metrics/middleware/echo"
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
+	"golang.org/x/sync/semaphore"
+	"golang.org/x/sync/singleflight"
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
+	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/cdn/providers"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/localdb"
@@ -30,6 +33,7 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
+	"stream.place/streamplace/pkg/vod"
 )
 
 type Server struct {
@@ -39,7 +43,11 @@ type Server struct {
 	OGImageCache    *cache.Cache
 	LiveUsersCache  *cache.Cache
 	GameSearchCache *cache.Cache
+	TypeaheadCache  *cache.Cache
 	ScoreCache      *cache.Cache
+	accountDates    *cache.Cache
+	accountLookups  singleflight.Group
+	accountSlots    *semaphore.Weighted
 	ATSync          *atproto.ATProtoSynchronizer
 	statefulDB      *statedb.StatefulDB
 	sessionKeyCache atomic.Pointer[[]byte]
@@ -66,11 +74,23 @@ type Server struct {
 	aliases           map[string]string
 	identityDirectory func() identity.Directory
 	identityRefreshes *cache.Cache
+	// VideoCaptions supplies the caption tracks of videos for playlists,
+	// listTracks, and getCaptions. nil means videos have no caption tracks.
+	VideoCaptions captions.VideoCaptions
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
-	MoqURL        func() string
-	vodCache      vodPartsCache
-	liveClipCache liveClipMetaCache
+	MoqURL func() string
+	// Recordings keeps the track records of livestreams and their clips.
+	Recordings *vod.Recordings
+	// ViewCounter counts VOD views as playback starts; nil when live
+	// counting is off.
+	ViewCounter *viewlog.LiveCounter
+	// WebsocketLimiter caps a client's open websockets; nil for no cap.
+	WebsocketLimiter interface {
+		AddConnection(ip string) bool
+		RemoveConnection(ip string)
+	}
+	vodCache vodPartsCache
 }
 
 // vodCDN returns the playlist-generation CDN settings.
@@ -105,7 +125,10 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		OGImageCache:    cache.New(5*time.Minute, 10*time.Minute),
 		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
 		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
+		TypeaheadCache:  cache.New(60*time.Second, 2*time.Minute),
 		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
+		accountDates:    cache.New(24*time.Hour, time.Hour),
+		accountSlots:    semaphore.NewWeighted(maxAccountLookups),
 		ATSync:          atsync,
 		statefulDB:      statefulDB,
 		bus:             bus,
@@ -124,6 +147,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	s.registerModelHooks()
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
+	e.Use(captionPushBodyLimitMiddleware())
 	e.Use(echomiddleware.Handler("", mdlw))
 	s.useAuthMiddleware(e)
 	err = s.RegisterHandlersPlacestream(e)
@@ -147,6 +171,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	})
 	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.handleComAtprotoSyncSubscribeRepos)
 	e.GET("/xrpc/place.stream.live.subscribeSegments", s.handlePlaceStreamLiveSubscribeSegments)
+	e.GET("/xrpc/place.stream.media.subscribeViewCounts", s.handlePlaceStreamMediaSubscribeViewCounts)
 	e.POST("/xrpc/com.atproto.space.confirmRegistration", s.handleComAtprotoSpaceConfirmRegistration)
 	e.POST("/xrpc/com.atproto.space.notifySpaceUpdate", s.handleComAtprotoSpaceNotifySpaceUpdate)
 	// Reports select a labeler and attach evidence before forwarding to the PDS.
@@ -169,6 +194,9 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	// The same segments under a path-shaped URL, for a CDN pulling from
 	// this node (see liveCDN): one cacheable, signable path per segment.
 	e.GET(liveSegmentPathRoute, s.HandleGetLiveSegmentPath)
+	// getCaptions sets its own Content-Type and Content-Disposition, which the
+	// generated stub's fixed octet-stream response cannot.
+	e.GET("/xrpc/place.stream.caption.getCaptions", s.HandleGetCaptions)
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
 	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandleGetVideoClip)
@@ -249,24 +277,24 @@ func makeUnauthenticatedRequest(ctx context.Context, service, method string, par
 	if resp.StatusCode == http.StatusLoopDetected {
 		return echo.NewHTTPError(http.StatusLoopDetected, "repository proxy loop detected")
 	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		// Pass an XRPC error such as RecordNotFound through, so clients can
+		// tell a missing record from a failure.
+		var xe struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&xe) == nil && xe.Error != "" {
+			return echo.NewHTTPError(resp.StatusCode, map[string]string{"error": xe.Error, "message": xe.Message})
+		}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-			var upstreamErr struct {
-				Error   string `json:"error"`
-				Message string `json:"message"`
-			}
-			if json.Unmarshal(body, &upstreamErr) == nil && upstreamErr.Error != "" {
-				return xrpcError(resp.StatusCode, upstreamErr.Error, upstreamErr.Message)
-			}
-			return echo.NewHTTPError(resp.StatusCode, fmt.Sprintf("upstream request failed with status %d", resp.StatusCode))
-		}
-		return fmt.Errorf("upstream request failed with status %d", resp.StatusCode)
 	}
 
 	if err := json.Unmarshal(body, out); err != nil {

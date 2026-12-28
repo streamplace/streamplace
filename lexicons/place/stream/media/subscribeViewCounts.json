@@ -1,0 +1,45 @@
+{
+  "lexicon": 1,
+  "id": "place.stream.media.subscribeViewCounts",
+  "defs": {
+    "main": {
+      "type": "subscription",
+      "description": "Follow a video's view counts as they change. Sends a #viewCounts on connect, then another each time the node indexes a new place.stream.media.viewCount record for the video. Messages are JSON text frames.",
+      "parameters": {
+        "type": "params",
+        "required": ["uri"],
+        "properties": {
+          "uri": {
+            "type": "string",
+            "format": "at-uri",
+            "description": "AT-URI of the place.stream.video record."
+          }
+        }
+      },
+      "message": {
+        "schema": {
+          "type": "union",
+          "refs": ["#viewCounts"]
+        }
+      },
+      "errors": [
+        {
+          "name": "VideoNotFound",
+          "description": "No record indexed at the supplied AT-URI."
+        }
+      ]
+    },
+    "viewCounts": {
+      "type": "object",
+      "description": "A video's current view counts: the whole totals, not a change to them.",
+      "required": ["uri", "viewCounts"],
+      "properties": {
+        "uri": { "type": "string", "format": "at-uri" },
+        "viewCounts": {
+          "type": "ref",
+          "ref": "place.stream.media.getVideo#viewCountSummary"
+        }
+      }
+    }
+  }
+}

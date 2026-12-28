@@ -21,12 +21,16 @@ test("vod-start-time: ?t= starts playback partway into a VOD", async ({
 
   const path = await uploadFixture(page);
   expect(path).toContain(ACCOUNT_DID as string);
-  let playlistRequests = 0;
+  // The HLS fallback starts from the master playlist; the engine only asks for
+  // a media playlist (with a track), to report its view.
+  let masterRequests = 0;
   page.on("request", (request) => {
+    const url = new URL(request.url());
     if (
-      request.url().includes("/xrpc/place.stream.playback.getVideoPlaylist")
+      url.pathname === "/xrpc/place.stream.playback.getVideoPlaylist" &&
+      !url.searchParams.has("track")
     ) {
-      playlistRequests++;
+      masterRequests++;
     }
   });
 
@@ -43,5 +47,5 @@ test("vod-start-time: ?t= starts playback partway into a VOD", async ({
       { timeout: 60_000 },
     )
     .toBeGreaterThanOrEqual(START_SECONDS);
-  expect(playlistRequests).toBe(0);
+  expect(masterRequests).toBe(0);
 });

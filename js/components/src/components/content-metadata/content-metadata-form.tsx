@@ -1,4 +1,16 @@
-import { forwardRef, useCallback, useEffect, useState } from "react";
+import {
+  buildCaptionPolicy,
+  CaptionPolicySettings,
+  readCaptionPolicy,
+} from "@streamplace/core";
+import {
+  forwardRef,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Linking, Pressable, ScrollView, View } from "react-native";
 import {
   CONTENT_WARNINGS,
@@ -7,9 +19,9 @@ import {
 
 import {
   ALL_BROADCASTERS,
+  allowsEveryoneToDistribute,
   DEFAULT_CONTENT_METADATA,
   INDEFINITE_ARCHIVAL,
-  allowsEveryoneToDistribute,
 } from "@streamplace/core";
 import { ExternalLink } from "lucide-react-native";
 import { place } from "streamplace";
@@ -33,6 +45,7 @@ import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
 import { useToast } from "../ui/toast";
 import { Tooltip } from "../ui/tooltip";
+import { CaptionPolicyFields } from "./caption-policy-fields";
 
 const { p, r, bg, borders, w, text, layout, gap, flex } = zero;
 
@@ -43,11 +56,37 @@ export interface ContentMetadataFormProps {
   ) => void;
   initialMetadata?: place.stream.metadata.configuration.Main;
   style?: any;
+  /** The host app's language picker, for the captions spoken-language hint. */
+  renderLanguagePicker?: (
+    language: string | null,
+    onLanguageChange: (language: string | null) => void,
+  ) => ReactNode;
+}
+
+type MetadataConfiguration = place.stream.metadata.configuration.Main;
+
+// Fields of the stored record this form doesn't edit, kept as-is on save.
+function otherFields(record: MetadataConfiguration | undefined | null) {
+  if (!record) return {};
+  const {
+    contentWarnings: _warnings,
+    contentRights: _rights,
+    distributionPolicy: _distribution,
+    captionPolicy: _captions,
+    ...rest
+  } = record;
+  return rest;
 }
 
 export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
   (
-    { showUpdateButton = false, onMetadataChange, initialMetadata, style },
+    {
+      showUpdateButton = false,
+      onMetadataChange,
+      initialMetadata,
+      style,
+      renderLanguagePicker,
+    },
     ref,
   ) => {
     const pdsAgent = usePDSAgent();
@@ -71,6 +110,10 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
     const [customLicenseText, setCustomLicenseText] = useState<string>("");
     const [loading, setLoading] = useState(false);
     const [hasMetadata, setHasMetadata] = useState(false);
+    const [captionPolicy, setCaptionPolicy] = useState<CaptionPolicySettings>(
+      () => readCaptionPolicy(undefined),
+    );
+    const storedFields = useRef<Partial<MetadataConfiguration>>({});
     const [loadAttempt, setLoadAttempt] = useState(0);
     const [metadataLoad, setMetadataLoad] = useState<{
       did: string | undefined;
@@ -110,6 +153,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             DEFAULT_CONTENT_METADATA.contentRights,
         );
         setSelectedLicense(initialMetadata.contentRights?.license || "");
+        setCaptionPolicy(readCaptionPolicy(initialMetadata.captionPolicy));
+        storedFields.current = otherFields(initialMetadata);
         setMetadataLoad({ did, initialMetadata, status: "ready" });
         return;
       }
@@ -132,6 +177,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             record?.contentRights ?? DEFAULT_CONTENT_METADATA.contentRights,
           );
           setSelectedLicense(record?.contentRights?.license || "");
+          setCaptionPolicy(readCaptionPolicy(record?.captionPolicy));
+          storedFields.current = otherFields(record);
           setMetadataLoad({ did, initialMetadata, status: "ready" });
         } catch (error) {
           if (!cancelled)
@@ -152,17 +199,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
           : contentWarnings.filter((w) => w !== warning);
 
         setContentWarnings(newWarnings);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: newWarnings },
-            distributionPolicy,
-            contentRights,
-          });
-        }
       },
-      [contentWarnings, distributionPolicy, contentRights, onMetadataChange],
+      [contentWarnings],
     );
 
     // Notify parent component when metadata changes
@@ -173,12 +211,14 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
           contentWarnings: { warnings: contentWarnings },
           distributionPolicy,
           contentRights,
+          captionPolicy: buildCaptionPolicy(captionPolicy),
         });
       }
     }, [
       contentWarnings,
       distributionPolicy,
       contentRights,
+      captionPolicy,
       onMetadataChange,
       metadataReady,
     ]);
@@ -209,21 +249,12 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
         }
         if (typeof dvrEnabled === "boolean") {
           newDistributionPolicy.dvrEnabled = dvrEnabled;
-          if (!dvrEnabled) {
-            newDistributionPolicy.clippingPolicy = "off";
-          }
         }
         if (typeof dvrWindowSeconds === "number") {
           newDistributionPolicy.dvrWindowSeconds = dvrWindowSeconds;
         }
         if (clippingPolicy) {
           newDistributionPolicy.clippingPolicy = clippingPolicy;
-          if (
-            clippingPolicy !== "off" &&
-            newDistributionPolicy.dvrEnabled === false
-          ) {
-            newDistributionPolicy.dvrEnabled = true;
-          }
         }
         if (typeof deleteAfter === "string") {
           let duration = parseInt(deleteAfter, 10);
@@ -242,23 +273,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
             allowedBroadcasters.split("\n");
         }
         setDistributionPolicy(newDistributionPolicy);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: contentWarnings },
-            distributionPolicy: newDistributionPolicy,
-            contentRights,
-          });
-        }
       },
-      [
-        contentWarnings,
-        contentRights,
-        onMetadataChange,
-        distributionPolicy,
-        setDistributionPolicy,
-      ],
+      [distributionPolicy],
     );
 
     // Handle content rights changes
@@ -266,17 +282,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       (field: string, value: any) => {
         const newRights = { ...contentRights, [field]: value };
         setContentRights(newRights);
-
-        if (onMetadataChange) {
-          onMetadataChange({
-            $type: "place.stream.metadata.configuration",
-            contentWarnings: { warnings: contentWarnings },
-            distributionPolicy,
-            contentRights: newRights,
-          });
-        }
       },
-      [contentWarnings, distributionPolicy, contentRights, onMetadataChange],
+      [contentRights],
     );
 
     const handleSave = useCallback(async () => {
@@ -295,7 +302,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       try {
         // Build the metadata object, only including non-empty fields
         const metadata: place.stream.metadata.configuration.Main = {
+          ...storedFields.current,
           $type: "place.stream.metadata.configuration",
+          captionPolicy: buildCaptionPolicy(captionPolicy),
         };
 
         // Only include contentWarnings if it has values
@@ -375,6 +384,7 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
       metadataReady,
       contentRights,
       distributionPolicy,
+      captionPolicy,
       selectedLicense,
       customLicenseText,
       hasMetadata,
@@ -735,7 +745,7 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                   style={[gap.all[2], w.percent[100]]}
                 >
                   <Checkbox
-                    checked={distributionPolicy.dvrEnabled !== false}
+                    checked={distributionPolicy.dvrEnabled === true}
                     onCheckedChange={(checked) =>
                       handleDistributionPolicyChange({ dvrEnabled: checked })
                     }
@@ -743,12 +753,13 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                     style={[{ fontSize: 12 }]}
                   />
                   <Text size="xs" color="muted">
-                    Lets viewers rewind your running livestream. Turning DVR off
-                    also disables live clipping.
+                    Lets viewers rewind your running livestream. With the full
+                    stream kept, its recording and transcript are published to
+                    your account while you're live.
                   </Text>
                 </View>
 
-                {distributionPolicy.dvrEnabled !== false && (
+                {distributionPolicy.dvrEnabled === true && (
                   <View
                     testID="content-metadata-dvr-window"
                     style={[gap.all[2], w.percent[100]]}
@@ -757,7 +768,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                       DVR Rewind Window
                     </Text>
                     <Text size="xs" color="muted">
-                      Cap how far back viewers can rewind during a livestream.
+                      Cap how far back viewers can rewind. With a cap, older
+                      footage is deleted and nothing is published to your
+                      account.
                     </Text>
                     <SegmentedTabs
                       options={[
@@ -792,7 +805,8 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                   </Text>
                   <Text size="xs" color="muted">
                     Controls who can create clips from your livestreams and
-                    VODs. Live clipping requires DVR.
+                    VODs. A clip publishes just that part of your stream to your
+                    account.
                   </Text>
                   <SegmentedTabs
                     options={[
@@ -801,12 +815,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                       { label: "Off", value: "off" },
                     ]}
                     value={
-                      distributionPolicy.dvrEnabled === false
-                        ? "off"
-                        : ((distributionPolicy.clippingPolicy as
-                            "everyone" | "mods" | "off" | undefined) ??
-                          DEFAULT_CONTENT_METADATA.distributionPolicy
-                            .clippingPolicy)
+                      (distributionPolicy.clippingPolicy as
+                        "everyone" | "mods" | "off" | undefined) ??
+                      DEFAULT_CONTENT_METADATA.distributionPolicy.clippingPolicy
                     }
                     onChange={(val) =>
                       handleDistributionPolicyChange({
@@ -1014,10 +1025,17 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
               </View>
             )}
 
+            <CaptionPolicyFields
+              value={captionPolicy}
+              onChange={setCaptionPolicy}
+              renderLanguagePicker={renderLanguagePicker}
+            />
+
             {/* Save Button - Always visible */}
             <View style={[layout.flex.center, w.percent[100]]}>
               <Button
                 onPress={handleSave}
+                testID="dashboard-metadata-save"
                 loading={loading}
                 disabled={loading}
                 style={[

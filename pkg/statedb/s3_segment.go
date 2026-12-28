@@ -14,43 +14,6 @@ import (
 // ErrStaleS3Segment indicates an S3Segment row's object key changed concurrently.
 var ErrStaleS3Segment = errors.New("s3 segment object modified concurrently")
 
-// RedactedBlob records a content-addressed VOD blob CID superseded by redaction so direct
-// getVideoBlob requests refuse the old hash immediately even if object deletion is retried.
-type RedactedBlob struct {
-	CID       string    `gorm:"column:cid;primarykey"`
-	RepoDID   string    `gorm:"column:repo_did;index"`
-	BlobKey   string    `gorm:"column:blob_key"`
-	CreatedAt time.Time `gorm:"column:created_at"`
-}
-
-func (RedactedBlob) TableName() string {
-	return "redacted_blobs"
-}
-
-func (state *StatefulDB) MarkBlobRedacted(ctx context.Context, cid, repoDID, blobKey string) error {
-	if cid == "" {
-		return nil
-	}
-	row := &RedactedBlob{
-		CID:       cid,
-		RepoDID:   repoDID,
-		BlobKey:   blobKey,
-		CreatedAt: time.Now().UTC(),
-	}
-	return state.DB.WithContext(ctx).Save(row).Error
-}
-
-func (state *StatefulDB) IsBlobRedacted(ctx context.Context, cid string) (bool, error) {
-	if cid == "" {
-		return false, nil
-	}
-	var count int64
-	if err := state.DB.WithContext(ctx).Model(&RedactedBlob{}).Where("cid = ?", cid).Limit(1).Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 type S3Segment struct {
 	ID      string `gorm:"column:id;primarykey"`
 	RepoDID string `gorm:"column:user_did;index;not null"`
@@ -58,9 +21,11 @@ type S3Segment struct {
 	// recorded for, so live-to-VOD finalize can enumerate exactly the objects
 	// of one stream. May be empty for objects started before the URI was known.
 	LivestreamURI string `gorm:"column:livestream_uri;index"`
-	// DVROnly marks objects recorded solely for live DVR rewind / #sourceLivestream
-	// clips while livestreamRecording was false, excluding them from VOD publication.
-	DVROnly bool   `gorm:"column:dvr_only;default:false"`
+	// DVROnly marks an object recorded for DVR and not for a VOD.
+	DVROnly bool `gorm:"column:dvr_only;default:false"`
+	// Session is the recording whose tracks the object is part of (see
+	// RecordedTrack), if any.
+	Session string `gorm:"column:session;index"`
 	Bucket  string `gorm:"column:bucket;not null"`
 	Key     string `gorm:"column:key;not null"`
 	URL     string `gorm:"column:url"`
@@ -273,21 +238,6 @@ func (state *StatefulDB) ListCompletedS3SegmentsForRepo(ctx context.Context, rep
 	return segs, err
 }
 
-// UpdateS3SegmentObject updates an existing completed S3Segment row after rewriting or compacting its object.
-func (state *StatefulDB) UpdateS3SegmentObject(ctx context.Context, id, key string, size int64, segments []s3.RecordedSegment) error {
-	row := S3Segment{Key: key, Size: size, Segments: segments}
-	cols := []string{"key", "size", "segments"}
-	if len(segments) > 0 {
-		earliest := segments[0].StartMs
-		for _, seg := range segments[1:] {
-			earliest = min(earliest, seg.StartMs)
-		}
-		row.StartedAt = time.UnixMilli(earliest).UTC()
-		cols = append(cols, "started_at")
-	}
-	return state.DB.WithContext(ctx).Model(&S3Segment{ID: id}).Select(cols).Updates(&row).Error
-}
-
 // CompareAndSwapS3SegmentObject atomically updates a completed S3Segment row only if its current Key still equals expectedOldKey.
 func (state *StatefulDB) CompareAndSwapS3SegmentObject(ctx context.Context, id, expectedOldKey, newKey string, size int64, segments []s3.RecordedSegment) error {
 	row := S3Segment{Key: newKey, Size: size, Segments: segments}
@@ -320,9 +270,4 @@ func (state *StatefulDB) DeleteS3SegmentIfKey(ctx context.Context, id, expectedO
 		return ErrStaleS3Segment
 	}
 	return nil
-}
-
-// DeleteS3Segment removes a completed S3Segment row from the index.
-func (state *StatefulDB) DeleteS3Segment(ctx context.Context, id string) error {
-	return state.DB.WithContext(ctx).Delete(&S3Segment{ID: id}).Error
 }

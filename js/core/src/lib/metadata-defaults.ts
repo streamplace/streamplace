@@ -8,7 +8,7 @@ export const DEFAULT_CONTENT_METADATA = {
     allowEveryoneToDistribute: true,
     allowGenAiTraining: false,
     clippingPolicy: "everyone" as ClippingPolicy,
-    dvrEnabled: true,
+    dvrEnabled: false,
     dvrWindowSeconds: -1,
     deleteAfter: undefined as number | undefined,
   },

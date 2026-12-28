@@ -163,12 +163,7 @@ export function ClipModal() {
   const openSnapshotPlayTimeRef = useRef(0);
 
   const videoRecord = videoView?.record as place.stream.video.Main | undefined;
-  const isSourceClip = Boolean(
-    videoRecord?.source &&
-    "$type" in videoRecord.source &&
-    (videoRecord.source.$type === "place.stream.media.defs#sourceClip" ||
-      videoRecord.source.$type === "place.stream.media.defs#sourceLivestream"),
-  );
+  const isSourceClip = Boolean(videoRecord?.isClip);
   const livestreamRecord = livestreamView?.record as
     place.stream.livestream.Main | undefined;
 

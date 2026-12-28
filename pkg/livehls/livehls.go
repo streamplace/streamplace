@@ -30,7 +30,6 @@ package livehls
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"math"
 	"path"
@@ -43,38 +42,6 @@ import (
 	"stream.place/streamplace/pkg/muxl"
 )
 
-func firstTFDT(box []byte) (uint64, bool) {
-	for len(box) >= 8 {
-		size := int(binary.BigEndian.Uint32(box[0:4]))
-		typ := string(box[4:8])
-		if size < 8 || size > len(box) {
-			return 0, false
-		}
-		payload := box[8:size]
-		switch typ {
-		case "moof", "traf":
-			if v, ok := firstTFDT(payload); ok {
-				return v, true
-			}
-		case "tfdt":
-			if len(payload) >= 1 {
-				switch payload[0] {
-				case 0:
-					if len(payload) >= 8 {
-						return uint64(binary.BigEndian.Uint32(payload[4:8])), true
-					}
-				case 1:
-					if len(payload) >= 12 {
-						return binary.BigEndian.Uint64(payload[4:12]), true
-					}
-				}
-			}
-		}
-		box = box[size:]
-	}
-	return 0, false
-}
-
 // Segment is one canonical segment held in the live window: a track's
 // verbatim [c2pa?][muxl][moof][mdat] bytes plus the timing the playlist needs.
 type Segment struct {
@@ -84,8 +51,15 @@ type Segment struct {
 	Seq           uint64
 	DurationTicks uint64
 	SampleCount   uint32
-	data          []byte
-	byteSize      int
+	// Start is the segment's wall-clock start time (the segment record's
+	// startTime), or the zero time when the feeder did not know it (see
+	// [Writer.ObserveAt]). Of a joined fragment, the start of its first piece.
+	Start time.Time
+	// FirstDecode is the tfdt (baseMediaDecodeTime, in the track timescale)
+	// of the segment's first sample.
+	FirstDecode uint64
+	data        []byte
+	byteSize    int
 	// SourceStarts records the wall-clock start times (Unix ms) of the signed
 	// canonical segments joined into this fragment, so older DVR segments whose
 	// in-memory data was pruned can be served on demand from storage.
@@ -156,10 +130,13 @@ type Writer struct {
 	lastArrival time.Time
 	finished    bool
 	sealed      bool
-	dvrActive   bool
-	dvrEnabled  bool
-	dvrWindow   time.Duration // <= 0 means keep full active stream DVR history
-	redacted    []redactedRange
+	// epoch is the start time of the first segment observed with a start time:
+	// the zero of the subtitle rendition's cue timeline (see SubtitleWindow).
+	epoch      time.Time
+	dvrActive  bool
+	dvrEnabled bool
+	dvrWindow  time.Duration // <= 0 means keep full active stream DVR history
+	redacted   []redactedRange
 	writerConfig
 }
 
@@ -263,6 +240,7 @@ func (w *Writer) Cutover() *Writer {
 		tracks:       map[string]*Track{},
 		firstSeq:     firstSeq,
 		lastArrival:  w.now(),
+		epoch:        w.epoch,
 		dvrActive:    w.dvrActive,
 		dvrEnabled:   w.dvrEnabled,
 		dvrWindow:    w.dvrWindow,
@@ -297,10 +275,13 @@ func (w *Writer) Observe(ev *muxl.MuxlEvent) error {
 	return w.observe(ev, time.Time{}, true)
 }
 
-// ObserveAt is Observe with the source segment's media wall-clock start time,
-// used to resolve storage-backed DVR segments once their in-memory bytes age out.
-func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
-	return w.observe(ev, sourceStart, true)
+// ObserveAt is Observe with the wall-clock start time of a segment event's
+// segment (the segment record's startTime). It anchors the live subtitle
+// rendition (see [Writer.SubtitleWindow]) to the media timeline, and finds DVR
+// segments in storage once their in-memory bytes age out. The zero time means
+// unknown, and a window fed no start times offers no subtitles.
+func (w *Writer) ObserveAt(ev *muxl.MuxlEvent, start time.Time) error {
+	return w.observe(ev, start, true)
 }
 
 // ObserveUnarchived folds non-archived rendition addenda (e.g. live transcoded qualities)
@@ -311,11 +292,11 @@ func (w *Writer) ObserveUnarchived(ev *muxl.MuxlEvent) error {
 
 // ObserveUnarchivedAt is ObserveUnarchived with the source segment's media start time,
 // allowing RedactRange to purge matching transcoded rendition fragments immediately.
-func (w *Writer) ObserveUnarchivedAt(ev *muxl.MuxlEvent, sourceStart time.Time) error {
-	return w.observe(ev, sourceStart, false)
+func (w *Writer) ObserveUnarchivedAt(ev *muxl.MuxlEvent, start time.Time) error {
+	return w.observe(ev, start, false)
 }
 
-func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived bool) error {
+func (w *Writer) observe(ev *muxl.MuxlEvent, start time.Time, archived bool) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.sealed {
@@ -343,9 +324,12 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 
 	case "segment", "signed-segment":
 		now := w.now()
+		if w.epoch.IsZero() {
+			w.epoch = start
+		}
 		w.lastArrival = now
-		hasStart := !sourceStart.IsZero()
-		startMs := sourceStart.UnixMilli()
+		hasStart := !start.IsZero()
+		startMs := start.UnixMilli()
 		var isRedacted, isExcised bool
 		var replInits map[string][]byte
 		if hasStart {
@@ -374,7 +358,7 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 			chunk := ev.Tracks[tid]
 			disc := t.pendingDiscontinuity
 			t.pendingDiscontinuity = false
-			if tfdt, ok := firstTFDT(chunk); ok {
+			if tfdt, ok := muxl.FirstTFDT(chunk); ok {
 				if t.tfdtSeen {
 					expected := t.lastTFDT + t.lastDur
 					tolerance := max(t.lastDur/2, uint64(t.Timescale))
@@ -425,6 +409,8 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 				Seq:           t.nextSeq,
 				DurationTicks: ev.Durations[tid],
 				SampleCount:   ev.SampleCounts[tid],
+				Start:         start,
+				FirstDecode:   firstDecode(ev, tid),
 				data:          segData,
 				byteSize:      len(chunk),
 				SourceStarts:  starts,
@@ -442,8 +428,8 @@ func (w *Writer) observe(ev *muxl.MuxlEvent, sourceStart time.Time, archived boo
 			if (!w.trackDVR(t)) && w.retention <= 0 && w.window > 0 {
 				// No time-based retention: hold a window's worth of grace
 				// behind the advertised playlist, then let go.
-				if start, _ := w.advertisedRange(t); start > w.window {
-					drop := start - w.window
+				if first, _ := w.advertisedRange(t); first > w.window {
+					drop := first - w.window
 					w.dropLeading(t, drop)
 				}
 			}
@@ -1032,6 +1018,13 @@ func (w *Writer) MediaPlaylist(trackID, initURL string, segURI func(seq uint64) 
 // selectable alternate); stems are left out; video tracks become
 // EXT-X-STREAM-INF variants.
 func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
+	return w.MasterPlaylistWithSubtitles(trackURL, nil)
+}
+
+// MasterPlaylistWithSubtitles is MasterPlaylist plus a SubtitlesGroup of
+// WebVTT renditions that every video variant references. No subtitles
+// renders exactly MasterPlaylist.
+func (w *Writer) MasterPlaylistWithSubtitles(trackURL func(trackID string) string, subs []SubtitleRendition) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.evictExpired(w.now())
@@ -1051,6 +1044,9 @@ func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
 		}
 		fmt.Fprintf(&b, "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=%q,NAME=%q,DEFAULT=%s,AUTOSELECT=YES,CHANNELS=%q,URI=%q\n",
 			"audio", t.Codec, def, strconv.Itoa(int(maxU32(t.Channels, 2))), trackURL(tid))
+	}
+	for _, s := range subs {
+		b.WriteString(s.MediaLine() + "\n")
 	}
 	hasArchivedVideo := false
 	if w.dvrActive && w.dvrEnabled {
@@ -1074,11 +1070,14 @@ func (w *Writer) MasterPlaylist(trackURL func(trackID string) string) string {
 			codecs = t.Codec + "," + audioCodec
 		}
 		bw := t.peakBitrate()
+		attrs := ""
 		if haveAudio {
-			fmt.Fprintf(&b, "#EXT-X-STREAM-INF:AUDIO=%q,BANDWIDTH=%d,CODECS=%q,RESOLUTION=%dx%d\n", "audio", bw, codecs, t.Width, t.Height)
-		} else {
-			fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,CODECS=%q,RESOLUTION=%dx%d\n", bw, codecs, t.Width, t.Height)
+			attrs += fmt.Sprintf("AUDIO=%q,", "audio")
 		}
+		if len(subs) > 0 {
+			attrs += fmt.Sprintf("SUBTITLES=%q,", SubtitlesGroup)
+		}
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:%sBANDWIDTH=%d,CODECS=%q,RESOLUTION=%dx%d\n", attrs, bw, codecs, t.Width, t.Height)
 		b.WriteString(trackURL(tid) + "\n")
 	}
 	return b.String()

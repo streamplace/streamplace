@@ -41,12 +41,9 @@ func mustURI(t *testing.T, s string) syntax.ATURI {
 	return u
 }
 
-// putHostedVideo writes a media.track backed by blobCID plus a sourceTracks
-// video referencing it — the shape getVideoList resolves to a content blob.
-func putHostedVideo(t *testing.T, m model.Model, videoURI, trackURI, blobCID string) {
+func putTrack(t *testing.T, m model.Model, trackURI, blobCID string) {
 	t.Helper()
-	ctx := context.Background()
-	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+	require.NoError(t, m.UpsertMediaTrack(context.Background(), placestream.MediaTrack{
 		LexiconTypeID: constants.PLACE_STREAM_MEDIA_TRACK,
 		Track: placestream.MediaTrack_Track{
 			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{
@@ -57,7 +54,14 @@ func putHostedVideo(t *testing.T, m model.Model, videoURI, trackURI, blobCID str
 			},
 		},
 	}, mustURI(t, trackURI)))
+}
 
+// putHostedVideo writes a media.track backed by blobCID plus a sourceTracks
+// video referencing it — the shape getVideoList resolves to a content blob.
+func putHostedVideo(t *testing.T, m model.Model, videoURI, trackURI, blobCID string) {
+	t.Helper()
+	ctx := context.Background()
+	putTrack(t, m, trackURI, blobCID)
 	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
 		LexiconTypeID: constants.PLACE_STREAM_VIDEO,
 		Title:         videoURI,
@@ -268,10 +272,7 @@ func TestReindexOriginsRecoversStoredVODs(t *testing.T) {
 		// Force the recoverable VOD onto a later page of the SQLite scan.
 		require.NoError(t, mod.UpsertVideo(ctx, *remote, mustURI(t, fmt.Sprintf("%sremote-%03d", videos, i))))
 	}
-	orphan, err := mod.GetMediaTrackByURI(ctx, tracks+"old")
-	require.NoError(t, err)
-	orphan.Track.MediaDefs_MuxlTrack.Blob = orphanCID
-	require.NoError(t, mod.UpsertMediaTrack(ctx, *orphan, mustURI(t, tracks+"orphan")))
+	putTrack(t, mod, tracks+"orphan", orphanCID)
 	require.NoError(t, mod.UpsertVideo(ctx, placestream.Video{
 		LexiconTypeID: constants.PLACE_STREAM_VIDEO,
 		Title:         "A clip from the old video",

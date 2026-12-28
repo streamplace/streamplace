@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
+	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/atproto"
 	c2patypes "stream.place/streamplace/pkg/c2patypes"
@@ -107,6 +108,7 @@ type validatedSegment struct {
 	repoDID       string
 	signingKeyDID string
 	local         bool
+	archive       *captionArchive // the local ingest session's archival captions; see withCaptionArchive
 }
 
 // validateSource verifies + media-parses a bare canonical .m4s, resolves the
@@ -235,6 +237,7 @@ func (mm *MediaManager) validateSource(ctx context.Context, buf []byte, local bo
 		repoDID:       repoDID,
 		signingKeyDID: signingKeyDID,
 		local:         local,
+		archive:       captionArchiveFrom(ctx),
 	}, nil
 }
 
@@ -266,22 +269,13 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// Hold the canonical segment in the stream's in-memory buffer, the recent
 	// part of the stream that clips (and moderation reports) draw on.
 	clipPolicy := ""
-	dvrEnabled := constants.DefaultDVREnabled
-	dvrWindow := int64(constants.DefaultDVRWindowSeconds)
-	if meta.DistributionPolicy != nil {
-		if meta.DistributionPolicy.ClippingPolicy != nil {
-			clipPolicy = *meta.DistributionPolicy.ClippingPolicy
-		}
-		if meta.DistributionPolicy.DVREnabled != nil {
-			dvrEnabled = *meta.DistributionPolicy.DVREnabled
-		}
-		if meta.DistributionPolicy.DVRWindowSeconds != nil {
-			dvrWindow = *meta.DistributionPolicy.DVRWindowSeconds
-		}
+	if meta.DistributionPolicy != nil && meta.DistributionPolicy.ClippingPolicy != nil {
+		clipPolicy = *meta.DistributionPolicy.ClippingPolicy
 	}
-	if !dvrEnabled {
-		clipPolicy = constants.ClippingPolicyOff
-	}
+	// Rewinding past the live window needs a recording, which is for streamers
+	// this node keeps VODs of.
+	dvrEnabled, dvrWindow := meta.DistributionPolicy.DVR()
+	dvrEnabled = dvrEnabled && mm.cli.Allowed(ctx, vs.repoDID, access.RoleVOD)
 	mm.bufferSegmentWithPolicy(vs.repoDID, meta.StartTime.Time(), meta.Published, vs.local, clipPolicy, seg)
 
 	// Fold the validated segment into the streamer's live-HLS window, off the
@@ -290,13 +284,12 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// serve its live HLS. WithoutCancel keeps the feed alive past this request.
 	// Pre-live segments are folded in too; the handlers gate them on a
 	// playback token (see feedLiveWindow).
-	dvrFlag := dvrEnabled
 	feedCtx := context.WithoutCancel(ctx)
 	repoDID := vs.repoDID
 	segStart := meta.StartTime.Time()
 	segPub := meta.Published
 	mm.enqueueLiveWindowFeed(repoDID, func() {
-		mm.feedLiveWindowWithDVR(feedCtx, repoDID, seg, segStart, segPub, &dvrFlag, dvrWindow)
+		mm.feedLiveWindowWithDVR(feedCtx, repoDID, seg, segStart, segPub, &dvrEnabled, dvrWindow)
 	})
 	if !vs.local {
 		// A replicated stream's renditions arrive separately; keep this
@@ -349,6 +342,7 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	if err := muxl.RunMuxlWrap(ctx, bytes.NewReader(seg), "flat", &playable); err != nil {
 		return fmt.Errorf("wrap segment for distribution: %w", err)
 	}
+	mm.distributeCaptions(ctx, vs, seg, playable.Bytes())
 
 	mm.notifySubscribers(ctx, &NewSegmentNotification{
 		Segment:  dbSeg,
@@ -356,6 +350,7 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 		Muxl:     seg,
 		Metadata: meta,
 		Local:    vs.local,
+		archive:  vs.archive,
 	})
 	aqt := aqtime.FromTime(meta.StartTime.Time())
 	log.Log(ctx, "successfully ingested segment", "user", vs.repoDID, "signingKey", vs.signingKeyDID, "timestamp", aqt.FileSafeString(), "segmentID", vs.label)

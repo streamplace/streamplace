@@ -7,12 +7,89 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+// A failed worker must reopen the same push without waiting for another PUSH_REWRITE.
+func TestMistPullWorkerRecovery(t *testing.T) {
+	mm, _ := getStaticTestMediaManager(t)
+	key := newBareSegmentSigner(t)
+	ms, err := MakeMediaSigner(t.Context(), mm.cli, key.DID(), key.Signer, mm.model)
+	require.NoError(t, err)
+	mm.cli.AllowedStreams = []string{ms.Streamer()}
+	mm.cli.WideOpen = false
+	mm.cli.IsolatedIngest = true
+	// Leave room for the UUID in the Unix socket path.
+	mm.cli.DataDir, err = os.MkdirTemp("", "mist-")
+	require.NoError(t, err)
+	defer os.RemoveAll(mm.cli.DataDir)
+	mp4 := makeH264AACFMP4(t, t.Context(), getFixture("5sec.mp4"))
+	name := "stream+" + ms.Streamer() + "_123"
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/"+name+".mp4" {
+			t.Errorf("unexpected pull %s", r.URL.Path)
+		}
+		switch calls.Add(1) {
+		case 1:
+			// A real worker reports a fatal pipeline error on invalid input.
+			_, _ = w.Write(matroskaMagic)
+		case 2:
+			_, _ = w.Write(mp4)
+		default:
+			t.Error("retried after a clean End")
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	mm.cli.MistHTTPPort = srv.Listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, mm.MistPullIngest(ctx, name, ms))
+	require.Equal(t, int32(2), calls.Load())
+	require.Eventually(t, func() bool { return mm.GetLiveWindow(ms.Streamer()) != nil }, 5*time.Second, 20*time.Millisecond)
+	require.False(t, mm.LiveWindowPublished(ms.Streamer()), "recovering a worker cannot take a preview public")
+}
+
+func TestMistPullKickStopsWorker(t *testing.T) {
+	mm, _ := getStaticTestMediaManager(t)
+	ms := newBareSegmentSigner(t)
+	mm.cli.IsolatedIngest = true
+	dir, err := os.MkdirTemp("", "mist-")
+	require.NoError(t, err)
+	defer os.RemoveAll(dir)
+	mm.cli.DataDir = dir
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+	mm.cli.MistHTTPPort = srv.Listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- mm.MistPullIngest(ctx, "stream+test_123", ms) }()
+	sockets, err := mm.ingestWorkerSocketDir()
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		socks, _ := DiscoverWorkerSockets(sockets)
+		return len(socks) == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	mm.bus.Publish(ms.Streamer(), NewStreamKick("bitrate", "too high"))
+	require.ErrorIs(t, <-done, errIngestRevoked)
+	require.Equal(t, int32(1), calls.Load())
+	socks, err := DiscoverWorkerSockets(sockets)
+	require.NoError(t, err)
+	require.Empty(t, socks)
+}
 
 // TestMistPullConnect drives mistPullConnect against a fake Mist: the first
 // request 404s (the push hasn't started flowing yet — PUSH_REWRITE fires

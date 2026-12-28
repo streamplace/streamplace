@@ -8,10 +8,9 @@ test("login typeahead matches the input's typography and baseline", async ({
   const url = process.env.SERVER_HTTPS_URL;
   test.skip(!url, "The login form requires the harness's HTTPS metadata.");
   await page.route(
-    "https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead*",
+    `${url}/xrpc/app.bsky.actor.searchActorsTypeahead*`,
     (route) =>
       route.fulfill({
-        headers: { "Access-Control-Allow-Origin": "*" },
         json: {
           actors: [
             { did: process.env.ACCOUNT_DID, handle: "alice.example.test" },

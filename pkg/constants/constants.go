@@ -11,7 +11,7 @@ const (
 	ClippingPolicyEveryone           = "everyone"
 	ClippingPolicyMods               = "mods"
 	ClippingPolicyOff                = "off"
-	DefaultDVREnabled                = true
+	DefaultDVREnabled                = false
 	DefaultDVRWindowSeconds          = -1
 	RedactModeBoth                   = "both"
 	RedactModeAudio                  = "audio"
@@ -51,6 +51,9 @@ var PLACE_STREAM_VOD_COMMENT = "place.stream.vod.comment"                     //
 var PLACE_STREAM_LIKE = "place.stream.like"                                   //nolint:all
 var PLACE_STREAM_VOD_GATE = "place.stream.vod.gate"                           //nolint:all
 var PLACE_STREAM_CLIP_GATE = "place.stream.clip.gate"                         //nolint:all
+var TAML_TRANSCRIPT = "ing.dasl.taml.transcript"                              //nolint:all
+var TAML_CHUNK = "ing.dasl.taml.chunk"                                        //nolint:all
+var MUXL_TRACK = "ing.dasl.muxl.track"                                        //nolint:all
 
 // Streamplace badge types
 const (

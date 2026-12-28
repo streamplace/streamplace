@@ -16,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/replication"
 	"stream.place/streamplace/pkg/statedb"
+	"stream.place/streamplace/pkg/vod"
 )
 
 // director is responsible for managing the lifecycle of a stream, making business
@@ -37,10 +38,13 @@ type Director struct {
 	localDB          localdb.LocalDB
 	atsync           *atproto.ATProtoSynchronizer
 	vodStore         blob.Store
+	recordings       *vod.Recordings
 }
 
-func (d *Director) SetVODStore(store blob.Store) {
-	d.vodStore = store
+// SetRecordings gives the director somewhere to keep recordings of streams, and
+// the track records of them.
+func (d *Director) SetRecordings(r *vod.Recordings) {
+	d.recordings, d.vodStore = r, r.Store
 }
 
 func NewDirector(mm *media.MediaManager, mod model.Model, cli *config.CLI, bus *bus.Bus, op *oatproxy.OATProxy, statefulDB *statedb.StatefulDB, replicator replication.Replicator, ldb localdb.LocalDB, atsync *atproto.ATProtoSynchronizer) *Director {
@@ -74,15 +78,16 @@ func (d *Director) CutoverLiveRecording(ctx context.Context, streamer string) {
 	}
 }
 
-// CutoverLiveRecordingSync flushes all pending live segments for streamer and awaits completion of the open recording object.
-func (d *Director) CutoverLiveRecordingSync(ctx context.Context, streamer string) error {
+// FlushLiveRecording completes the current object of streamer's recording, if
+// this node is making it, and publishes the tracks it extends.
+func (d *Director) FlushLiveRecording(ctx context.Context, streamer string) error {
 	d.streamSessionsMu.Lock()
 	ss := d.streamSessions[streamer]
 	d.streamSessionsMu.Unlock()
 	if ss == nil {
 		return nil
 	}
-	return ss.s3CutoverSync(ctx)
+	return ss.flushRecording(ctx)
 }
 
 func (d *Director) Start(ctx context.Context) error {
@@ -91,7 +96,7 @@ func (d *Director) Start(ctx context.Context) error {
 	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
-		return d.runDVRExpiryLoop(ctx)
+		return d.sweepRecordingsLoop(ctx)
 	})
 	for {
 		select {
@@ -125,6 +130,7 @@ func (d *Director) Start(ctx context.Context) error {
 					localDB:              d.localDB,
 					atsync:               d.atsync,
 					vodStore:             d.vodStore,
+					recordings:           d.recordings,
 				}
 				d.streamSessions[not.Segment.RepoDID] = ss
 				g.Go(func() error {

@@ -28,6 +28,7 @@ import (
 	"stream.place/streamplace/pkg/localdb"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/stt"
 
 	"stream.place/streamplace/pkg/log"
 
@@ -44,9 +45,13 @@ const SegmentsDir = "segments"
 const StreamplaceMetadata = "cawg.metadata"
 
 type MediaManager struct {
-	cli            *config.CLI
-	liveWindows    map[string]*livehls.Writer
-	liveWindowsMut sync.Mutex
+	cli *config.CLI
+	// STT is the node-wide speech engine; nil disables auto recognition safely.
+	STT                 stt.Engine
+	CaptionEngineSocket string
+	captionMasters      sync.Map // streamer DID -> captionSession
+	liveWindows         map[string]*livehls.Writer
+	liveWindowsMut      sync.Mutex
 	// liveWindowPublished is, per streamer, whether the latest segment fed
 	// into the window was published; guarded by liveWindowsMut.
 	liveWindowPublished map[string]bool
@@ -110,7 +115,9 @@ type MediaManager struct {
 	// per-DID transcoder rebuilds when a streamer reconnects rather than feeding
 	// the restarted media timeline into the previous session's continuous encoder.
 	// See withIngestSession / feedStreamTranscoder.
-	ingestSessionSeq atomic.Uint64
+	ingestSessionSeq        atomic.Uint64
+	captionDistributionOnce sync.Once
+	captionDistribution     *captionDistribution
 }
 
 // nextIngestSession claims a fresh monotonic ingest-session epoch for a new live
@@ -131,6 +138,9 @@ type NewSegmentNotification struct {
 	Muxl     []byte
 	Metadata *SegmentMetadata
 	Local    bool
+	// archive re-times this local segment's captions for its recorded copy;
+	// see ArchiveCopy.
+	archive *captionArchive
 }
 
 func RunSelfTest(ctx context.Context) error {
@@ -505,10 +515,6 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		v := *cp
 		policy.ClippingPolicy = &v
 	}
-	if policy.DVREnabled != nil && !*policy.DVREnabled {
-		off := constants.ClippingPolicyOff
-		policy.ClippingPolicy = &off
-	}
 
 	if metadataConfig.DistributionPolicy.DeleteAfter != nil {
 		// deleteAfter contains an offset in seconds from creation time
@@ -542,13 +548,7 @@ func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
 	}
 	for i := range segs {
 		cfg := extractMetadataConfiguration(&segs[i].Manifest)
-		if cfg == nil || cfg.DistributionPolicy == nil {
-			continue
-		}
-		if cfg.DistributionPolicy.DvrEnabled != nil && !*cfg.DistributionPolicy.DvrEnabled {
-			return constants.ClippingPolicyOff
-		}
-		if cfg.DistributionPolicy.ClippingPolicy == nil {
+		if cfg == nil || cfg.DistributionPolicy == nil || cfg.DistributionPolicy.ClippingPolicy == nil {
 			continue
 		}
 		if cp := *cfg.DistributionPolicy.ClippingPolicy; IsValidClippingPolicy(cp) {

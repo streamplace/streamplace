@@ -3,7 +3,6 @@ package spxrpc
 import (
 	"context"
 	"errors"
-	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -11,11 +10,13 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
 
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/model"
 	placestream "stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/s3"
+	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -28,486 +29,355 @@ func (s *Server) handlePlaceStreamModerationRedactMedia(ctx context.Context, bod
 	default:
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "mode must be 'both', 'audio', or 'video'")
 	}
-
 	streamerDID, err := s.resolveStreamer(ctx, strings.TrimSpace(body.Streamer))
 	if err != nil {
 		return nil, err
 	}
-
 	modCtx, err := s.GetDelegatedModerationContext(ctx, streamerDID, "redactMedia")
 	if err != nil {
 		return nil, err
 	}
 	ctx = log.WithLogValues(ctx, "func", "redactMedia", "streamer", streamerDID, "moderator", modCtx.ModeratorDID, "mode", body.Mode)
-
-	if s.playbackStore == nil {
+	if s.playbackStore == nil || s.Recordings == nil {
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 	}
 
-	// Branch 1: Redact a root VOD (videoUri + startMs + endMs).
+	rd := &redaction{s: s, Redaction: &vod.Redaction{Recordings: s.Recordings, DID: streamerDID, Mode: body.Mode}}
 	if body.VideoUri != nil && strings.TrimSpace(*body.VideoUri) != "" {
-		return s.redactVODMedia(ctx, streamerDID, strings.TrimSpace(*body.VideoUri), body)
-	}
-
-	// Branch 2: Redact a livestream / DVR recording range (start + end wall-clock timestamps).
-	if body.Start == nil || body.End == nil {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "start and end are required when videoUri is omitted")
-	}
-	start, err := time.Parse(time.RFC3339, *body.Start)
-	if err != nil {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "start must be a datetime")
-	}
-	end, err := time.Parse(time.RFC3339, *body.End)
-	if err != nil || !end.After(start) {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "end must be a datetime after start")
-	}
-
-	// Drain queued recorder work before taking the per-streamer redaction lock.
-	if err := s.flushActiveLiveRecording(ctx, streamerDID, end); err != nil {
+		if err := rd.pickVideo(ctx, strings.TrimSpace(*body.VideoUri), body.StartMs, body.EndMs); err != nil {
+			return nil, err
+		}
+	} else if err := rd.pickStream(body.Start, body.End); err != nil {
 		return nil, err
 	}
 
-	if s.statefulDB != nil {
-		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
-		if lerr != nil {
-			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to acquire redaction lock")
-		}
-		defer unlock()
-	}
-
-	if err := s.flushAndVerifyNoOverlappingOpenRecording(ctx, streamerDID, end); err != nil {
-		return nil, err
-	}
-
-	liveCount, affectedLivestreams, liveErr := vod.RedactLiveSegmentsUnlocked(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, start, end, body.Mode)
-	if liveErr != nil && !errors.Is(liveErr, vod.ErrClipNotFound) {
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, liveErr.Error())
-	}
-
-	// Propagate redaction to any already-finalized livestream VODs covering [start, end].
-	vodCount, vodErr := s.redactConnectedLivestreamVODsLocked(ctx, streamerDID, start, end, body.Mode, affectedLivestreams)
-	if vodErr != nil {
-		return nil, vodErr
-	}
-	if liveCount == 0 && vodCount == 0 {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "NotFound")
-	}
-
-	s.liveClipCache.clear()
-	count := max(liveCount, vodCount)
-	log.Log(ctx, "redacted livestream media segments", "redactedSegments", count, "liveSegments", liveCount, "vodSegments", vodCount)
-	return &placestream.ModerationRedactMedia_Output{
-		RedactedSegments: int64(count),
-	}, nil
-}
-
-func (s *Server) flushActiveLiveRecording(ctx context.Context, streamerDID string, end time.Time) error {
-	if s.ATSync != nil && s.ATSync.FlushLiveRecording != nil {
-		if err := s.ATSync.FlushLiveRecording(ctx, streamerDID); err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "failed to flush active recording: "+err.Error())
-		}
-		return nil
-	}
-	if s.ATSync != nil && s.ATSync.LivestreamEnded != nil {
-		s.ATSync.LivestreamEnded(ctx, streamerDID)
-		deadline := time.Now().Add(2 * time.Second)
-		for s.statefulDB != nil && time.Now().Before(deadline) {
-			openSeg, oerr := s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
-			if oerr != nil || openSeg == nil || openSeg.StartedAt.After(end) {
-				break
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-	}
-	return nil
-}
-
-func (s *Server) flushAndVerifyNoOverlappingOpenRecording(ctx context.Context, streamerDID string, end time.Time) error {
-	if s.statefulDB == nil {
-		return nil
-	}
-	openSeg, err := s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
-	if err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	}
-	if openSeg != nil && !openSeg.StartedAt.After(end) {
-		if ferr := s.flushActiveLiveRecording(ctx, streamerDID, end); ferr != nil {
-			return ferr
-		}
-		openSeg, err = s.statefulDB.LatestOpenS3Segment(ctx, streamerDID, time.Now().Add(-s3.MaxOpenObjectAge))
-		if err != nil {
-			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-		}
-		if openSeg != nil && !openSeg.StartedAt.After(end) {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
-		}
-	}
-	return nil
-}
-
-func (s *Server) redactVODMedia(ctx context.Context, streamerDID, rawVideoURI string, body *placestream.ModerationRedactMedia_Input) (*placestream.ModerationRedactMedia_Output, error) {
-	if body.StartMs == nil || body.EndMs == nil {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "startMs and endMs are required when videoUri is provided")
-	}
-	startMS, endMS := *body.StartMs, *body.EndMs
-	if startMS < 0 || endMS <= startMS {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "bounds must satisfy 0 <= startMs < endMs")
-	}
-
-	aturi, err := s.normalizeURI(ctx, rawVideoURI)
-	if err != nil || aturi.Collection() != videoCollection {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "videoUri must be a valid place.stream.video AT-URI")
-	}
-	if aturi.Authority().String() != streamerDID {
-		return nil, echo.NewHTTPError(http.StatusForbidden, "videoUri does not belong to streamer")
-	}
-	uri := aturi.String()
-
-	if s.statefulDB != nil {
-		unlock, lerr := s.statefulDB.GetNamedLock("media-redact:" + streamerDID)
-		if lerr != nil {
-			return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to acquire redaction lock")
-		}
-		defer unlock()
-	}
-
-	videoRec, err := s.loadVideoRecord(ctx, uri)
+	unlock, err := s.lockRecordings(ctx, streamerDID, rd.to)
 	if err != nil {
 		return nil, err
 	}
-	if videoRec.Source.MediaDefs_SourceTracks == nil {
-		return nil, echo.NewHTTPError(http.StatusBadRequest, "redaction targets source VODs; clips update automatically when their source is redacted")
-	}
-	oldBlobCID, err := s.firstTrackBlob(ctx, videoRec.Source.MediaDefs_SourceTracks)
-	if err != nil {
-		return nil, err
-	}
-	oldMeta, err := s.cachedMetafile(ctx, oldBlobCID)
-	if err != nil {
-		return nil, err
-	}
-
-	origStartMS, origEndMS := mapPresentationToOriginalMS(oldMeta, startMS, endMS)
-	res, err := s.executeRedactVODLocked(ctx, streamerDID, aturi, videoRec, oldBlobCID, oldMeta, origStartMS, origEndMS, body.Mode)
-	if err != nil {
-		return nil, err
-	}
-
-	// Propagate redaction to live-rec/ recordings when this VOD is a replay of a livestream.
-	if lsURIs := livestreamConnections(videoRec, streamerDID); len(lsURIs) > 0 {
-		if liveFrom, liveTo, ok := s.resolveVODRedactionWallSpan(ctx, lsURIs, res, origStartMS, origEndMS); ok {
-			if _, _, lerr := vod.RedactLiveSegmentsUnlocked(ctx, s.statefulDB, s.playbackStore, s.mm, streamerDID, liveFrom, liveTo, body.Mode); lerr != nil && !errors.Is(lerr, vod.ErrClipNotFound) {
-				return nil, echo.NewHTTPError(http.StatusInternalServerError, lerr.Error())
-			}
-			s.liveClipCache.clear()
+	defer unlock()
+	if err := rd.run(ctx); err != nil {
+		var he *echo.HTTPError
+		if errors.As(err, &he) {
+			return nil, he
 		}
-	}
-
-	log.Log(ctx, "redacted VOD media", "uri", uri, "oldBlobCid", oldBlobCID, "newBlobCid", res.NewBlobCID, "redactedSegments", res.RedactedSegments)
-	vURI := res.VideoURI
-	bCID := res.NewBlobCID
-	return &placestream.ModerationRedactMedia_Output{
-		RedactedSegments: int64(res.RedactedSegments),
-		VideoUri:         &vURI,
-		BlobCid:          &bCID,
-	}, nil
-}
-
-func (s *Server) executeRedactVODLocked(ctx context.Context, streamerDID string, aturi *syntax.ATURI, videoRec *placestream.Video, oldBlobCID string, oldMeta *vod.Metafile, origStartMS, origEndMS int64, mode string) (*vod.RedactVODResult, error) {
-	res, err := vod.RedactVOD(ctx, s.cli, s.statefulDB, s.playbackStore, s.mm, vod.RedactVODInput{
-		RepoDID:     streamerDID,
-		VideoURI:    aturi.String(),
-		VideoRecord: videoRec,
-		OldBlobCID:  oldBlobCID,
-		OldMeta:     oldMeta,
-		OrigStartMS: origStartMS,
-		OrigEndMS:   origEndMS,
-		Mode:        mode,
-		SigningKey:  s.activeSigningKey(streamerDID),
-	})
-	switch {
-	case errors.Is(err, vod.ErrClipNotFound):
-		return nil, echo.NewHTTPError(http.StatusNotFound, "NotFound")
-	case errors.Is(err, vod.ErrRedactAllSegments):
-		return nil, echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	case err != nil:
+		log.Error(ctx, "redaction failed; run it again to finish it", "error", err)
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-
-	s.evictVideoParts(oldBlobCID)
-	if s.cli != nil && s.model != nil {
-		_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), res.NewBlobCID, res.BlobSize, "video/mp4")
+	if rd.Segments == 0 {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "NotFound")
 	}
-	if s.model != nil {
-		for _, tr := range res.Tracks {
-			if tr.Record != nil {
-				if tURI, uerr := syntax.ParseATURI(tr.URI); uerr == nil {
-					_ = s.model.UpsertMediaTrack(ctx, *tr.Record, tURI)
-				}
-			}
-		}
-		if res.VideoRecord != nil {
-			_ = s.model.UpsertVideo(ctx, *res.VideoRecord, *aturi)
+	log.Log(ctx, "redacted media", "from", rd.from, "to", rd.to, "segments", rd.Segments, "blobs", len(rd.Replaced))
+	out := &placestream.ModerationRedactMedia_Output{RedactedSegments: int64(rd.Segments)}
+	if rd.video != "" {
+		out.VideoUri = &rd.video
+		if now, ok := rd.Replaced[rd.videoBlob]; ok && len(now.Tracks) > 0 {
+			out.BlobCid = &now.Tracks[0].CID
 		}
 	}
-	return res, nil
+	return out, nil
 }
 
-func (s *Server) resolveVODRedactionWallSpan(ctx context.Context, lsURIs []string, res *vod.RedactVODResult, origStartMS, origEndMS int64) (time.Time, time.Time, bool) {
-	if res != nil && res.WallStartMs != nil && res.WallEndMs != nil && *res.WallEndMs > *res.WallStartMs {
-		return time.UnixMilli(*res.WallStartMs).UTC(), time.UnixMilli(*res.WallEndMs).UTC(), true
+// lockRecordings completes the streamer's open recording if it reaches back
+// before to, so that all of it can be rewritten, and locks the recordings.
+func (s *Server) lockRecordings(ctx context.Context, did string, to time.Time) (func(), error) {
+	unavailable := echo.NewHTTPError(http.StatusServiceUnavailable, "ClipUnavailable")
+	for range 3 {
+		if s.ATSync != nil && s.ATSync.FlushLiveRecording != nil {
+			if err := s.ATSync.FlushLiveRecording(ctx, did); err != nil {
+				return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "failed to flush active recording: "+err.Error())
+			}
+		}
+		unlock, err := s.statefulDB.GetNamedLock(statedb.StreamMediaLock(did))
+		if err != nil {
+			return nil, unavailable
+		}
+		open, err := s.statefulDB.LatestOpenS3Segment(ctx, did, time.Now().Add(-s3.MaxOpenObjectAge))
+		if err == nil && (open == nil || !open.StartedAt.Before(to)) {
+			return unlock, nil
+		}
+		unlock()
+		if err != nil {
+			return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
 	}
-	anchorMs := s.livestreamRecordingAnchorMs(ctx, lsURIs)
-	if anchorMs <= 0 || origEndMS <= origStartMS {
-		return time.Time{}, time.Time{}, false
-	}
-	return time.UnixMilli(anchorMs + origStartMS).UTC(), time.UnixMilli(anchorMs + origEndMS).UTC(), true
+	return nil, unavailable
 }
 
-func (s *Server) livestreamRecordingAnchorMs(ctx context.Context, lsURIs []string) int64 {
-	var anchorMs int64
-	if s.statefulDB != nil && len(lsURIs) > 0 {
-		if objs, err := s.statefulDB.ListAllS3SegmentsForLivestreams(ctx, lsURIs); err == nil {
-			for _, obj := range objs {
-				if obj.DVROnly {
-					continue
-				}
-				for _, seg := range obj.Segments {
-					if seg.StartMs > 0 && (anchorMs == 0 || seg.StartMs < anchorMs) {
-						anchorMs = seg.StartMs
-					}
-				}
-			}
-		}
-	}
-	if anchorMs == 0 && s.model != nil {
-		for _, u := range lsURIs {
-			if ls, err := s.model.GetLivestream(u); err == nil && ls != nil && !ls.CreatedAt.IsZero() {
-				ms := ls.CreatedAt.UnixMilli()
-				if anchorMs == 0 || ms < anchorMs {
-					anchorMs = ms
-				}
-			}
-		}
-	}
-	return anchorMs
+// redaction carries one redactMedia request through everything this node has of
+// the streamer's media.
+type redaction struct {
+	*vod.Redaction
+	s *Server
+	// from and to are the wall-clock time to redact, zero for a video that was
+	// never a livestream.
+	from, to time.Time
+	// video is the video the request names, if any, and videoBlob its source.
+	video, videoBlob string
+	startMS, endMS   int64 // on its original timeline
+	videoHit         func(vod.MetafileSegment, int64, int64) bool
 }
 
-func (s *Server) redactConnectedLivestreamVODsLocked(ctx context.Context, streamerDID string, start, end time.Time, mode string, affectedLivestreams []string) (int, error) {
-	if s.model == nil {
-		return 0, nil
+func (rd *redaction) pickStream(start, end *string) error {
+	if start == nil || end == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "start and end are required when videoUri is omitted")
 	}
-	candidateLS := map[string]bool{}
-	for _, u := range affectedLivestreams {
-		if u != "" {
-			candidateLS[u] = true
-		}
+	var err error
+	if rd.from, err = time.Parse(time.RFC3339, *start); err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "start must be a datetime")
 	}
-	if matches, err := s.model.GetLivestreamsForRepoInRange(streamerDID, start, end); err == nil {
-		for i := range matches {
-			if matches[i].URI != "" {
-				candidateLS[matches[i].URI] = true
-			}
-		}
+	if rd.to, err = time.Parse(time.RFC3339, *end); err != nil || !rd.to.After(rd.from) {
+		return echo.NewHTTPError(http.StatusBadRequest, "end must be a datetime after start")
 	}
-	videos, err := s.model.GetVideosForRepos(ctx, []string{streamerDID})
+	return nil
+}
+
+// pickVideo turns a range of a video into the segments to redact in it, and
+// into the time they were streamed if it was a livestream.
+func (rd *redaction) pickVideo(ctx context.Context, rawURI string, startMs, endMs *int64) error {
+	s := rd.s
+	if startMs == nil || endMs == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "startMs and endMs are required when videoUri is provided")
+	}
+	if *startMs < 0 || *endMs <= *startMs {
+		return echo.NewHTTPError(http.StatusBadRequest, "bounds must satisfy 0 <= startMs < endMs")
+	}
+	uri, err := s.normalizeURI(ctx, rawURI)
+	if err != nil || uri.Collection() != videoCollection {
+		return echo.NewHTTPError(http.StatusBadRequest, "videoUri must be a valid place.stream.video AT-URI")
+	}
+	if uri.Authority().String() != rd.DID {
+		return echo.NewHTTPError(http.StatusForbidden, "videoUri does not belong to streamer")
+	}
+	rec, err := s.loadVideoRecord(ctx, uri.String())
 	if err != nil {
-		return 0, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return err
 	}
-	startMs, endMs := start.UnixMilli(), end.UnixMilli()
-	totalRedacted := 0
-	handledBlobs := map[string]bool{}
-	// Old blob CID -> its redacted replacement, so every upload sharing that blob is repointed.
-	replaced := map[string]*vod.RedactVODResult{}
-
-	for _, row := range videos {
-		rec, rerr := row.ToRecord()
-		if rerr != nil || rec.Source.MediaDefs_SourceTracks == nil || (rec.IsClip != nil && *rec.IsClip) {
-			continue
-		}
-		conns := livestreamConnections(&rec, streamerDID)
-		if len(conns) == 0 {
-			continue
-		}
-		aturi, perr := syntax.ParseATURI(row.URI)
-		if perr != nil {
-			continue
-		}
-		oldBlobCID, berr := s.firstTrackBlob(ctx, rec.Source.MediaDefs_SourceTracks)
-		if berr != nil {
-			continue
-		}
-		handledBlobs[oldBlobCID] = true
-		oldMeta, merr := s.cachedMetafile(ctx, oldBlobCID)
-		if merr != nil {
-			continue
-		}
-
-		origStartMS, origEndMS, matched := wallRangeToVODOrigMS(oldMeta, startMs, endMs)
-		if !matched {
-			overlapsLS := false
-			for _, u := range conns {
-				if candidateLS[u] {
-					overlapsLS = true
-					break
-				}
-			}
-			if !overlapsLS {
-				continue
-			}
-			anchorMs := s.livestreamRecordingAnchorMs(ctx, conns)
-			if anchorMs <= 0 || endMs <= anchorMs {
-				continue
-			}
-			origStartMS = max(int64(0), startMs-anchorMs)
-			origEndMS = endMs - anchorMs
-			if origEndMS <= origStartMS {
-				continue
-			}
-		}
-
-		res, xerr := s.executeRedactVODLocked(ctx, streamerDID, &aturi, &rec, oldBlobCID, oldMeta, origStartMS, origEndMS, mode)
-		if xerr != nil {
-			var he *echo.HTTPError
-			if errors.As(xerr, &he) && he.Code == http.StatusNotFound {
-				continue
-			}
-			return totalRedacted, xerr
-		}
-		handledBlobs[res.NewBlobCID] = true
-		replaced[oldBlobCID] = res
-		totalRedacted += res.RedactedSegments
+	if rec.Source.MediaDefs_SourceTracks == nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "redaction targets source VODs; clips update automatically when their source is redacted")
 	}
-
-	// Also redact any finalized livestream VOD drafts (unpublished Upload rows) holding overlapping segments.
-	if s.statefulDB != nil {
-		if uploads, uerr := s.statefulDB.ListUploadsForRepo(ctx, streamerDID); uerr == nil {
-			for _, u := range uploads {
-				if u.ProcessingStatus != "done" || u.ContentCID == "" {
-					continue
-				}
-				if prev := replaced[u.ContentCID]; prev != nil {
-					if err := vod.RepointUpload(ctx, s.statefulDB, u.ID, u.SigningKey, prev); err != nil {
-						return totalRedacted, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-					}
-					continue
-				}
-				if handledBlobs[u.ContentCID] {
-					continue
-				}
-				oldMeta, merr := s.cachedMetafile(ctx, u.ContentCID)
-				if merr != nil {
-					continue
-				}
-				origStartMS, origEndMS, matched := wallRangeToVODOrigMS(oldMeta, startMs, endMs)
-				if !matched {
-					continue
-				}
-				signingKey := u.SigningKey
-				if signingKey == "" {
-					signingKey = oldMeta.SourceSigningKey
-				}
-				res, xerr := vod.RedactVOD(ctx, s.cli, s.statefulDB, s.playbackStore, s.mm, vod.RedactVODInput{
-					RepoDID:     streamerDID,
-					UploadID:    u.ID,
-					OldBlobCID:  u.ContentCID,
-					OldMeta:     oldMeta,
-					OrigStartMS: origStartMS,
-					OrigEndMS:   origEndMS,
-					Mode:        mode,
-					SigningKey:  signingKey,
-				})
-				if errors.Is(xerr, vod.ErrClipNotFound) {
-					continue
-				}
-				if errors.Is(xerr, vod.ErrRedactAllSegments) {
-					return totalRedacted, echo.NewHTTPError(http.StatusBadRequest, xerr.Error())
-				}
-				if xerr != nil {
-					return totalRedacted, echo.NewHTTPError(http.StatusInternalServerError, xerr.Error())
-				}
-				s.evictVideoParts(u.ContentCID)
-				if s.cli != nil && s.model != nil {
-					_ = s.model.UpsertOwnMediaOrigin(ctx, s.cli.ServerDID(), res.NewBlobCID, res.BlobSize, "video/mp4")
-				}
-				handledBlobs[u.ContentCID] = true
-				handledBlobs[res.NewBlobCID] = true
-				replaced[u.ContentCID] = res
-				totalRedacted += res.RedactedSegments
-			}
-		}
+	blobs, err := s.trackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
+	if err != nil {
+		return err
 	}
-	return totalRedacted, nil
-}
+	meta, err := s.cachedMetafile(ctx, blobs)
+	if err != nil {
+		return err
+	}
+	start, end := mapPresentationToOriginalMS(meta, *startMs, *endMs)
+	rd.video, rd.videoBlob, rd.startMS, rd.endMS = uri.String(), meta.BlobCID, start, end
+	rd.videoHit = func(_ vod.MetafileSegment, segStart, segEnd int64) bool { return segStart < end && segEnd > start }
 
-func wallRangeToVODOrigMS(meta *vod.Metafile, wallStartMs, wallEndMs int64) (int64, int64, bool) {
 	ref := referenceMetafileTrack(meta)
-	if ref == nil || ref.Timescale == 0 {
-		return 0, 0, false
+	if ref == nil {
+		return echo.NewHTTPError(http.StatusNotFound, "NotFound")
 	}
-	ts := float64(ref.Timescale)
-	var cursor uint64
-	hasWall := false
-	var minOrigTicks, maxOrigTicks uint64
-	matched := false
-	for _, seg := range ref.Segments {
-		segOrigStart := cursor
-		if seg.StartTicks != nil {
-			segOrigStart = *seg.StartTicks
-		}
-		segOrigEnd := segOrigStart + seg.DurationTicks
-		cursor = segOrigEnd
-		if seg.WallStartMs == nil {
-			continue
-		}
-		hasWall = true
-		ws := *seg.WallStartMs
-		we := ws + max(int64(1), int64(float64(seg.DurationTicks)*1e3/ts))
-		if we > wallStartMs && ws < wallEndMs {
-			if !matched || segOrigStart < minOrigTicks {
-				minOrigTicks = segOrigStart
-			}
-			if !matched || segOrigEnd > maxOrigTicks {
-				maxOrigTicks = segOrigEnd
-			}
-			matched = true
-		}
+	segs, _ := vod.FilterSegments(ref.Segments, ref.Timescale, &start, &end)
+	if len(segs) == 0 {
+		return echo.NewHTTPError(http.StatusNotFound, "NotFound")
 	}
-	if !hasWall || !matched {
-		return 0, 0, false
+	if rd.Mode == constants.RedactModeBoth && len(segs) == len(ref.Segments) {
+		return echo.NewHTTPError(http.StatusBadRequest, "cannot cut out all of the video; delete it instead")
 	}
-	origStartMS := int64(math.Ceil(float64(minOrigTicks) * 1e3 / ts))
-	origEndMS := max(origStartMS+1, int64(math.Floor(float64(maxOrigTicks)*1e3/ts)))
-	return origStartMS, origEndMS, true
+	first, last := segs[0], segs[len(segs)-1]
+	if first.WallStartMs != 0 && last.WallStartMs != 0 {
+		rd.from = time.UnixMilli(first.WallStartMs)
+		rd.to = time.UnixMilli(last.WallStartMs).Add(ticksToDuration(last.DurationTicks, ref.Timescale))
+	} else if anchor := s.recordingStart(ctx, rec); !anchor.IsZero() {
+		rd.from, rd.to = anchor.Add(time.Duration(start)*time.Millisecond), anchor.Add(time.Duration(end)*time.Millisecond)
+	}
+	return nil
 }
 
-func (s *Server) activeSigningKey(repoDID string) string {
-	if s.model == nil {
-		return ""
+// recordingStart is when the recording a video was made from began, for videos
+// that don't say when each of their segments was streamed.
+func (s *Server) recordingStart(ctx context.Context, rec *placestream.Video) time.Time {
+	var uris []string
+	for _, ref := range livestreamRefs(rec) {
+		uris = append(uris, ref.Uri)
 	}
-	keys, err := s.model.GetSigningKeysForRepo(repoDID)
+	objs, err := s.statefulDB.ListS3SegmentsForLivestreams(ctx, uris)
+	if err != nil || len(objs) == 0 {
+		return time.Time{}
+	}
+	return objs[0].StartedAt
+}
+
+// touchedVideo is a video that plays tracks the redaction may replace.
+type touchedVideo struct {
+	uri    string
+	rec    placestream.Video
+	tracks []vod.VideoTrack
+	blobs  []string // of its tracks, before the redaction
+	audio  string   // record of its main audio
+}
+
+func (rd *redaction) run(ctx context.Context) error {
+	s := rd.s
+	// Which blobs each video has now, before their records change.
+	videos, err := rd.videos(ctx)
 	if err != nil {
-		return ""
+		return err
 	}
-	var bestActive *model.SigningKey
-	var bestAny *model.SigningKey
-	for i := range keys {
-		k := &keys[i]
-		if bestAny == nil || k.CreatedAt.After(bestAny.CreatedAt) {
-			bestAny = k
+
+	if rd.videoHit != nil {
+		rd.Hit = rd.videoHit
+		for i := range videos {
+			if videos[i].uri == rd.video {
+				if err := rd.redactVideo(ctx, &videos[i]); err != nil {
+					return err
+				}
+			}
 		}
-		if k.RevokedAt != nil {
+	}
+	if !rd.from.IsZero() {
+		rd.Hit = vod.HitWallClock(rd.from, rd.to)
+		if err := rd.Stream(ctx, s.mm, rd.from, rd.to); err != nil {
+			return err
+		}
+		if err := rd.Recorded(ctx, s.mm, rd.from, rd.to); err != nil {
+			return err
+		}
+	}
+	for i := range videos {
+		if rd.Hit != nil && videos[i].uri != rd.video && strings.HasPrefix(videos[i].uri, "at://"+rd.DID+"/") {
+			if err := rd.redactVideo(ctx, &videos[i]); err != nil {
+				return err
+			}
+		}
+	}
+	uploads, err := s.statefulDB.ListUploadsForRepo(ctx, rd.DID)
+	if err != nil {
+		return err
+	}
+	for i := range uploads {
+		if err := rd.Upload(ctx, s.mm, &uploads[i]); err != nil {
+			return err
+		}
+	}
+	for cid := range rd.Replaced {
+		s.evictVideoParts(cid)
+	}
+	if rd.Mode != constants.RedactModeVideo {
+		if err := rd.transcripts(ctx, videos); err != nil {
+			return err
+		}
+	}
+	// Last, so that a redaction that fails partway can be run again.
+	return rd.Purge(ctx)
+}
+
+// videos lists the streamer's videos, and the clips others made that have
+// tracks of their own.
+func (rd *redaction) videos(ctx context.Context) ([]touchedVideo, error) {
+	rows, err := rd.s.model.GetVideosForRepos(ctx, []string{rd.DID})
+	if err != nil {
+		return nil, err
+	}
+	var out []touchedVideo
+	for _, row := range rows {
+		rec, err := row.ToRecord()
+		if err != nil || rec.Source.MediaDefs_SourceTracks == nil {
 			continue
 		}
-		if bestActive == nil || k.CreatedAt.After(bestActive.CreatedAt) {
-			bestActive = k
+		v := touchedVideo{uri: row.URI, rec: rec}
+		for _, ref := range rec.Source.MediaDefs_SourceTracks.Tracks {
+			track, err := rd.s.model.GetMediaTrackByURI(ctx, ref.Uri)
+			if err != nil {
+				return nil, err
+			}
+			if track == nil || track.Blob == "" {
+				continue
+			}
+			t := vod.VideoTrack{Ref: comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: ref.Uri, Cid: track.CID}, Blob: track.Blob}
+			decoded, err := track.ToRecord()
+			if err != nil {
+				return nil, err
+			}
+			t.Record, _ = decoded.(*ingdasl.MuxlTrack)
+			if info, err := track.Info(); err == nil && info.MediaType == "audio" && v.audio == "" {
+				v.audio = ref.Uri
+			}
+			v.tracks, v.blobs = append(v.tracks, t), append(v.blobs, t.Blob)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (rd *redaction) redactVideo(ctx context.Context, v *touchedVideo) error {
+	// The recording's tracks may have been redacted since they were listed.
+	moved := false
+	for i, t := range v.tracks {
+		row, err := rd.s.model.GetMediaTrackByURI(ctx, t.Ref.Uri)
+		if err != nil {
+			return err
+		}
+		if row == nil || row.CID == t.Ref.Cid || t.Record == nil {
+			continue
+		}
+		decoded, err := row.ToRecord()
+		if err != nil {
+			return err
+		}
+		v.tracks[i].Ref.Cid, v.tracks[i].Blob = row.CID, row.Blob
+		v.tracks[i].Record, _ = decoded.(*ingdasl.MuxlTrack)
+		moved = true
+	}
+	now, err := rd.Video(ctx, rd.s.mm, v.uri, &v.rec, v.tracks, moved)
+	if err != nil || now == nil {
+		return err
+	}
+	for _, t := range now {
+		if err := rd.s.indexTrack(ctx, t); err != nil {
+			return err
+		}
+		if rec, ok := t.Record.(*ingdasl.MuxlTrack); ok && rec.Media.MuxlTrack_Audio != nil && v.audio == "" {
+			v.audio = t.Ref.Uri
 		}
 	}
-	if bestActive != nil {
-		return bestActive.DID
+	return rd.s.model.UpsertVideo(ctx, v.rec, syntax.ATURI(v.uri))
+}
+
+// transcripts takes the redacted words out of the captions and transcripts of
+// the stream, and of every video that lost some audio.
+func (rd *redaction) transcripts(ctx context.Context, videos []touchedVideo) error {
+	w := rd.s.mm.CaptionRecords()
+	if w == nil {
+		return nil
 	}
-	if bestAny != nil {
-		return bestAny.DID
+	var errs []error
+	if !rd.from.IsZero() {
+		streams, err := rd.s.model.GetLivestreamsForRepoInRange(rd.DID, rd.from, rd.to)
+		if err != nil {
+			return err
+		}
+		var uris []string
+		for _, ls := range streams {
+			uris = append(uris, ls.URI)
+		}
+		errs = append(errs, w.Redact(ctx, rd.DID, uris, rd.from, rd.to))
+		if audio, err := rd.s.statefulDB.LiveAudioTrack(ctx, rd.DID); err == nil && audio != nil {
+			w.Flush(rd.DID)
+		}
 	}
-	return ""
+	for _, v := range videos {
+		var lost vod.Replacement
+		for _, cid := range v.blobs {
+			if was, ok := rd.Replaced[cid]; ok {
+				lost = was
+				break
+			}
+		}
+		if lost.EndMS == 0 {
+			continue
+		}
+		var audio *comatproto.RepoStrongRef
+		if row, err := rd.s.model.GetMediaTrackByURI(ctx, v.audio); err == nil && row != nil {
+			audio = &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: row.URI, Cid: row.CID}
+		}
+		_, err := w.Rewrite(ctx, rd.DID, v.uri, audio, lost.StartMS, lost.EndMS)
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

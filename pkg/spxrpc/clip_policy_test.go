@@ -133,6 +133,10 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 		err := s.HandleGetVideoPlaylist(s.e.NewContext(req, rec))
 		return rec, err
 	}
+	_, err = playlistReq(clipURI)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code, "a clip the streamer's policy rules out isn't played, whoever wrote its record")
+	parentRec.ClippingPolicy = &everyone
+	require.NoError(t, m.UpsertVideo(ctx, parentRec, parse(fixtureURI)))
 	rec, err := playlistReq(clipURI)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -157,7 +161,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	// 4. Standalone live clip blob (meta.IsClip == true) also rejects getVideoBlob when gated.
+	// 4. Standalone live clip blob also rejects getVideoBlob when gated.
 	require.NoError(t, m.UpdateSigningKey(&model.SigningKey{URI: "at://" + streamerDID + "/place.stream.key/livekey1", DID: "did:key:zLiveKey1", RepoDID: streamerDID, CreatedAt: time.Now()}))
 	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
 		Track: placestream.MediaTrack_Track{
@@ -178,7 +182,6 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	liveMeta.BlobCID = "bafyliveclip"
 	liveMeta.SourceDID = streamerDID
 	liveMeta.SourceSigningKey = "did:key:zLiveKey1"
-	liveMeta.IsClip = true
 	liveMetaBytes, err := json.Marshal(liveMeta)
 	require.NoError(t, err)
 	put(vod.BlobsPrefix+"bafyliveclip.json", liveMetaBytes)
@@ -279,7 +282,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	_, pol = s.effectiveVideoRangeClippingPolicy(ctx, streamerDID, &unoverriddenParent, mixedMeta, &lateStart, &lateEnd, true)
 	require.Equal(t, constants.ClippingPolicyOff, pol)
 
-	// 7. Transferred clip blobs (Metafile.IsClip == false) and same-author live clips indexed via UpsertVideo
+	// 7. Transferred clip blobs and same-author live clips indexed via UpsertVideo
 	// (no local sourceStreamerDID hint) still enforce deletion without treating full livestream VODs as clips.
 	const (
 		transferredTrackURI = "at://" + streamerDID + "/place.stream.media.track/selfclip1tr"
@@ -329,7 +332,6 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	transferredMeta.BlobCID = "bafytransferredclip"
 	transferredMeta.SourceDID = streamerDID
 	transferredMeta.SourceSigningKey = sk
-	transferredMeta.IsClip = false // TransferVOD rebuilds metafile from MP4 without IsClip
 	transferredMetaBytes, err := json.Marshal(transferredMeta)
 	require.NoError(t, err)
 	put(vod.BlobsPrefix+"bafytransferredclip.json", transferredMetaBytes)
@@ -354,7 +356,7 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NotContains(t, listedURIs, selfClipURI)
 	require.Contains(t, listedURIs, fullLiveVodURI)
 
-	// Direct getVideoBlob against the transferred clip blob (IsClip == false) returns 403 for both author and third-party DIDs.
+	// Direct getVideoBlob against the transferred clip blob returns 403 for both author and third-party DIDs.
 	tReq1 := httptest.NewRequest(http.MethodGet, "/xrpc/place.stream.playback.getVideoBlob?did="+url.QueryEscape(streamerDID)+"&cid=bafytransferredclip.m4s", nil)
 	tRec1 := httptest.NewRecorder()
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.HandleGetVideoBlob(s.e.NewContext(tReq1, tRec1))).Code)
@@ -476,7 +478,6 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	victimMeta.BlobCID = victimBlobCID
 	victimMeta.SourceDID = victimDID
 	victimMeta.SourceSigningKey = ephemeralUploadKey
-	victimMeta.IsClip = false
 	victimMetaBytes, err := json.Marshal(victimMeta)
 	require.NoError(t, err)
 	put(vod.BlobsPrefix+victimBlobCID+".json", victimMetaBytes)
@@ -555,7 +556,7 @@ func TestMapClipPresentationAndReclipAlignment(t *testing.T) {
 	// composePlaybackBounds uses the same served-segment mapping for getVideoClip/playlist queries.
 	clipEnd := int64(5500)
 	qStart, qEnd := int64(1000), int64(2000)
-	effStart, effEnd := composePlaybackBounds(meta, false, 1500, &clipEnd, &qStart, &qEnd)
+	effStart, effEnd := composePlaybackBounds(meta, 1500, &clipEnd, &qStart, &qEnd)
 	require.NotNil(t, effStart)
 	require.NotNil(t, effEnd)
 	require.Equal(t, int64(1000), *effStart)

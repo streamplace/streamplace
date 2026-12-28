@@ -41,6 +41,7 @@ import {
   type NativeVideoTrackInfo,
 } from "../../player-store/abr";
 import type { VodLevel } from "../../player-store/player-state";
+import { useNativeSubtitles } from "../captions/use-native-subtitles";
 import { srcToUrl } from "./shared";
 import useWebRTC, { useWebRTCIngest } from "./use-webrtc";
 import { mediaDevices, WebRTCMediaStream } from "./webrtc-primitives.native";
@@ -165,6 +166,8 @@ export function NativeVideo(props?: {
     player.maxResolution = maxResolution;
     player.play();
   });
+
+  useNativeSubtitles(player);
 
   useEffect(() => {
     player.maxResolution =

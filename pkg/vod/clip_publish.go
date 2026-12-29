@@ -323,7 +323,15 @@ func (r *Recordings) PublishTracksClip(ctx context.Context, callerDID string, rn
 	if err != nil {
 		return nil, fmt.Errorf("get user xrpc client: %w", err)
 	}
-	video := buildClipVideoRecord(title, description, rng.EndMS-rng.StartMS)
+	meta, err := readMetafile(ctx, r.Store, rng.PrimaryCID)
+	if err != nil {
+		return nil, err
+	}
+	var plays int64
+	for _, t := range meta.Tracks {
+		plays = max(plays, t.PlayedMS(rng.EndMS)-t.PlayedMS(rng.StartMS))
+	}
+	video := buildClipVideoRecord(title, description, plays)
 	video.Source.MediaDefs_SourceTracksClip = &placestream.MediaDefs_SourceTracksClip{
 		LexiconTypeID: "place.stream.media.defs#sourceTracksClip", Tracks: rng.Tracks, Start: rng.StartMS, End: rng.EndMS,
 	}

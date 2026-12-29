@@ -181,19 +181,23 @@ func (c *streamCut) object(ctx context.Context, obj *statedb.S3Segment) error {
 		kept = append(kept, s3.RecordedSegment{StartMs: seg.StartMs, Size: int64(len(data))})
 	}
 	if len(kept) == 0 {
-		if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil {
+		if err := deleteObject(ctx, store, obj.Key); err != nil {
 			return err
 		}
-	} else {
-		if err := w.Complete(); err != nil {
-			return err
-		}
-		if err := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, obj.Key, key, size, kept); err != nil {
-			_ = store.Delete(ctx, key)
-			return err
-		}
+		return state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key)
 	}
-	if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+	if err := w.Complete(); err != nil {
+		return err
+	}
+	if err := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, obj.Key, key, size, kept); err != nil {
+		_ = store.Delete(ctx, key)
+		return err
+	}
+	if err := deleteObject(ctx, store, obj.Key); err != nil {
+		// Go back to the old object, so that running the redaction again finds it.
+		if serr := state.CompareAndSwapS3SegmentObject(ctx, obj.ID, key, obj.Key, obj.Size, obj.Segments); serr == nil {
+			_ = store.Delete(ctx, key)
+		}
 		return err
 	}
 	return nil

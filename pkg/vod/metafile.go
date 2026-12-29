@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -108,7 +109,8 @@ type MetafileSegment struct {
 	CaptionLabel          string `json:"captionLabel,omitempty"`
 	CaptionReferenceTicks uint64 `json:"captionReferenceTicks,omitempty"`
 	CaptionReferenceScale uint32 `json:"captionReferenceScale,omitempty"`
-	CaptionOffsetNanos    int64  `json:"captionOffsetNanos,omitempty"`
+	// CaptionOffsetNanos is where CaptionReferenceTicks is on the original timeline.
+	CaptionOffsetNanos int64 `json:"captionOffsetNanos,omitempty"`
 	// Discontinuity marks a segment that begins a new continuous timeline —
 	// its decode time jumped backward relative to the previous segment of the
 	// same track. This happens when a recording concatenates multiple ingest
@@ -187,14 +189,15 @@ type metafileBuilder struct {
 
 	// clocks follow each track's decode time, to flag discontinuities and place
 	// segments on the original timeline.
-	clocks          map[string]*trackClock
-	summaryPolicy   string
-	sourceDID       string
-	sourceKey       string
-	textConfigs     map[string]muxl.TextTrack
-	referenceScale  uint32
-	referenceTicks  uint64
-	referenceOffset time.Duration
+	clocks        map[string]*trackClock
+	summaryPolicy string
+	sourceDID     string
+	sourceKey     string
+	textConfigs   map[string]muxl.TextTrack
+	// end is how far along the original timeline the segments are, by the
+	// reference track, whose timescale was referenceScale.
+	end            time.Duration
+	referenceScale uint32
 }
 
 // newMetafileBuilder builds a metafile whose segment offsets count from the
@@ -281,6 +284,45 @@ func (c *trackClock) advance(decode uint64, known bool, duration uint64, placed 
 	return start, jump
 }
 
+type placedSegment struct {
+	start *uint64
+	jump  bool
+}
+
+// place moves every track's clock on to its segment of a GoP. A track that first
+// appears partway through starts where the reference track is by then.
+func (b *metafileBuilder) place(ev *muxl.MuxlEvent, ids []string, refID string, refScale uint32, wall int64) map[string]placedSegment {
+	out := make(map[string]placedSegment, len(ids))
+	at := b.end
+	put := func(tid string, rescaled bool) {
+		clock := b.clock(tid)
+		var start *uint64
+		if known, ok := b.placed[tid][wall]; ok && wall != clock.wall {
+			start = &known
+		} else if scale := catalogTimescale(b.catalog, tid); at > 0 && scale != 0 && (rescaled || (!clock.seen && clock.played == 0)) {
+			ticks := uint64(math.Round(at.Seconds() * float64(scale)))
+			start = &ticks
+		}
+		clock.wall = wall
+		tfdt, known := muxl.FirstTFDT(ev.Tracks[tid])
+		p := &placedSegment{}
+		p.start, p.jump = clock.advance(tfdt, known, ev.Durations[tid], start)
+		out[tid] = *p
+	}
+	if refScale != 0 {
+		put(refID, b.referenceScale != 0 && b.referenceScale != refScale)
+		b.referenceScale = refScale
+		at = captionTicks(b.clock(refID).start, refScale)
+		b.end = captionTicks(b.clock(refID).start+ev.Durations[refID], refScale)
+	}
+	for _, tid := range ids {
+		if tid != refID {
+			put(tid, false)
+		}
+	}
+	return out
+}
+
 // The flat MP4 sample tables address signed chunks in numeric MP4 track ID order.
 func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
 	ids := make([]string, 0, len(ev.Tracks))
@@ -344,27 +386,15 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		}
 		refID, scale := catalogCaptionReference(b.catalog, ev.Tracks)
 		refTicks, referenceKnown := muxl.FirstTFDT(ev.Tracks[refID])
-		if b.referenceScale != scale {
-			if b.referenceScale != 0 {
-				b.referenceOffset += captionTicks(b.referenceTicks, b.referenceScale)
-			}
-			b.referenceScale = scale
-			b.referenceTicks = 0
-		}
+		places := b.place(ev, ids, refID, scale, wall)
 		var captionOffset time.Duration
 		if scale != 0 {
-			captionOffset = b.referenceOffset + captionTicks(b.referenceTicks, scale)
+			captionOffset = captionTicks(b.clock(refID).start, scale)
 		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
 			tfdt, known := muxl.FirstTFDT(chunk)
-			clock := b.clock(tid)
-			var place *uint64
-			if at, ok := b.placed[tid][wall]; ok && wall != clock.wall {
-				place = &at
-			}
-			clock.wall = wall
-			start, disc := clock.advance(tfdt, known, ev.Durations[tid], place)
+			start, disc := places[tid].start, places[tid].jump
 			offset := b.runningOffset
 			b.runningOffset += int64(len(chunk))
 			if b.trackOffsets != nil {
@@ -400,7 +430,6 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], entry)
 		}
-		b.referenceTicks += ev.Durations[refID]
 	default:
 		log.Warn(b.ctx, "metafile: unexpected event type; skipping", "type", ev.Type)
 	}

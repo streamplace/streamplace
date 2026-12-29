@@ -165,8 +165,55 @@ func (r *Redaction) Stored(ctx context.Context, cids ...string) (bool, error) {
 	return true, nil
 }
 
+// Owns reports whether a blob is the streamer's own media: its segments are
+// signed for their account, or this node made it from their stream or upload.
+// The records that name it don't show that, as anyone can write one that names
+// somebody else's. They only count for media signed for nobody (an admin's
+// import), and only if nobody else has one.
+func (r *Redaction) Owns(ctx context.Context, cid string) (bool, error) {
+	meta, err := readMetafile(ctx, r.Store, cid)
+	if err != nil {
+		return false, err
+	}
+	if meta.SourceDID == "" {
+		// A metafile from before they said so.
+		f, err := r.Store.Open(ctx, BlobsPrefix+cid+".mp4")
+		if err != nil {
+			return false, err
+		}
+		defer f.Close()
+		PopulateMetafileFromReader(ctx, f, f.Size(), meta)
+	}
+	if meta.SourceDID != "" && meta.SourceDID == r.DID {
+		return true, nil
+	}
+	rows, err := r.State.RecordedTracksByCID(ctx, r.DID, []string{cid})
+	if err != nil || len(rows) > 0 {
+		return err == nil, err
+	}
+	uploads, err := r.State.ListUploadsForRepo(ctx, r.DID)
+	if err != nil {
+		return false, err
+	}
+	for i := range uploads {
+		tracks, err := uploadTracks(&uploads[i])
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(tracks, func(t TrackBlob) bool { return t.CID == cid }) {
+			return true, nil
+		}
+	}
+	if meta.SourceDID != "" {
+		return false, nil
+	}
+	owners, err := r.State.MediaTrackOwners(ctx, cid)
+	return len(owners) == 1 && owners[0] == r.DID, err
+}
+
 // Blob redacts a stored blob and returns the tracks that replace it: none when
-// all of it was cut out, and the blob's own when nothing was hit. The old blob
+// all of it was cut out, and the blob's own when nothing was hit or the media
+// isn't the streamer's. The old blob
 // is left for Purge, once no record names it.
 func (r *Redaction) Blob(ctx context.Context, mm *media.MediaManager, cid string) ([]TrackBlob, error) {
 	if done, ok := r.Replaced[cid]; ok {
@@ -203,6 +250,9 @@ func (r *Redaction) Blob(ctx context.Context, mm *media.MediaManager, cid string
 	}
 	if n == 0 {
 		return same, nil
+	}
+	if own, err := r.Owns(ctx, cid); err != nil || !own {
+		return same, err
 	}
 	r.Segments = max(r.Segments, n)
 	if r.Mode != constants.RedactModeBoth || n < len(spans) {
@@ -353,7 +403,6 @@ func carryOver(ctx context.Context, store blob.Store, old *Metafile, t *TrackBlo
 		at += seg.DurationTicks
 	}
 	next := 0 // the first segment of the original not passed yet
-	var cut time.Duration
 	var played, start, end uint64
 	for i := range track.Segments {
 		seg := &track.Segments[i]
@@ -363,15 +412,12 @@ func carryOver(ctx context.Context, store blob.Store, old *Metafile, t *TrackBlo
 		}
 		switch {
 		case match < len(was.Segments):
-			for ; next < match; next++ {
-				cut += captionTicks(was.Segments[next].DurationTicks, max(was.Timescale, 1))
-			}
 			from := was.Segments[match]
-			next++
+			next = match + 1
 			start, seg.WallStartMs = starts[match], from.WallStartMs
 			if from.CaptionReferenceScale != 0 {
 				seg.CaptionReferenceTicks, seg.CaptionReferenceScale = from.CaptionReferenceTicks, from.CaptionReferenceScale
-				seg.CaptionOffsetNanos = from.CaptionOffsetNanos - int64(cut)
+				seg.CaptionOffsetNanos = from.CaptionOffsetNanos
 			}
 		case i > 0:
 			// A silent or black segment can come out in several pieces.
@@ -404,10 +450,27 @@ func (r *Redaction) Purge(ctx context.Context) error {
 			return fmt.Errorf("list storyboards of %s: %w", cid, err)
 		}
 		for _, key := range append(keys, boards...) {
-			if err := r.Store.Delete(ctx, key); err != nil && !errors.Is(err, blob.ErrNotFound) {
-				return fmt.Errorf("delete %s: %w", key, err)
+			if err := deleteObject(ctx, r.Store, key); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// deleteObject deletes an object that nothing will point to any more, so it tries
+// a few times: a later run wouldn't know of it.
+func deleteObject(ctx context.Context, store blob.Store, key string) error {
+	var err error
+	for _, wait := range []time.Duration{0, time.Second, 3 * time.Second} {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		if err = store.Delete(ctx, key); err == nil || errors.Is(err, blob.ErrNotFound) {
+			return nil
+		}
+	}
+	return fmt.Errorf("delete %s: %w", key, err)
 }

@@ -734,6 +734,29 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		},
 	}, parse("at://"+streamerDID+"/place.stream.video/3lremotevod1")))
 
+	// Someone else's video of the same media, by the streamer's record or one of
+	// their own naming the blob, doesn't let them redact it.
+	thiefTrackURI := "at://" + viewerDID + "/place.stream.media.track/3lthieftr1"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: vodCID, TrackId: "1", MediaType: "video"},
+		},
+	}, parse(thiefTrackURI)))
+	for rkey, track := range map[string]string{"3lthiefvod1": vodTrackURI, "3lthiefvod2": thiefTrackURI} {
+		uri := "at://" + viewerDID + "/place.stream.video/" + rkey
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Title: "Mine now", CreatedAt: t0.Format(time.RFC3339), Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: []comatproto.RepoStrongRef{{Uri: track, Cid: "bafytr1"}}},
+		}}, parse(uri)))
+		from, to := int64(0), int64(1000)
+		_, err := s.handlePlaceStreamModerationRedactMedia(authCtx(viewerSess), &placestream.ModerationRedactMedia_Input{
+			Streamer: viewerDID, VideoUri: &uri, StartMs: &from, EndMs: &to, Mode: constants.RedactModeBoth,
+		})
+		require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
+		untouched, err := store.Open(ctx, vod.BlobsPrefix+vodCID+".mp4")
+		require.NoError(t, err)
+		require.NoError(t, untouched.Close())
+	}
+
 	// 5a. Audio redaction on GOP 0 rewrites blob, purges unredacted blob, and ripples out to VOD + clips.
 	audioStartMS, audioEndMS := int64(0), seg0MS-50
 	audioRedactOut, err := s.handlePlaceStreamModerationRedactMedia(authCtx(modSess), &placestream.ModerationRedactMedia_Input{

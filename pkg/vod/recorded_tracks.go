@@ -258,6 +258,9 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 		lt.desc.Blob.DurationMS = ticksMS(lt.ticks, m.Timescale)
 		if lt.row.StartMs == 0 {
 			lt.row.StartMs, lt.row.BaseTicks = first.WallStartMs, first.FirstDecodeTicks
+			if first.StartTicks != nil {
+				lt.row.BaseTicks -= *first.StartTicks
+			}
 		}
 		lt.row.EndMs = last.WallStartMs + ticksMS(last.DurationTicks, m.Timescale)
 		lt.row.CID, lt.row.Type, lt.row.Group = lt.desc.Blob.CID, m.Type, m.Group
@@ -479,10 +482,11 @@ func (r *Recordings) DropObjects(ctx context.Context, did, session string) error
 		if !obj.DVROnly {
 			continue
 		}
-		if err := r.State.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil && !errors.Is(err, statedb.ErrStaleS3Segment) {
+		// The object first: without its row, a later sweep wouldn't find it.
+		if err := r.Store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 			return err
 		}
-		if err := r.Store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+		if err := r.State.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil && !errors.Is(err, statedb.ErrStaleS3Segment) {
 			return err
 		}
 	}

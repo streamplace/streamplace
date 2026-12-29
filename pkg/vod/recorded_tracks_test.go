@@ -330,6 +330,32 @@ func TestRecordedTrackOpensOnlyWhatIsRead(t *testing.T) {
 	require.Equal(t, []string{"3.m4s"}, files.opened)
 }
 
+// Media signed for nobody is whoever's records name it, as long as they agree.
+func TestOwnsUnsignedMedia(t *testing.T) {
+	ctx := context.Background()
+	f := newRecordingFixture(t)
+	const thief = "did:plc:thief"
+	require.NoError(t, writeBlob(ctx, f.files, BlobsPrefix+"bafyimported.mp4", []byte("media")))
+	require.NoError(t, writeMetafile(ctx, f.files, "bafyimported", &Metafile{BlobCID: "bafyimported"}))
+	owns := func(did string) bool {
+		own, err := (&Redaction{Recordings: f.r, DID: did}).Owns(ctx, "bafyimported")
+		require.NoError(t, err)
+		return own
+	}
+	record := func(did string) {
+		rec := trackRecord(TrackBlob{ID: 1, CID: "bafyimported", Size: 5, Type: "audio", Codec: "opus"}, "", "2026-12-29T00:00:00Z")
+		cid, data, err := encodeRecord(rec)
+		require.NoError(t, err)
+		require.NoError(t, f.r.State.IndexOwnTrack(ctx, rec, "at://"+did+"/ing.dasl.muxl.track/1", cid, data))
+	}
+	require.False(t, owns(recordedDID))
+	record(recordedDID)
+	require.True(t, owns(recordedDID))
+	require.False(t, owns(thief))
+	record(thief)
+	require.False(t, owns(thief))
+}
+
 // Transcripts name the main mix, not a stem that comes before it.
 func TestLiveAudioTrackIsTheMainMix(t *testing.T) {
 	ctx := context.Background()

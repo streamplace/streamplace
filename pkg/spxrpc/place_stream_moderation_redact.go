@@ -164,6 +164,13 @@ func (rd *redaction) pickVideo(ctx context.Context, rawURI string, startMs, endM
 	if err != nil {
 		return err
 	}
+	for _, cid := range blobs {
+		if own, err := rd.Owns(ctx, cid); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		} else if !own {
+			return echo.NewHTTPError(http.StatusForbidden, "the media of this video isn't the streamer's")
+		}
+	}
 	start, end := mapPresentationToOriginalMS(meta, *startMs, *endMs)
 	rd.video, rd.videoBlob, rd.startMS, rd.endMS = uri.String(), meta.BlobCID, start, end
 	rd.videoHit = func(_ vod.MetafileSegment, segStart, segEnd int64) bool { return segStart < end && segEnd > start }

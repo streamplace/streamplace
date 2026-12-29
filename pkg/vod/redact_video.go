@@ -143,18 +143,27 @@ func (r *Redaction) updateTrack(ctx context.Context, client XRPCClient, t VideoT
 	return []PublishedTrack{{Ref: ref, Record: &rec, Blob: b}}, nil
 }
 
+// uploadTracks lists the blobs of a processed upload: just the CID of the one its
+// tracks shared, for an upload from before each had its own.
+func uploadTracks(u *statedb.Upload) ([]TrackBlob, error) {
+	p, err := unmarshalProcessed(u.ProbeJSON)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Tracks) == 0 {
+		return []TrackBlob{{CID: u.ContentCID}}, nil
+	}
+	return p.Tracks, nil
+}
+
 // Upload redacts a processed upload that may not be published yet.
 func (r *Redaction) Upload(ctx context.Context, mm *media.MediaManager, u *statedb.Upload) error {
 	if u.ProcessingStatus != "done" || u.ContentCID == "" {
 		return nil
 	}
-	p, err := unmarshalProcessed(u.ProbeJSON)
+	tracks, err := uploadTracks(u)
 	if err != nil {
 		return err
-	}
-	tracks := p.Tracks
-	if len(tracks) == 0 {
-		tracks = []TrackBlob{{CID: u.ContentCID}}
 	}
 	cids := make([]string, len(tracks))
 	for i, t := range tracks {
@@ -195,7 +204,7 @@ func (r *Redaction) Upload(ctx context.Context, mm *media.MediaManager, u *state
 	if err := r.State.SetUploadProcessed(ctx, u.ID, tracksDurationMS(now), primaryTrack(now).CID, u.SigningKey, string(probe), size); err != nil {
 		return err
 	}
-	if len(p.Tracks) == 0 {
+	if tracks[0].Type == "" {
 		// Its records shared the old blob.
 		if err := r.State.SetUploadTrackURIs(ctx, u.ID, ""); err != nil {
 			return err

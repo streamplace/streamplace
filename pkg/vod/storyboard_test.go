@@ -62,8 +62,12 @@ func TestGenerateStoryboard(t *testing.T) {
 	// With the picture cut out of a passage, that passage is black and the rest
 	// is what it was, though they decode with different init segments.
 	const from, to = 20_000, 24_000
+	meta, err := readMetafile(ctx, store, cid)
+	require.NoError(t, err)
+	meta.SourceDID = "did:plc:alice"
+	require.NoError(t, writeMetafile(ctx, store, cid, meta))
 	rd := &Redaction{
-		Recordings: &Recordings{Store: store}, Mode: constants.RedactModeVideo,
+		Recordings: &Recordings{Store: store}, DID: "did:plc:alice", Mode: constants.RedactModeVideo,
 		Hit: func(_ MetafileSegment, startMS, endMS int64) bool { return startMS < to && endMS > from },
 	}
 	redacted, err := rd.Blob(ctx, nil, cid)

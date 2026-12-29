@@ -76,6 +76,9 @@ published footage couldn't expire.
 `place.stream.moderation.redactMedia` cuts a time range out of a stream or a
 video: its audio, its picture, or both.
 
+- Only the streamer's own media is touched: what is signed for their account, or
+  was recorded or uploaded here by them. A record that names a blob proves
+  nothing, since anyone can write one.
 - The recording's objects are rewritten without the range, and the tracks made
   of them are published again under the same record keys. What follows the cut
   keeps its place on the timeline that clips refer to (`startTicks`), though it

@@ -156,6 +156,22 @@ func (p *VideoCaptions) readTracks(ctx context.Context, tracks []comatproto.Repo
 			return err
 		}
 	}
+	// They are timed on the original timeline, some of which may not play.
+	if out.clock == nil || !slices.ContainsFunc(out.clock.Segments, func(seg MetafileSegment) bool { return seg.StartTicks != nil }) {
+		return nil
+	}
+	played := func(at time.Duration) time.Duration {
+		return time.Duration(out.clock.PlayedMS(at.Milliseconds())) * time.Millisecond
+	}
+	for id, cues := range out.cues {
+		kept := cues[:0]
+		for _, cue := range cues {
+			if cue.Start, cue.End = played(cue.Start), played(cue.End); cue.End > cue.Start {
+				kept = append(kept, cue)
+			}
+		}
+		out.cues[id] = kept
+	}
 	return nil
 }
 

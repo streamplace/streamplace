@@ -104,10 +104,11 @@ func expireDVRObjects(ctx context.Context, state *statedb.StatefulDB, store blob
 		if !obj.DVROnly || obj.Session != "" || len(obj.Segments) == 0 || obj.Segments[len(obj.Segments)-1].StartMs >= cutoff.UnixMilli() {
 			continue
 		}
-		if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil && !errors.Is(err, statedb.ErrStaleS3Segment) {
+		// The object first: without its row, a later sweep wouldn't find it.
+		if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
 			return err
 		}
-		if err := store.Delete(ctx, obj.Key); err != nil && !errors.Is(err, blob.ErrNotFound) {
+		if err := state.DeleteS3SegmentIfKey(ctx, obj.ID, obj.Key); err != nil && !errors.Is(err, statedb.ErrStaleS3Segment) {
 			return err
 		}
 	}

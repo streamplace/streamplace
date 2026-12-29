@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -186,4 +187,23 @@ func (state *StatefulDB) IndexOwnTrack(ctx context.Context, rec *ingdasl.MuxlTra
 		return nil
 	}
 	return state.model.UpsertMuxlTrack(ctx, *rec, syntax.ATURI(uri), cid, data)
+}
+
+// MediaTrackOwners lists the accounts with an indexed track record that names a
+// blob.
+func (state *StatefulDB) MediaTrackOwners(ctx context.Context, cid string) ([]string, error) {
+	if state.model == nil {
+		return nil, nil
+	}
+	tracks, err := state.model.GetMediaTracksByBlob(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range tracks {
+		if !slices.Contains(out, t.RepoDID) {
+			out = append(out, t.RepoDID)
+		}
+	}
+	return out, nil
 }

@@ -162,8 +162,8 @@ func TestPublishTracks(t *testing.T) {
 		{"bafkr4ia", "video", ""},
 		{"bafkr4ie", "video", "bafkr4ia 1"},
 		{"bafkr4ib", "audio", ""},
-		{"bafkr4ic", "audio", ""}, // a stem is its own sound, not an encode of the mix
 		{"bafkr4id", "audio", "bafkr4ib 3"},
+		{"bafkr4ic", "audio", ""}, // a stem is its own sound, not an encode of the mix
 		{"bafkr4if", "text", "bafkr4ib 3"},
 	} {
 		rec := pds.records[i]
@@ -181,6 +181,14 @@ func TestPublishTracks(t *testing.T) {
 		require.NotContains(t, rec, "signers", "the node signs its renditions with its own key")
 	}
 	require.Equal(t, "caption", pds.records[5]["role"])
+}
+
+// Captions are of the main mix, wherever a stem comes in the recording.
+func TestMarkRenditionsStemFirst(t *testing.T) {
+	tracks := []TrackBlob{{ID: 2, Type: "audio", Codec: "opus", Group: 2}, {ID: 3, Type: "audio", Codec: "opus", Group: 1}, {ID: 4, Type: "text"}}
+	markRenditions(tracks)
+	require.Equal(t, uint32(3), tracks[2].Source)
+	require.Equal(t, uint32(3), byKind(tracks)[0].ID)
 }
 
 // Until a user signs in again their session can't write the new collection;

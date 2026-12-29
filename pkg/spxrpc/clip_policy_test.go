@@ -573,3 +573,26 @@ func TestMapClipPresentationAndReclipAlignment(t *testing.T) {
 	require.Equal(t, int64(1000), *effStart)
 	require.Equal(t, int64(2000), *effEnd)
 }
+
+// The limit counts from the start of the video when no start was asked for.
+func TestExportRange(t *testing.T) {
+	ms := func(v int64) *int64 { return &v }
+	longest := vod.MaxClipDuration.Milliseconds()
+	for _, tc := range []struct {
+		from, to   *int64
+		start, end int64
+	}{
+		{nil, nil, 0, longest},
+		{nil, ms(longest), 0, longest},
+		{ms(5000), nil, 5000, 5000 + longest},
+		{ms(5000), ms(6000), 5000, 6000},
+	} {
+		start, end, err := exportRange(tc.from, tc.to)
+		require.NoError(t, err)
+		require.Equal(t, []int64{tc.start, tc.end}, []int64{start, end})
+	}
+	for _, bad := range [][2]*int64{{nil, ms(longest + 1)}, {ms(1), ms(longest + 2)}, {ms(-1), nil}} {
+		_, _, err := exportRange(bad[0], bad[1])
+		require.Equal(t, http.StatusBadRequest, requireHTTPError(t, err).Code)
+	}
+}

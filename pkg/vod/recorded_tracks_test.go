@@ -3,6 +3,7 @@ package vod
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -294,6 +295,23 @@ func TestPlayedMS(t *testing.T) {
 	v := &videoCaptionView{clock: &track}
 	cues := []captions.TimedCue{{Text: "after the cut", Start: 2500 * time.Millisecond, End: 3500 * time.Millisecond}}
 	require.Equal(t, []captions.TimedCue{{Text: "after the cut", Start: 500 * time.Millisecond, End: 1500 * time.Millisecond}}, v.clip(cues, 4000, 6000))
+}
+
+// Transcripts name the main mix, not a stem that comes before it.
+func TestLiveAudioTrackIsTheMainMix(t *testing.T) {
+	ctx := context.Background()
+	f := newRecordingFixture(t)
+	row := func(session string, id, group uint32) *statedb.RecordedTrack {
+		return &statedb.RecordedTrack{
+			URI: fmt.Sprintf("at://%s/ing.dasl.muxl.track/%s-%d", recordedDID, session, id), RepoDID: recordedDID,
+			Session: session, TrackID: id, Group: group, Type: "audio", RecordCID: "bafyrec", CreatedAt: time.Now(),
+		}
+	}
+	require.NoError(t, f.r.State.SaveRecordedTracks(ctx, []*statedb.RecordedTrack{row("3a", 2, 0), row("3b", 2, 2), row("3b", 3, 1), row("3b", 4, 1)}, nil))
+	got, err := f.r.State.LiveAudioTrack(ctx, recordedDID)
+	require.NoError(t, err)
+	require.Equal(t, "3b", got.Session, "the latest recording")
+	require.Equal(t, uint32(3), got.TrackID)
 }
 
 func TestRecordedRange(t *testing.T) {

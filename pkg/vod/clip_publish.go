@@ -152,7 +152,7 @@ func (r *Recordings) remember(ctx context.Context, did string, clip *Clip, track
 		}
 		rows = append(rows, &statedb.RecordedTrack{
 			URI: t.Ref.Uri, RepoDID: did, Session: session, TrackID: t.Blob.ID,
-			CID: t.Blob.CID, RecordCID: t.Ref.Cid, PublishedCID: t.Blob.CID, Type: t.Blob.Type, Track: string(desc),
+			CID: t.Blob.CID, RecordCID: t.Ref.Cid, PublishedCID: t.Blob.CID, Type: t.Blob.Type, Group: t.Blob.Group, Track: string(desc),
 			StartMs: clip.Start().UnixMilli(), EndMs: clip.LastStart().Add(maxSegmentGap).UnixMilli(),
 			CreatedAt: now, UpdatedAt: now, EndedAt: &now,
 		})
@@ -162,7 +162,7 @@ func (r *Recordings) remember(ctx context.Context, did string, clip *Clip, track
 
 // audioTrack is the published record of the main audio, if there is one.
 func audioTrack(blobs []TrackBlob, tracks []PublishedTrack) *comatproto.RepoStrongRef {
-	for _, b := range blobs {
+	for _, b := range byKind(blobs) {
 		if b.Type != "audio" {
 			continue
 		}

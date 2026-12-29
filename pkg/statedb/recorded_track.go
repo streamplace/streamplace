@@ -30,6 +30,8 @@ type RecordedTrack struct {
 	RecordCID    string `gorm:"column:record_cid"`
 	PublishedCID string `gorm:"column:published_cid"`
 	Type         string `gorm:"column:type"`
+	// Group is the track's alternate group: the main mix has the lowest.
+	Group uint32 `gorm:"column:alternate_group"`
 	// Track describes the content, as a vod.recordedTrack.
 	Track string `gorm:"column:track"`
 	// BaseTicks is the decode time the track's timeline counts from.
@@ -109,13 +111,13 @@ func (state *StatefulDB) RecordedTracksByCID(ctx context.Context, repoDID string
 	return out, err
 }
 
-// LiveAudioTrack is the published audio track of the recording being made of
+// LiveAudioTrack is the published main audio track of the recording being made of
 // repoDID's stream, or nil.
 func (state *StatefulDB) LiveAudioTrack(ctx context.Context, repoDID string) (*RecordedTrack, error) {
 	var out []*RecordedTrack
 	err := state.DB.WithContext(ctx).
 		Where("repo_did = ? AND type = 'audio' AND ended_at IS NULL AND record_cid <> ''", repoDID).
-		Order("created_at DESC, track_id").Limit(1).Find(&out).Error
+		Order("session DESC, alternate_group, track_id").Limit(1).Find(&out).Error
 	if err != nil || len(out) == 0 {
 		return nil, err
 	}

@@ -260,7 +260,7 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 			lt.row.StartMs, lt.row.BaseTicks = first.WallStartMs, first.FirstDecodeTicks
 		}
 		lt.row.EndMs = last.WallStartMs + ticksMS(last.DurationTicks, m.Timescale)
-		lt.row.CID, lt.row.Type = lt.desc.Blob.CID, m.Type
+		lt.row.CID, lt.row.Type, lt.row.Group = lt.desc.Blob.CID, m.Type, m.Group
 		lt.row.UpdatedAt = time.Now().UTC()
 		desc, err := json.Marshal(lt.desc)
 		if err != nil {

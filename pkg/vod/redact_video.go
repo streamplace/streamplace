@@ -156,6 +156,13 @@ func (r *Redaction) Upload(ctx context.Context, mm *media.MediaManager, u *state
 	if len(tracks) == 0 {
 		tracks = []TrackBlob{{CID: u.ContentCID}}
 	}
+	cids := make([]string, len(tracks))
+	for i, t := range tracks {
+		cids[i] = t.CID
+	}
+	if stored, err := r.Stored(ctx, cids...); err != nil || !stored {
+		return err
+	}
 	var now []TrackBlob
 	changed := false
 	for _, t := range tracks {

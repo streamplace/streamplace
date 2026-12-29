@@ -41,6 +41,7 @@ func (w *Writer) Redact(ctx context.Context, streamer string, livestreams []stri
 func (s *session) cut(from, to time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cuts = append(s.cuts, [2]time.Time{from, to})
 	fromMs, toMs := from.Sub(s.mediaStart).Milliseconds(), to.Sub(s.mediaStart).Milliseconds()
 	for _, tb := range s.tracks {
 		for id, cue := range tb.pending {

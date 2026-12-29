@@ -210,6 +210,8 @@ type touchedVideo struct {
 	tracks []vod.VideoTrack
 	blobs  []string // of its tracks, before the redaction
 	audio  string   // record of its main audio
+	// partial says that this node hasn't indexed all of its tracks.
+	partial bool
 }
 
 func (rd *redaction) run(ctx context.Context) error {
@@ -242,10 +244,17 @@ func (rd *redaction) run(ctx context.Context) error {
 		}
 	}
 	for i := range videos {
-		if videos[i].uri != rd.video && strings.HasPrefix(videos[i].uri, "at://"+rd.DID+"/") {
-			if err := rd.redactVideo(ctx, &videos[i]); err != nil {
-				return err
-			}
+		if videos[i].uri == rd.video || videos[i].partial || !strings.HasPrefix(videos[i].uri, "at://"+rd.DID+"/") {
+			continue
+		}
+		// Another node's copy of a video is that node's to redact.
+		if stored, err := rd.Stored(ctx, videos[i].blobs...); err != nil {
+			return err
+		} else if !stored {
+			continue
+		}
+		if err := rd.redactVideo(ctx, &videos[i]); err != nil {
+			return err
 		}
 	}
 	uploads, err := s.statefulDB.ListUploadsForRepo(ctx, rd.DID)
@@ -289,6 +298,7 @@ func (rd *redaction) videos(ctx context.Context) ([]touchedVideo, error) {
 				return nil, err
 			}
 			if track == nil || track.Blob == "" {
+				v.partial = true
 				continue
 			}
 			t := vod.VideoTrack{Ref: comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: ref.Uri, Cid: track.CID}, Blob: track.Blob}

@@ -244,6 +244,25 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	}
 	require.Equal(t, []string{"bafyliveclip"}, byURI[liveClipURI])
 
+	// The tracks of a clip can be asked for by their owner, the streamer, who has no
+	// video of them, for as long as one clip of them isn't gated.
+	const ownedTrackURI, ownedClipURI = "at://" + streamerDID + "/place.stream.media.track/clip3", "at://" + viewerDID + "/place.stream.video/liveclip3"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyownedclip", TrackId: "1", MediaType: "video"},
+		},
+	}, parse(ownedTrackURI)))
+	isClip := true
+	require.NoError(t, m.UpsertClipVideo(ctx, placestream.Video{Title: "Clip of owned tracks", IsClip: &isClip, Source: placestream.Video_Source{
+		MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: []comatproto.RepoStrongRef{{Uri: ownedTrackURI, Cid: "bafyref3"}}},
+	}}, parse(ownedClipURI), streamerDID))
+	require.NoError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", streamerDID))
+	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
+		URI: "at://" + streamerDID + "/place.stream.clip.gate/3lgate3", RKey: "3lgate3", CID: "bafygate3", RepoDID: streamerDID, HiddenClip: ownedClipURI, CreatedAt: time.Now().UTC(),
+	}))
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", streamerDID)).Code)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", viewerDID)).Code)
+
 	// 5. Re-clipping a mod-owned live clip checks the original streamer's policy and mods, ignoring mod's clippingPolicy="everyone".
 	liveMeta.ClippingPolicy = constants.ClippingPolicyMods
 	s.evictVideoParts("bafyliveclip")
@@ -604,4 +623,26 @@ func TestExportRange(t *testing.T) {
 		_, _, err := exportRange(bad[0], bad[1])
 		require.Equal(t, http.StatusBadRequest, requireHTTPError(t, err).Code)
 	}
+}
+
+// The length of a clip is how long it plays: one can span a cut of any length.
+func TestTracksClipLimitCountsWhatPlays(t *testing.T) {
+	ctx := context.Background()
+	m := newTestModel(t)
+	s := &Server{e: echo.New(), model: m, cli: &config.CLI{ServerHost: "node.test"}}
+	const viewer, uri = "did:plc:viewer1234567890abcdefg", "at://did:plc:viewer1234567890abcdefg/place.stream.video/clip"
+	hour := vod.MaxClipDuration.Milliseconds()
+	gate := func(track vod.MetafileTrack, start, end int64) error {
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceTracksClip: &placestream.MediaDefs_SourceTracksClip{
+			Tracks: []comatproto.RepoStrongRef{{Uri: "at://" + fixtureDID + "/ing.dasl.muxl.track/1", Cid: "bafy"}}, Start: start, End: end,
+		}}}, syntax.ATURI(uri)))
+		meta := &vod.Metafile{SourceDID: fixtureDID, Tracks: map[string]vod.MetafileTrack{"1": track}}
+		return s.gateClipPolicy(ctx, uri, viewer, &resolvedVideo{clipStartMS: start, clipEndMS: &end}, meta)
+	}
+	after := uint64(3 * hour)
+	cut := vod.MetafileTrack{Type: "video", Timescale: 1000, Segments: []vod.MetafileSegment{{DurationTicks: 5000}, {DurationTicks: 5000, StartTicks: &after}}}
+	require.NoError(t, gate(cut, 0, 3*hour+5000))
+	whole := vod.MetafileTrack{Type: "video", Timescale: 1000, Segments: []vod.MetafileSegment{{DurationTicks: uint64(3 * hour)}}}
+	require.NoError(t, gate(whole, 0, hour))
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, gate(whole, 0, 2*hour)).Code)
 }

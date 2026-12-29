@@ -162,8 +162,14 @@ func (s *Server) gateClipPolicy(ctx context.Context, uri, owner string, resolved
 	if streamer == owner {
 		return nil
 	}
-	if resolved.clipEndMS == nil {
-		if ref := referenceMetafileTrack(meta); ref != nil && trackMS(ref) > maxTracksClipMS {
+	if ref := referenceMetafileTrack(meta); ref != nil {
+		plays := trackMS(ref)
+		if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil {
+			plays = ref.PlayedMS(clip.End) - ref.PlayedMS(clip.Start)
+		} else if resolved.clipEndMS != nil {
+			plays = 0 // a range of one of the streamer's own videos can be any length
+		}
+		if plays > maxTracksClipMS {
 			return echo.NewHTTPError(http.StatusForbidden, "ClippingRestricted")
 		}
 	}

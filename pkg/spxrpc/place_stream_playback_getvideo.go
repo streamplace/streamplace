@@ -205,11 +205,13 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 	if err != nil {
 		return err
 	}
+	didHasTrack := false
 	trackSet := make(map[string]bool, len(tracks))
 	repoSet := map[string]bool{did: true}
 	repos := []string{did}
 	for _, tr := range tracks {
 		trackSet[tr.URI] = true
+		didHasTrack = didHasTrack || tr.RepoDID == did
 		if !repoSet[tr.RepoDID] {
 			repoSet[tr.RepoDID] = true
 			repos = append(repos, tr.RepoDID)
@@ -316,6 +318,13 @@ func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error 
 		}
 		if !gated {
 			didHasUngated = true
+		}
+	}
+	// The tracks of a clip are the streamer's, and the video is the clipper's: a
+	// request for the tracks' owner is as good as any clip of them is.
+	if !didHasMatching && didHasTrack {
+		for _, ungated := range rootUngated {
+			didHasUngated = didHasUngated || ungated
 		}
 	}
 	if didHasUngated {
@@ -558,8 +567,8 @@ func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVi
 
 	case videoRec.Source.MediaDefs_SourceTracksClip != nil:
 		clip := videoRec.Source.MediaDefs_SourceTracksClip
-		if clip.Start < 0 || clip.End <= clip.Start || clip.End-clip.Start > maxTracksClipMS {
-			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceTracksClip bounds must be 0 <= start < end, at most "+vod.MaxClipDuration.String()+" apart")
+		if clip.Start < 0 || clip.End <= clip.Start {
+			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceTracksClip bounds must be 0 <= start < end")
 		}
 		blobs, err := s.trackBlobs(ctx, clip.Tracks)
 		if err != nil {

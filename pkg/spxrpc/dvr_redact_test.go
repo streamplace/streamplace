@@ -716,6 +716,24 @@ func TestLiveDVRClipsAndMediaRedaction(t *testing.T) {
 		},
 	}, parse("at://"+streamerDID+"/place.stream.video/3lothervod1")))
 
+	// And one that only another node has.
+	remoteTrackURI := "at://" + streamerDID + "/place.stream.media.track/3lremotetr1"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyelsewhere", TrackId: "1", MediaType: "video"},
+		},
+	}, parse(remoteTrackURI)))
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{
+		Title:     "VOD on another node",
+		CreatedAt: t0.Format(time.RFC3339),
+		Source: placestream.Video_Source{
+			MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{
+				LexiconTypeID: "place.stream.media.defs#sourceTracks",
+				Tracks:        []comatproto.RepoStrongRef{{Uri: remoteTrackURI, Cid: "bafyremotetr1"}},
+			},
+		},
+	}, parse("at://"+streamerDID+"/place.stream.video/3lremotevod1")))
+
 	// 5a. Audio redaction on GOP 0 rewrites blob, purges unredacted blob, and ripples out to VOD + clips.
 	audioStartMS, audioEndMS := int64(0), seg0MS-50
 	audioRedactOut, err := s.handlePlaceStreamModerationRedactMedia(authCtx(modSess), &placestream.ModerationRedactMedia_Input{

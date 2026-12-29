@@ -7,6 +7,7 @@ import (
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/stretchr/testify/require"
+	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/transcript"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/ingdasl"
@@ -69,6 +70,8 @@ func TestRedactLiveTranscript(t *testing.T) {
 	require.NoError(t, h.w.Redact(context.Background(), streamer, []string{liveURI}, at(12_000), at(12_200)))
 	require.NoError(t, h.w.Redact(context.Background(), streamer, []string{liveURI}, at(13_000), at(13_500)))
 	require.Equal(t, "my address is ok.|on|", text())
+	// Even one that was already on its way to the writer.
+	h.w.session(streamer).take(captions.Event{Streamer: streamer, Track: autoTrack, Cue: captions.Cue{ID: "queued", Start: at(13_050), End: at(13_100), Text: "queued", Final: true}})
 	say(h, autoTrack, "late", 13_100, "straggler")
 	say(h, autoTrack, "c5", 14_000, "goodbye")
 	h.w.StopSession(streamer)

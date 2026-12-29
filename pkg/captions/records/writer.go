@@ -305,8 +305,9 @@ type session struct {
 	nudge      chan struct{} // asks for a flush before the next is due
 	flushing   sync.Mutex    // held while records are encoded and written
 
-	mu     sync.Mutex // guards tracks, which the collector and the flusher share
+	mu     sync.Mutex // guards tracks, which the collector and the flusher share, and cuts
 	tracks map[string]*trackBuf
+	cuts   [][2]time.Time // times redacted, whose cues can still be on their way
 
 	retryAt     time.Time // flusher only
 	backoff     time.Duration
@@ -370,6 +371,9 @@ func (s *session) take(ev captions.Event) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.cuts, func(c [2]time.Time) bool { return ev.Cue.Start.Before(c[1]) && ev.Cue.End.After(c[0]) }) {
+		return
+	}
 	tb, ok := s.tracks[ev.Track.ID]
 	if !ok {
 		tb = &trackBuf{seen: map[string]time.Time{}, pending: map[string]captions.Cue{}}

@@ -146,6 +146,25 @@ func (r *Redaction) session(ctx context.Context, mm *media.MediaManager, session
 	return r.publish(ctx, r.DID, kept)
 }
 
+// Stored reports whether all of the blobs are on this node, those that were
+// redacted already included.
+func (r *Redaction) Stored(ctx context.Context, cids ...string) (bool, error) {
+	for _, cid := range cids {
+		if _, ok := r.Replaced[cid]; ok {
+			continue
+		}
+		f, err := r.Store.Open(ctx, BlobsPrefix+cid+".json")
+		if errors.Is(err, blob.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("look for %s: %w", cid, err)
+		}
+		f.Close()
+	}
+	return true, nil
+}
+
 // Blob redacts a stored blob and returns the tracks that replace it: none when
 // all of it was cut out, and the blob's own when nothing was hit. The old blob
 // is left for Purge, once no record names it.

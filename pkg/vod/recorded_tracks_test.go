@@ -203,7 +203,10 @@ func TestRedactLiveTracks(t *testing.T) {
 	f.record("one.m4s", segs, 0, 2)
 	before := f.tracks()
 
-	f.redact(constants.RedactModeBoth, f.at(0), f.at(1))
+	from, to := f.at(0).Add(500*time.Millisecond), f.at(0).Add(600*time.Millisecond)
+	cutFrom, cutTo := f.redact(constants.RedactModeBoth, from, to).Cut(from, to)
+	require.True(t, f.at(0).Equal(cutFrom))
+	require.True(t, f.at(2).Equal(cutTo), "up to the next segment")
 	after := f.tracks()
 	for i, id := range []string{"1", "2"} {
 		require.Equal(t, before[i].URI, after[i].URI)
@@ -242,8 +245,13 @@ func TestRedactFinishedTracks(t *testing.T) {
 	require.NoError(t, f.r.Finish(ctx, recordedDID, f.live.session))
 	before := f.tracks()
 
-	rd := f.redact(constants.RedactModeAudio, f.at(2), f.at(3))
+	from, to := f.at(2).Add(500*time.Millisecond), f.at(2).Add(600*time.Millisecond)
+	rd := f.redact(constants.RedactModeAudio, from, to)
 	require.Equal(t, 1, rd.Segments)
+	// The whole segment went silent, so its words have to go too.
+	cutFrom, cutTo := rd.Cut(from, to)
+	require.True(t, f.at(2).Equal(cutFrom))
+	require.Greater(t, cutTo.Sub(cutFrom), 900*time.Millisecond)
 	after := f.tracks()
 	require.Equal(t, before[0].CID, after[0].CID, "the picture isn't touched")
 	require.NotEqual(t, before[1].CID, after[1].CID)

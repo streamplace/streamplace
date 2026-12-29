@@ -91,6 +91,9 @@ type MediaManager struct {
 	// viewRecorder, when set, is told about every new playback session
 	// (see SetViewRecorder).
 	viewRecorder func(streamer string)
+	// RecordedSince, set before any segment arrives, reports whether a recording
+	// this node can read has an object of the streamer's started since then.
+	RecordedSince func(ctx context.Context, streamer string, since time.Time) (bool, error)
 
 	// Node S2PA transcode signer (cert + PKCS#8 key PEM), built once from the
 	// server-repo key. Used to sign transcode-completed audio tracks under the

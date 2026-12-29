@@ -16,7 +16,7 @@ var ErrStaleS3Segment = errors.New("s3 segment object modified concurrently")
 
 type S3Segment struct {
 	ID      string `gorm:"column:id;primarykey"`
-	RepoDID string `gorm:"column:user_did;index;not null"`
+	RepoDID string `gorm:"column:user_did;index;index:idx_s3_segments_user_started,priority:1;not null"`
 	// LivestreamURI ties this object to the place.stream.livestream it was
 	// recorded for, so live-to-VOD finalize can enumerate exactly the objects
 	// of one stream. May be empty for objects started before the URI was known.
@@ -33,7 +33,7 @@ type S3Segment struct {
 	// Segments can reach the uploader slightly out of start-time order, so
 	// it's the first one queued until RecordComplete lowers it to the
 	// earliest in the index.
-	StartedAt   time.Time  `gorm:"column:started_at"`
+	StartedAt   time.Time  `gorm:"column:started_at;index:idx_s3_segments_user_started,priority:2"`
 	CompletedAt *time.Time `gorm:"column:completed_at"`
 	// Segments indexes the object's segments, so a clip can range-read just
 	// the ones it needs. Set on completion; empty for objects recorded before
@@ -148,6 +148,17 @@ func (state *StatefulDB) LatestOpenS3Segment(ctx context.Context, repoDID string
 		return nil, err
 	}
 	return &segs[0], nil
+}
+
+// RecordedSince reports whether any recording object of repoDID started at or
+// after since.
+func (state *StatefulDB) RecordedSince(ctx context.Context, repoDID string, since time.Time) (bool, error) {
+	var ids []string
+	err := state.DB.WithContext(ctx).Model(&S3Segment{}).
+		Where("user_did = ? AND started_at >= ?", repoDID, since.UTC()).
+		Limit(1).
+		Pluck("id", &ids).Error
+	return len(ids) > 0, err
 }
 
 // CountOpenS3Segments counts the objects recorded for one livestream whose

@@ -17,7 +17,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
-	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/atproto"
 	c2patypes "stream.place/streamplace/pkg/c2patypes"
@@ -272,10 +271,7 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	if meta.DistributionPolicy != nil && meta.DistributionPolicy.ClippingPolicy != nil {
 		clipPolicy = *meta.DistributionPolicy.ClippingPolicy
 	}
-	// Rewinding past the live window needs a recording, which is for streamers
-	// this node keeps VODs of.
 	dvrEnabled, dvrWindow := meta.DistributionPolicy.DVR()
-	dvrEnabled = dvrEnabled && mm.cli.Allowed(ctx, vs.repoDID, access.RoleVOD)
 	mm.bufferSegmentWithPolicy(vs.repoDID, meta.StartTime.Time(), meta.Published, vs.local, clipPolicy, seg)
 
 	// Fold the validated segment into the streamer's live-HLS window, off the
@@ -289,6 +285,7 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	segStart := meta.StartTime.Time()
 	segPub := meta.Published
 	mm.enqueueLiveWindowFeed(repoDID, func() {
+		dvrEnabled := dvrEnabled && mm.recording(feedCtx, repoDID)
 		mm.feedLiveWindowWithDVR(feedCtx, repoDID, seg, segStart, segPub, &dvrEnabled, dvrWindow)
 	})
 	if !vs.local {

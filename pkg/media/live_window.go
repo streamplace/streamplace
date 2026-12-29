@@ -326,6 +326,20 @@ func (mm *MediaManager) LiveRenditionNames(did string) []string {
 	return renditionNames(w.VideoTracks())
 }
 
+// recording reports whether the stream is being recorded where this node can
+// read it: past its own buffer, that is all it can rewind to.
+func (mm *MediaManager) recording(ctx context.Context, did string) bool {
+	if mm.RecordedSince == nil {
+		return false
+	}
+	ok, err := mm.RecordedSince(ctx, did, time.Now().Add(-segmentBufferWindow))
+	if err != nil {
+		log.Warn(ctx, "can't tell whether the stream is recorded, going on as if it is", "streamer", did, "error", err)
+		return true
+	}
+	return ok
+}
+
 // LiveDVRStart is the time of the oldest footage of the public stream viewers
 // can rewind to here, or zero when they can't.
 func (mm *MediaManager) LiveDVRStart(did string) time.Time {

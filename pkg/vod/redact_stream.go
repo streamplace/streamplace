@@ -84,30 +84,35 @@ func (r *Redaction) Stream(ctx context.Context, mm *media.MediaManager, from, to
 }
 
 // overlaps reports whether the segment that starts at startMs is in the range.
-// One that starts before it is measured when nothing says where it ends.
 func (c *streamCut) overlaps(ctx context.Context, startMs int64, read func() ([]byte, error)) bool {
 	if startMs >= c.fromMs || startMs >= c.toMs {
 		return startMs < c.toMs
 	}
-	if c.fromMs-startMs > maxSegmentGap.Milliseconds() {
+	if c.fromMs-startMs >= maxSegmentGap.Milliseconds() {
 		return false
 	}
+	return c.segmentEnd(ctx, startMs, read) > c.fromMs
+}
+
+// segmentEnd is when the segment that starts at startMs ends, at the latest.
+func (c *streamCut) segmentEnd(ctx context.Context, startMs int64, read func() ([]byte, error)) int64 {
 	next, _ := slices.BinarySearch(c.starts, startMs+1)
 	if next < len(c.starts) && c.starts[next]-startMs <= maxSegmentGap.Milliseconds() {
-		return c.starts[next] > c.fromMs
+		return c.starts[next]
 	}
 	if data, err := read(); err == nil {
 		if ms, err := media.SegmentDurationMs(ctx, data); err == nil {
-			return startMs+ms > c.fromMs
+			return startMs + ms
 		}
 	}
-	return true // can't tell, so rather too much than too little
+	return startMs + maxSegmentGap.Milliseconds()
 }
 
 // redact returns what replaces a segment: nothing when it is cut out.
 func (c *streamCut) redact(ctx context.Context, startMs int64, data []byte) ([]byte, error) {
 	c.hits[startMs] = true
 	c.firstMs, c.endMs = min(c.firstMs, startMs), max(c.endMs, startMs)
+	c.r.widen(startMs, c.segmentEnd(ctx, startMs, func() ([]byte, error) { return data, nil }))
 	if c.r.Mode == constants.RedactModeBoth {
 		return nil, nil
 	}

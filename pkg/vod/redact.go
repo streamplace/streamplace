@@ -34,6 +34,9 @@ type Redaction struct {
 	// when all of it was cut out.
 	Replaced map[string]Replacement
 
+	// cutFrom and cutTo are the wall-clock time the redacted segments cover.
+	cutFrom, cutTo int64
+
 	fresh     map[string]bool // the CIDs of what replaced them
 	cert, key []byte
 }
@@ -43,6 +46,22 @@ type Redaction struct {
 type Replacement struct {
 	Tracks         []TrackBlob
 	StartMS, EndMS int64
+}
+
+// Cut widens [from, to) to all that was redacted for it, as segments are
+// redacted whole.
+func (r *Redaction) Cut(from, to time.Time) (time.Time, time.Time) {
+	if r.cutTo == 0 {
+		return from, to
+	}
+	return time.UnixMilli(min(from.UnixMilli(), r.cutFrom)), time.UnixMilli(max(to.UnixMilli(), r.cutTo))
+}
+
+func (r *Redaction) widen(fromMs, toMs int64) {
+	if r.cutTo == 0 {
+		r.cutFrom, r.cutTo = fromMs, toMs
+	}
+	r.cutFrom, r.cutTo = min(r.cutFrom, fromMs), max(r.cutTo, toMs)
 }
 
 // HitWallClock picks the segments that overlap [from, to) of the livestream
@@ -255,6 +274,11 @@ func (r *Redaction) Blob(ctx context.Context, mm *media.MediaManager, cid string
 		return same, err
 	}
 	r.Segments = max(r.Segments, n)
+	for i, s := range spans {
+		if hits[i] && s.seg.WallStartMs != 0 {
+			r.widen(s.seg.WallStartMs, s.seg.WallStartMs+s.endMS-s.startMS)
+		}
+	}
 	if r.Mode != constants.RedactModeBoth || n < len(spans) {
 		if err := r.signer(mm); err != nil {
 			return nil, err

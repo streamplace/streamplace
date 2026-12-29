@@ -349,6 +349,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	}
 	// Every new playback session counts toward the streamer's running view
 	// total, filed under their current livestream record.
+	mm.RecordedSince = state.RecordedSince
 	mm.SetViewRecorder(func(streamer string) {
 		uri := ""
 		if ls, err := mod.GetLatestLivestreamForRepo(streamer); err == nil && ls != nil {

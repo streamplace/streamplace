@@ -375,7 +375,8 @@ func (rd *redaction) transcripts(ctx context.Context, videos []touchedVideo) err
 		for _, ls := range streams {
 			uris = append(uris, ls.URI)
 		}
-		errs = append(errs, w.Redact(ctx, rd.DID, uris, rd.from, rd.to))
+		from, to := rd.Cut(rd.from, rd.to)
+		errs = append(errs, w.Redact(ctx, rd.DID, uris, from, to))
 		if audio, err := rd.s.statefulDB.LiveAudioTrack(ctx, rd.DID); err == nil && audio != nil {
 			w.Flush(rd.DID)
 		}

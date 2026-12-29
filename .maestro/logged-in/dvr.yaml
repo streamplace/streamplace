@@ -42,9 +42,11 @@ onFlowComplete:
 - retry:
     maxRetries: 3
     commands:
+      - runFlow: ../setup/show-dvr-bar.yaml
       - tapOn:
           text: "Live DVR position"
           point: "20%,50%"
+      - runFlow: ../setup/show-dvr-bar.yaml
       - extendedWaitUntil:
           visible:
             id: "player-live-badge"
@@ -52,8 +54,15 @@ onFlowComplete:
 - takeScreenshot: dvr-rewound
 - tapOn:
     id: "player-live-badge"
-- extendedWaitUntil:
-    notVisible:
-      id: "player-live-badge"
-    timeout: 20000
+# The badge must be gone with the controls showing, not along with them.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow: ../setup/show-dvr-bar.yaml
+      - assertVisible:
+          text: "Live DVR position"
+      - extendedWaitUntil:
+          notVisible:
+            id: "player-live-badge"
+          timeout: 10000
 - takeScreenshot: dvr-live

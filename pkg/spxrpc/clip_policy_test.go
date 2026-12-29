@@ -231,6 +231,25 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq2, blobRec2)))
 	require.Equal(t, http.StatusOK, blobRec2.Code)
 
+	// The tracks of a clip can be asked for by their owner, the streamer, who has no
+	// video of them, for as long as one clip of them isn't gated.
+	const ownedTrackURI, ownedClipURI = "at://" + streamerDID + "/place.stream.media.track/clip3", "at://" + viewerDID + "/place.stream.video/liveclip3"
+	require.NoError(t, m.UpsertMediaTrack(ctx, placestream.MediaTrack{
+		Track: placestream.MediaTrack_Track{
+			MediaDefs_MuxlTrack: &placestream.MediaDefs_MuxlTrack{Blob: "bafyownedclip", TrackId: "1", MediaType: "video"},
+		},
+	}, parse(ownedTrackURI)))
+	isClip := true
+	require.NoError(t, m.UpsertClipVideo(ctx, placestream.Video{Title: "Clip of owned tracks", IsClip: &isClip, Source: placestream.Video_Source{
+		MediaDefs_SourceTracks: &placestream.MediaDefs_SourceTracks{Tracks: []comatproto.RepoStrongRef{{Uri: ownedTrackURI, Cid: "bafyref3"}}},
+	}}, parse(ownedClipURI), streamerDID))
+	require.NoError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", streamerDID))
+	require.NoError(t, m.CreateClipGate(ctx, &model.ClipGate{
+		URI: "at://" + streamerDID + "/place.stream.clip.gate/3lgate3", RKey: "3lgate3", CID: "bafygate3", RepoDID: streamerDID, HiddenClip: ownedClipURI, CreatedAt: time.Now().UTC(),
+	}))
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", streamerDID)).Code)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, s.gateDirectClipBlob(ctx, "bafyownedclip", viewerDID)).Code)
+
 	// 5. Re-clipping a mod-owned live clip checks the original streamer's policy and mods, ignoring mod's clippingPolicy="everyone".
 	liveMeta.ClippingPolicy = constants.ClippingPolicyMods
 	s.evictVideoParts("bafyliveclip")

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 	"time"
 
 	"stream.place/streamplace/pkg/blob"
@@ -346,26 +347,50 @@ func (c *Clip) recorded() []s3.RecordedSegment {
 // Len is the number of segments in the clip.
 func (c *Clip) Len() int { return len(c.parts) }
 
+// clipBlobReader opens a recording when it is first read from: a long stream has
+// hundreds, and a range of it needs one or two.
 type clipBlobReader struct {
-	parts   []clipReaderSpan
-	closers []io.Closer
-	size    int64
+	ctx   context.Context
+	store blob.Store
+	parts []clipReaderSpan
+	size  int64
+
+	mu     sync.Mutex
+	opened map[string]blob.Reader
 }
 
 type clipReaderSpan struct {
+	clipPart
 	vOff int64
-	size int64
-	data []byte
-	r    blob.Reader
-	rOff int64
 }
 
 func (r *clipBlobReader) Size() int64 { return r.size }
 
 func (r *clipBlobReader) Close() error {
-	closeAll(r.closers)
-	r.closers = nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.opened {
+		o.Close()
+	}
+	r.opened = nil
 	return nil
+}
+
+func (r *clipBlobReader) recording(key string) (blob.Reader, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if o := r.opened[key]; o != nil {
+		return o, nil
+	}
+	o, err := r.store.Open(r.ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("open recording %s: %w", key, err)
+	}
+	if r.opened == nil {
+		r.opened = map[string]blob.Reader{}
+	}
+	r.opened[key] = o
+	return o, nil
 }
 
 func (r *clipBlobReader) ReadAt(p []byte, off int64) (int, error) {
@@ -385,8 +410,12 @@ func (r *clipBlobReader) ReadAt(p []byte, off int64) (int, error) {
 		if toRead > avail {
 			toRead = avail
 		}
-		if sp.r != nil {
-			n, err := sp.r.ReadAt(p[:toRead], sp.rOff+localOff)
+		if sp.key != "" {
+			rec, err := r.recording(sp.key)
+			if err != nil {
+				return total, err
+			}
+			n, err := rec.ReadAt(p[:toRead], sp.off+localOff)
 			total += n
 			p = p[n:]
 			curOff += int64(n)
@@ -412,31 +441,13 @@ func (r *clipBlobReader) ReadAt(p []byte, off int64) (int, error) {
 
 // OpenReader exposes the clip's concatenated bare canonical segments as a random-access blob.Reader.
 func (c *Clip) OpenReader(ctx context.Context) (blob.Reader, error) {
-	opened := map[string]blob.Reader{}
-	var closers []io.Closer
-	spans := make([]clipReaderSpan, 0, len(c.parts))
-	var vOff int64
-	for _, p := range c.parts {
-		if p.key == "" {
-			spans = append(spans, clipReaderSpan{vOff: vOff, size: p.size, data: p.data})
-			vOff += p.size
-			continue
-		}
-		r, ok := opened[p.key]
-		if !ok {
-			var err error
-			r, err = c.store.Open(ctx, p.key)
-			if err != nil {
-				closeAll(closers)
-				return nil, fmt.Errorf("open recording %s: %w", p.key, err)
-			}
-			opened[p.key] = r
-			closers = append(closers, r)
-		}
-		spans = append(spans, clipReaderSpan{vOff: vOff, size: p.size, r: r, rOff: p.off})
-		vOff += p.size
+	spans := make([]clipReaderSpan, len(c.parts))
+	var size int64
+	for i, p := range c.parts {
+		spans[i] = clipReaderSpan{clipPart: p, vOff: size}
+		size += p.size
 	}
-	return &clipBlobReader{parts: spans, closers: closers, size: vOff}, nil
+	return &clipBlobReader{ctx: ctx, store: c.store, parts: spans, size: size}, nil
 }
 
 // open returns a reader over the clip's segment bytes, in order, and a func

@@ -297,6 +297,39 @@ func TestPlayedMS(t *testing.T) {
 	require.Equal(t, []captions.TimedCue{{Text: "after the cut", Start: 500 * time.Millisecond, End: 1500 * time.Millisecond}}, v.clip(cues, 4000, 6000))
 }
 
+type countingStore struct {
+	blob.Store
+	opened []string
+}
+
+func (s *countingStore) Open(ctx context.Context, key string) (blob.Reader, error) {
+	s.opened = append(s.opened, key)
+	return s.Store.Open(ctx, key)
+}
+
+// A range of a growing track opens only the recordings that hold it.
+func TestRecordedTrackOpensOnlyWhatIsRead(t *testing.T) {
+	ctx := context.Background()
+	f := newRecordingFixture(t)
+	segs := liveSegments(t)
+	for i := range 4 {
+		f.record(fmt.Sprintf("%d.m4s", i), segs[i%2:i%2+1], i*2)
+	}
+	files := &countingStore{Store: f.files}
+	row := f.tracks()[0]
+	r, err := WithRecordedTracks(files, f.r.State).Open(ctx, BlobsPrefix+row.CID+".mp4")
+	require.NoError(t, err)
+	defer r.Close()
+	want, _, err := f.read(row.CID)
+	require.NoError(t, err)
+	files.opened = nil
+	got := make([]byte, 100)
+	_, err = r.ReadAt(got, r.Size()-100)
+	require.NoError(t, err)
+	require.Equal(t, want[len(want)-100:], got)
+	require.Equal(t, []string{"3.m4s"}, files.opened)
+}
+
 // Transcripts name the main mix, not a stem that comes before it.
 func TestLiveAudioTrackIsTheMainMix(t *testing.T) {
 	ctx := context.Background()

@@ -235,6 +235,15 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	require.NoError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq2, blobRec2)))
 	require.Equal(t, http.StatusOK, blobRec2.Code)
 
+	// Redacting the stream reaches clips of it in other people's repos.
+	touched, err := (&redaction{s: s, Redaction: &vod.Redaction{DID: streamerDID}}).videos(ctx)
+	require.NoError(t, err)
+	byURI := map[string][]string{}
+	for _, v := range touched {
+		byURI[v.uri] = v.blobs
+	}
+	require.Equal(t, []string{"bafyliveclip"}, byURI[liveClipURI])
+
 	// 5. Re-clipping a mod-owned live clip checks the original streamer's policy and mods, ignoring mod's clippingPolicy="everyone".
 	liveMeta.ClippingPolicy = constants.ClippingPolicyMods
 	s.evictVideoParts("bafyliveclip")

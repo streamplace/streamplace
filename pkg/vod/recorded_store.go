@@ -97,14 +97,19 @@ func (s *recordedStore) version(ctx context.Context, cid string) (*Metafile, *Cl
 	if err := json.Unmarshal([]byte(track.Track), &rt); err != nil {
 		return nil, nil, fmt.Errorf("decode recorded track %s: %w", track.URI, err)
 	}
+	objs, err := s.state.S3SegmentsForSession(ctx, track.Session)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys := make(map[string]string, len(objs))
+	for _, obj := range objs {
+		keys[obj.ID] = obj.Key
+	}
 	clip := &Clip{store: s.Store}
 	var segments []MetafileSegment
 	for _, part := range parts {
-		obj, err := s.state.GetS3Segment(ctx, part.ObjectID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if obj == nil {
+		key, ok := keys[part.ObjectID]
+		if !ok {
 			return nil, nil, fmt.Errorf("recording object %s of track %s: %w", part.ObjectID, track.URI, blob.ErrNotFound)
 		}
 		segs, err := decodeSegments(part.Segments)
@@ -113,7 +118,7 @@ func (s *recordedStore) version(ctx context.Context, cid string) (*Metafile, *Cl
 		}
 		for _, seg := range segs {
 			segments = append(segments, seg.MetafileSegment)
-			clip.parts = append(clip.parts, clipPart{key: obj.Key, off: seg.ObjectOffset, size: seg.Size})
+			clip.parts = append(clip.parts, clipPart{key: key, off: seg.ObjectOffset, size: seg.Size})
 		}
 	}
 	meta := rt.Meta

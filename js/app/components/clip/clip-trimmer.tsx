@@ -22,6 +22,7 @@ import {
 } from "react-native";
 import {
   GestureDetector,
+  useCompetingGestures,
   usePanGesture,
   useTapGesture,
 } from "react-native-gesture-handler";
@@ -31,6 +32,7 @@ import {
   clampOutPoint,
   formatClipSpan,
   formatClipTimestamp,
+  moveRange,
 } from "./clip-math";
 
 const HANDLE_WIDTH = spacing[4]; // 16px visual bracket rail
@@ -86,9 +88,9 @@ export function ClipTrimmer({
   const { theme } = useTheme();
   const [trackWidth, setTrackWidth] = useState(0);
   const [focusedHandle, setFocusedHandle] = useState<"in" | "out" | null>(null);
-  const [draggingHandle, setDraggingHandle] = useState<"in" | "out" | null>(
-    null,
-  );
+  const [draggingHandle, setDraggingHandle] = useState<
+    "in" | "out" | "range" | null
+  >(null);
   const canZoom = duration > ZOOM_THRESHOLD_SEC;
   const [zoomed, setZoomed] = useState(() => duration > ZOOM_THRESHOLD_SEC);
   const [lockedView, setLockedView] = useState<{
@@ -197,16 +199,54 @@ export function ClipTrimmer({
     },
   });
 
+  const seekToX = (x: number) => {
+    if (usableWidth <= 1 || duration <= 0) return;
+    const relX = Math.max(0, Math.min(usableWidth, x));
+    const tappedTime = viewStart + (relX / usableWidth) * viewSpan;
+    onSeekPlayhead(Math.max(inTime, Math.min(outTime, tappedTime)));
+  };
   const trackTap = useTapGesture({
     runOnJS: true,
     onDeactivate: (e) => {
-      if (e.canceled || usableWidth <= 1 || duration <= 0) return;
-      const relX = Math.max(0, Math.min(usableWidth, e.x - HANDLE_WIDTH));
-      const tappedTime = viewStart + (relX / usableWidth) * viewSpan;
-      const bounded = Math.max(inTime, Math.min(outTime, tappedTime));
-      onSeekPlayhead(bounded);
+      if (!e.canceled) seekToX(e.x - HANDLE_WIDTH);
     },
   });
+
+  // Between the handles: a tap seeks, a drag moves the whole selection.
+  const rangeTap = useTapGesture({
+    runOnJS: true,
+    onDeactivate: (e) => {
+      if (!e.canceled) seekToX(inX + e.x);
+    },
+  });
+  const rangePan = usePanGesture({
+    runOnJS: true,
+    activeOffsetX: [-4, 4],
+    onActivate: () => {
+      dragStartInRef.current = inTime;
+      dragStartOutRef.current = outTime;
+      setLockedView({ start: viewStart, end: viewEnd });
+      setDraggingHandle("range");
+      onScrubPreview(inTime);
+    },
+    onUpdate: (e) => {
+      if (usableWidth <= 1 || duration <= 0) return;
+      const next = moveRange(
+        dragStartInRef.current + (e.translationX / usableWidth) * viewSpan,
+        dragStartOutRef.current - dragStartInRef.current,
+        viewStart,
+        viewEnd,
+      );
+      onChangeRange(next.inTime, next.outTime);
+      onScrubPreview(next.inTime);
+    },
+    onDeactivate: () => {
+      setDraggingHandle(null);
+      setLockedView(null);
+      onScrubPreview(null, latestInRef.current);
+    },
+  });
+  const rangeGesture = useCompetingGestures(rangePan, rangeTap);
 
   const onTrackLayout = (e: LayoutChangeEvent) => {
     setTrackWidth(e.nativeEvent.layout.width);
@@ -503,18 +543,28 @@ export function ClipTrimmer({
             )}
 
             {/* Top & bottom active selection rails connecting IN and OUT handles */}
-            <View
-              pointerEvents="none"
-              style={{
-                position: "absolute",
-                left: inX + HANDLE_WIDTH,
-                width: Math.max(0, outX - inX),
-                height: TRACK_HEIGHT,
-                borderTopWidth: RAIL_THICKNESS,
-                borderBottomWidth: RAIL_THICKNESS,
-                borderColor: theme.colors.primary,
-              }}
-            />
+            <GestureDetector gesture={rangeGesture}>
+              <View
+                testID="clip-range"
+                style={[
+                  {
+                    position: "absolute",
+                    left: inX + HANDLE_WIDTH,
+                    width: Math.max(0, outX - inX),
+                    height: TRACK_HEIGHT,
+                    borderTopWidth: RAIL_THICKNESS,
+                    borderBottomWidth: RAIL_THICKNESS,
+                    borderColor: theme.colors.primary,
+                  },
+                  Platform.OS === "web"
+                    ? ({
+                        cursor:
+                          draggingHandle === "range" ? "grabbing" : "grab",
+                      } as object)
+                    : null,
+                ]}
+              />
+            </GestureDetector>
 
             {/* Playhead needle */}
             <View

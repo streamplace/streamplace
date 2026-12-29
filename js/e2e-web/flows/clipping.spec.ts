@@ -103,13 +103,24 @@ test.describe("clipping", () => {
     expect(draggedOut).toBeLessThan(initialOut);
     expect(draggedOut).toBeGreaterThan(draggedIn);
 
+    // Dragging between the handles moves the whole selection.
+    await dragHandleHorizontally(page, "clip-range", 40);
+    const movedIn = parseSeconds(
+      await page.getByTestId("clip-in-time").innerText(),
+    );
+    const movedOut = parseSeconds(
+      await page.getByTestId("clip-out-time").innerText(),
+    );
+    expect(movedIn).toBeGreaterThan(draggedIn);
+    expect(movedOut - movedIn).toBeCloseTo(draggedOut - draggedIn, 1);
+
     const inSlider = page.getByTestId("clip-handle-in");
     await inSlider.focus();
     await page.keyboard.press("ArrowRight");
     const nudgedIn = parseSeconds(
       await page.getByTestId("clip-in-time").innerText(),
     );
-    expect(nudgedIn).toBeGreaterThan(draggedIn);
+    expect(nudgedIn).toBeGreaterThan(movedIn);
 
     // Export standalone MP4 and verify faststart ftyp box.
     const titleInput = page

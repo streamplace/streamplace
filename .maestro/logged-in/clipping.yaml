@@ -36,6 +36,18 @@ appId: ${APP_ID}
       id: "clip-handle-out"
     direction: RIGHT
     duration: 500
+# Drag the whole selection: both points move.
+- copyTextFrom:
+    id: "clip-out-time"
+- evalScript: ${output.clipOutBefore = maestro.copiedText}
+- swipe:
+    from:
+      id: "clip-range"
+    direction: LEFT
+    duration: 500
+- copyTextFrom:
+    id: "clip-out-time"
+- assertTrue: ${maestro.copiedText !== output.clipOutBefore}
 # Tap near the right edge so eraseText starts at the end of the prefilled title.
 - tapOn:
     id: "clip-preview-play-toggle"

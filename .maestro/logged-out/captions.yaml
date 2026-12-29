@@ -59,10 +59,23 @@ appId: ${APP_ID}
     file: ../setup/tap-player-control.yaml
     env:
       CONTROL_ID: "player-cc-button"
-# The cue expires by itself, so the overlay going away isn't enough.
-- assertVisible:
-    id: "player-cc-button"
-    checked: false
+# The cue expires by itself, so the overlay going away isn't enough. Tapping a
+# control can hide the controls too, so bring them back to look at the switch.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: "player-cc-button"
+          commands:
+            - tapOn:
+                point: 50%,20%
+      - extendedWaitUntil:
+          visible:
+            id: "player-cc-button"
+            checked: false
+          timeout: 5000
 - assertNotVisible:
     id: "caption-overlay-text"
 - takeScreenshot: caption-off

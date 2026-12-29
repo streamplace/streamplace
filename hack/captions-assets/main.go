@@ -107,7 +107,14 @@ func main() {
 		root = os.Args[1]
 	}
 	for _, a := range assets {
-		if err := fetch(root, a); err != nil {
+		err := fetch(root, a)
+		// The hosts fail now and then, and a build shouldn't.
+		for wait := 2 * time.Second; err != nil && wait < 40*time.Second; wait *= 2 {
+			fmt.Fprintf(os.Stderr, "%v, trying again in %s\n", err, wait)
+			time.Sleep(wait)
+			err = fetch(root, a)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

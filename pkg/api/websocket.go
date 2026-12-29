@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/julienschmidt/httprouter"
 	"stream.place/streamplace/pkg/appbsky"
+	"stream.place/streamplace/pkg/aqtime"
 
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/captions"
@@ -126,6 +127,8 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 			// list, even an empty one: a reconnecting client may still hold
 			// problems that have since cleared.
 			sentProblems := "\x00unsent"
+			// The start of the DVR window last sent, likewise.
+			sentDVRStart := time.Unix(0, 0)
 			// Create a ticker that fires every 3 seconds
 			ticker := time.NewTicker(3 * time.Second)
 			pingTicker := time.NewTicker(pingPeriod)
@@ -159,6 +162,17 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 			sendCaption := func(ev captions.Event) {
 				write(livecue.Cue(ev), true)
 			}
+
+			sendDVRWindow := func() {
+				if a.MediaManager == nil {
+					return
+				}
+				if start := a.MediaManager.LiveDVRStart(repoDID); !start.Equal(sentDVRStart) {
+					sentDVRStart = start
+					send(dvrWindowMessage(start))
+				}
+			}
+			sendDVRWindow()
 
 			// Live captions: the current public line first, so a viewer
 			// joining mid-sentence sees it, then every public cue event of the
@@ -236,6 +250,7 @@ func (a *StreamplaceAPI) HandleWebsocket(ctx context.Context) httprouter.Handle 
 						sentProblems = problemsKey(probs)
 						send(probs)
 					}
+					sendDVRWindow()
 					bs, err := json.Marshal(a.viewerCountMessage(ctx, repoDID))
 					if err != nil {
 						log.Error(ctx, "could not marshal view count", "error", err)
@@ -498,6 +513,17 @@ func renditionsMessage(names []string) placestream.Defs_Renditions {
 	}
 	out.Renditions = append(out.Renditions, placestream.Defs_Rendition{LexiconTypeID: "place.stream.defs#rendition", Name: renditions.AudioRendition.Name})
 	return out
+}
+
+// dvrWindowMessage tells the player how far back this node can rewind; a zero
+// start means not at all.
+func dvrWindowMessage(start time.Time) placestream.Livestream_DvrWindow {
+	msg := placestream.Livestream_DvrWindow{LexiconTypeID: "place.stream.livestream#dvrWindow"}
+	if !start.IsZero() {
+		s := aqtime.FromTime(start).String()
+		msg.Start = &s
+	}
+	return msg
 }
 
 // viewerCountMessage is the viewerCount event: who is watching now (the

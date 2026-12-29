@@ -29,7 +29,7 @@ type MetadataDistributionPolicy struct {
 	DeleteAfter *int64 `json:"deleteAfter,omitempty"`
 	// dvrEnabled: Whether viewers may rewind this livestream (DVR). Streamplace then keeps ing.dasl.muxl.track and ing.dasl.taml.transcript records of the whole stream up to date in the streamer's repository while it is live. Absent means undeclared; Streamplace treats undeclared as false and stamps an explicit value into every minted segment.
 	DvrEnabled *bool `json:"dvrEnabled,omitempty"`
-	// dvrWindowSeconds: Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 allows rewinding across the entire active stream. With a limit, no records of the stream are published, since they would name content that is about to be deleted.
+	// dvrWindowSeconds: Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted.
 	DvrWindowSeconds *int64 `json:"dvrWindowSeconds,omitempty"`
 }
 

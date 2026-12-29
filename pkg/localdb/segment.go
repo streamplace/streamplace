@@ -104,8 +104,8 @@ type DistributionPolicy struct {
 	DVRWindowSeconds   *int64  `json:"dvrWindowSeconds,omitempty"`
 }
 
-// DVR is whether viewers may rewind the stream, and how many seconds back: zero
-// or less for all of it. A nil policy, or an undeclared one, is the default.
+// DVR is whether viewers may rewind the stream, and the streamer's own limit in
+// seconds: zero or less for none. A nil or undeclared policy is the default.
 func (d *DistributionPolicy) DVR() (enabled bool, windowSeconds int64) {
 	enabled, windowSeconds = constants.DefaultDVREnabled, constants.DefaultDVRWindowSeconds
 	if d != nil && d.DVREnabled != nil {

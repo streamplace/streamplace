@@ -1,10 +1,4 @@
-import {
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useContext, useEffect, useLayoutEffect, useState } from "react";
 import {
   Image,
   KeyDownEvent,
@@ -197,62 +191,19 @@ export function SeekBar({
   const livestreamCtx = useContext(LivestreamContext);
   const lsStore = livestreamCtx?.store ?? emptyLivestreamStore;
   const liveSegment = useStore(lsStore, (x) => x.segment);
-  const livestreamView = useStore(lsStore, (x) => x.livestream);
-
-  const firstSegMsRef = useRef<number | null>(null);
-  const latestSegMs = liveSegment?.startTime
-    ? Date.parse(liveSegment.startTime)
-    : NaN;
-  if (Number.isFinite(latestSegMs)) {
-    if (firstSegMsRef.current === null || latestSegMs < firstSegMsRef.current) {
-      firstSegMsRef.current = latestSegMs;
-    }
-  }
-  useEffect(() => {
-    firstSegMsRef.current = null;
-  }, [src]);
+  const dvrStartMs = useStore(lsStore, (x) => x.dvrStartMs);
 
   const isLiveMode = mode === "live";
   const isLiveWebRTC = isLiveMode && protocol !== PlayerProtocol.HLS;
 
-  const lsEnded = Boolean((livestreamView?.record as any)?.endedAt);
-  const lsLastSeenMs =
-    livestreamView?.record &&
-    typeof (livestreamView.record as any).lastSeenAt === "string"
-      ? Date.parse((livestreamView.record as any).lastSeenAt)
-      : NaN;
-  const lsStaleForCurrentSegment =
-    Number.isFinite(lsLastSeenMs) &&
-    Number.isFinite(latestSegMs) &&
-    latestSegMs - lsLastSeenMs > 5 * 60 * 1000;
-  const hasActivePublicLivestream =
-    Boolean(livestreamView) && !lsEnded && !lsStaleForCurrentSegment;
-
   const dvrEnabled =
     mode === "vod" ||
-    (!dvrDisabled &&
-      liveSegment?.distributionPolicy?.dvrEnabled === true &&
-      (!isLiveWebRTC || hasActivePublicLivestream));
-  const dvrWindowSeconds =
-    liveSegment?.distributionPolicy?.dvrWindowSeconds ?? -1;
-  const lsCreatedMs =
-    hasActivePublicLivestream &&
-    livestreamView?.record &&
-    typeof (livestreamView.record as any).createdAt === "string"
-      ? Date.parse((livestreamView.record as any).createdAt)
-      : NaN;
-  const streamAnchorMs = Number.isFinite(lsCreatedMs)
-    ? firstSegMsRef.current !== null
-      ? Math.min(lsCreatedMs, firstSegMsRef.current)
-      : lsCreatedMs
-    : (firstSegMsRef.current ?? NaN);
-  const rawElapsedLiveSec =
-    Number.isFinite(latestSegMs) && Number.isFinite(streamAnchorMs)
-      ? Math.max(0, (latestSegMs - streamAnchorMs) / 1000 + 2)
+    (!dvrDisabled && liveSegment?.distributionPolicy?.dvrEnabled === true);
+  // Until HLS is playing, the node says how far back it can go.
+  const estimatedLiveSpan =
+    dvrStartMs != null && liveSegment?.startTime
+      ? Math.max(0, (Date.parse(liveSegment.startTime) - dvrStartMs) / 1000)
       : 0;
-  const liveWindowCap =
-    dvrWindowSeconds && dvrWindowSeconds > 0 ? dvrWindowSeconds : Infinity;
-  const estimatedLiveSpan = Math.min(rawElapsedLiveSec, liveWindowCap);
 
   const rangeStart = isLiveMode && !isLiveWebRTC ? seekableStart : 0;
   const rangeEnd = isLiveMode

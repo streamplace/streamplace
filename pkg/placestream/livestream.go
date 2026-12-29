@@ -172,6 +172,33 @@ func (t *Livestream_Activity) UnmarshalCBOR(b []byte) error {
 	}
 }
 
+// Livestream_DvrWindow is a "dvrWindow" in the place.stream.livestream schema.
+//
+// How far back this node can rewind the running livestream.
+type Livestream_DvrWindow struct {
+	LexiconTypeID string `json:"$type,omitempty"`
+	// start: Start of the oldest footage viewers can rewind to. Absent when the stream can't be rewound.
+	Start *string `json:"start,omitempty"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *Livestream_DvrWindow) RecordTypeID() string { return "place.stream.livestream#dvrWindow" }
+
+func (t *Livestream_DvrWindow) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "place.stream.livestream#dvrWindow"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *Livestream_DvrWindow) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}
+
 // Livestream_LivestreamView is a "livestreamView" in the place.stream.livestream schema.
 type Livestream_LivestreamView struct {
 	LexiconTypeID string                             `json:"$type,omitempty"`
@@ -263,6 +290,7 @@ type Livestream_StreamplaceAnything_Livestream struct {
 	Defs_BlockView              *Defs_BlockView
 	Defs_Rendition              *Defs_Rendition
 	Defs_Renditions             *Defs_Renditions
+	Livestream_DvrWindow        *Livestream_DvrWindow
 	Livestream_LivestreamView   *Livestream_LivestreamView
 	Livestream_TeleportArrival  *Livestream_TeleportArrival
 	Livestream_TeleportCanceled *Livestream_TeleportCanceled
@@ -300,6 +328,11 @@ func (t Livestream_StreamplaceAnything_Livestream) MarshalJSON() ([]byte, error)
 	if t.Defs_Renditions != nil {
 		cp := *t.Defs_Renditions
 		cp.LexiconTypeID = "place.stream.defs#renditions"
+		return json.Marshal(&cp)
+	}
+	if t.Livestream_DvrWindow != nil {
+		cp := *t.Livestream_DvrWindow
+		cp.LexiconTypeID = "place.stream.livestream#dvrWindow"
 		return json.Marshal(&cp)
 	}
 	if t.Livestream_LivestreamView != nil {
@@ -353,6 +386,9 @@ func (t *Livestream_StreamplaceAnything_Livestream) UnmarshalJSON(b []byte) erro
 	case "place.stream.defs#renditions":
 		t.Defs_Renditions = new(Defs_Renditions)
 		return json.Unmarshal(b, t.Defs_Renditions)
+	case "place.stream.livestream#dvrWindow":
+		t.Livestream_DvrWindow = new(Livestream_DvrWindow)
+		return json.Unmarshal(b, t.Livestream_DvrWindow)
 	case "place.stream.livestream#livestreamView":
 		t.Livestream_LivestreamView = new(Livestream_LivestreamView)
 		return json.Unmarshal(b, t.Livestream_LivestreamView)
@@ -399,6 +435,11 @@ func (t Livestream_StreamplaceAnything_Livestream) MarshalCBOR() ([]byte, error)
 	if t.Defs_Renditions != nil {
 		cp := *t.Defs_Renditions
 		cp.LexiconTypeID = "place.stream.defs#renditions"
+		return glex.MarshalCBORBytes(&cp)
+	}
+	if t.Livestream_DvrWindow != nil {
+		cp := *t.Livestream_DvrWindow
+		cp.LexiconTypeID = "place.stream.livestream#dvrWindow"
 		return glex.MarshalCBORBytes(&cp)
 	}
 	if t.Livestream_LivestreamView != nil {
@@ -452,6 +493,9 @@ func (t *Livestream_StreamplaceAnything_Livestream) UnmarshalCBOR(b []byte) erro
 	case "place.stream.defs#renditions":
 		t.Defs_Renditions = new(Defs_Renditions)
 		return glex.UnmarshalCBORBytes(b, t.Defs_Renditions)
+	case "place.stream.livestream#dvrWindow":
+		t.Livestream_DvrWindow = new(Livestream_DvrWindow)
+		return glex.UnmarshalCBORBytes(b, t.Livestream_DvrWindow)
 	case "place.stream.livestream#livestreamView":
 		t.Livestream_LivestreamView = new(Livestream_LivestreamView)
 		return glex.UnmarshalCBORBytes(b, t.Livestream_LivestreamView)

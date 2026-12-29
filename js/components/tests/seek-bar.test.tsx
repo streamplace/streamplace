@@ -392,12 +392,14 @@ it("asks again for a storyboard that's still being generated", async () => {
 
 it("rewinds a live WebRTC stream into DVR HLS, restores WebRTC on jumpToLive, and hides when DVR is disabled", async () => {
   const lsStore = createStore<any>()(() => ({
+    // Live for days, but the node only has the last minute.
     livestream: {
-      record: { createdAt: "2026-12-09T00:00:00.000Z" },
+      record: { createdAt: "2026-12-01T00:00:00.000Z" },
     },
+    dvrStartMs: Date.parse("2026-12-09T00:00:00.000Z"),
     segment: {
-      startTime: "2026-12-09T00:00:58.000Z",
-      distributionPolicy: { dvrEnabled: true, dvrWindowSeconds: 300 },
+      startTime: "2026-12-09T00:01:00.000Z",
+      distributionPolicy: { dvrEnabled: true, dvrWindowSeconds: -1 },
     },
   }));
   store.setState({
@@ -478,15 +480,14 @@ it("rewinds a live WebRTC stream into DVR HLS, restores WebRTC on jumpToLive, an
   expect(toggleSpy).toHaveBeenCalledTimes(1);
 });
 
-it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or during pre-live with an old livestream record", async () => {
+it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or the node has nothing to rewind to", async () => {
   const lsStore = createStore<any>(() => ({
     livestream: {
       record: {
         createdAt: "2026-12-08T01:00:00.000Z",
-        lastSeenAt: "2026-12-08T02:00:00.000Z",
-        endedAt: "2026-12-08T02:00:00.000Z",
       },
     },
+    dvrStartMs: null,
     segment: {
       startTime: "2026-12-09T00:01:00.000Z",
       distributionPolicy: { dvrEnabled: true },
@@ -515,18 +516,13 @@ it("hides live DVR seekbar when disableDvr is set (Live Dashboard) or during pre
       </LivestreamContext.Provider>,
     ),
   );
-  // Pre-live with ended prior livestream record must not show a 23-hour rewind bar.
+  // The record's age must not stand in for footage.
   expect(container.children).toHaveLength(0);
 
-  // Even with an active livestream, dvrDisabled (Live Dashboard monitor) hides DVR seekbar.
+  // Even with footage, dvrDisabled (Live Dashboard monitor) hides DVR seekbar.
   await act(async () => {
     lsStore.setState({
-      livestream: {
-        record: {
-          createdAt: "2026-12-09T00:00:00.000Z",
-          lastSeenAt: "2026-12-09T00:01:00.000Z",
-        },
-      },
+      dvrStartMs: Date.parse("2026-12-09T00:00:00.000Z"),
       segment: {
         startTime: "2026-12-09T00:01:00.000Z",
         distributionPolicy: { dvrEnabled: true },

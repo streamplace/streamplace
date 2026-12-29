@@ -120,6 +120,9 @@ type Track struct {
 	archived             bool
 }
 
+// MaxDVRWindow is the furthest back any live stream can be rewound.
+const MaxDVRWindow = 24 * time.Hour
+
 // Writer assembles an in-memory live HLS window from the muxl event stream.
 // Safe for concurrent Observe and read/serve.
 type Writer struct {
@@ -135,7 +138,7 @@ type Writer struct {
 	epoch      time.Time
 	dvrActive  bool
 	dvrEnabled bool
-	dvrWindow  time.Duration // <= 0 means keep full active stream DVR history
+	dvrWindow  time.Duration
 	redacted   []redactedRange
 	writerConfig
 }
@@ -250,12 +253,15 @@ func (w *Writer) Cutover() *Writer {
 }
 
 // SetDVR updates whether this live window serves a DVR rewind playlist and its max rewind window.
-// When dvrWindow <= 0 and enabled is true, the entire active stream session is rewindable.
+// A dvrWindow of zero or less, or over MaxDVRWindow, means MaxDVRWindow.
 func (w *Writer) SetDVR(enabled bool, dvrWindow time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.dvrActive = true
 	w.dvrEnabled = enabled
+	if dvrWindow <= 0 || dvrWindow > MaxDVRWindow {
+		dvrWindow = MaxDVRWindow
+	}
 	w.dvrWindow = dvrWindow
 	w.evictExpired(w.now())
 }
@@ -265,6 +271,26 @@ func (w *Writer) DVREnabled() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.dvrActive && w.dvrEnabled
+}
+
+// DVRStart is the start time of the oldest footage every rewindable track
+// lists, or zero when there is none.
+func (w *Writer) DVRStart() time.Time {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var start int64
+	for _, t := range w.tracks {
+		if !w.trackDVR(t) {
+			continue
+		}
+		if segs := w.advertised(t); len(segs) > 0 && len(segs[0].SourceStarts) > 0 {
+			start = max(start, segs[0].SourceStarts[0])
+		}
+	}
+	if start == 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(start)
 }
 
 // Observe folds one muxl event into the window. An "init" event supplies the
@@ -497,30 +523,30 @@ func (w *Writer) evictExpired(now time.Time) {
 				}
 				continue
 			}
-			if w.dvrWindow > 0 {
-				dvrCutoff := now.Add(-w.dvrWindow)
-				dvrCutoffMs := dvrCutoff.UnixMilli()
-				drop := 0
-				for drop < len(t.Segments) {
-					s := &t.Segments[drop]
-					expired := s.addedAt.Before(dvrCutoff)
-					if len(s.SourceStarts) > 0 {
-						expired = s.SourceStarts[len(s.SourceStarts)-1] < dvrCutoffMs && s.addedAt.Before(dvrCutoff)
-					}
-					if !expired {
-						break
-					}
-					drop++
+			dvrCutoff := now.Add(-w.dvrWindow)
+			dvrCutoffMs := dvrCutoff.UnixMilli()
+			drop := 0
+			for drop < len(t.Segments) {
+				s := &t.Segments[drop]
+				expired := s.addedAt.Before(dvrCutoff)
+				if len(s.SourceStarts) > 0 {
+					expired = s.SourceStarts[len(s.SourceStarts)-1] < dvrCutoffMs && s.addedAt.Before(dvrCutoff)
 				}
-				w.dropLeading(t, drop)
+				if !expired {
+					break
+				}
+				drop++
 			}
-			if len(t.Segments) > keepInRAM {
-				limit := len(t.Segments) - keepInRAM
-				for i := 0; i < limit; i++ {
-					if len(t.Segments[i].SourceStarts) > 0 {
-						t.Segments[i].data = nil
-					}
+			w.dropLeading(t, drop)
+			// Newest first: everything behind a pruned segment is pruned.
+			for i := len(t.Segments) - keepInRAM - 1; i >= 0; i-- {
+				if len(t.Segments[i].SourceStarts) == 0 {
+					continue
 				}
+				if t.Segments[i].data == nil {
+					break
+				}
+				t.Segments[i].data = nil
 			}
 		}
 		return

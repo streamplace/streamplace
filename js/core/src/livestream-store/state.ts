@@ -35,6 +35,8 @@ export interface LivestreamState {
   /** The node's place.stream.ingest.defs#problems, also merged into problems. */
   ingestProblems: LivestreamProblem[];
   renditions: place.stream.defs.Rendition[];
+  // Start of the oldest footage the node can rewind to, in ms.
+  dvrStartMs: number | null;
   replyToMessage: ChatMessageViewHydrated | null;
   chatDraft: string;
   badgeSlots: {

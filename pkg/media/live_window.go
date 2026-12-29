@@ -238,11 +238,7 @@ func (mm *MediaManager) feedLiveWindowInternal(ctx context.Context, did string, 
 	}
 	mm.liveWindowsMut.Unlock()
 	if dvrEnabled != nil && published {
-		var win time.Duration
-		if dvrWindowSeconds > 0 {
-			win = time.Duration(dvrWindowSeconds) * time.Second
-		}
-		w.SetDVR(*dvrEnabled, win)
+		w.SetDVR(*dvrEnabled, time.Duration(min(dvrWindowSeconds, int64(livehls.MaxDVRWindow/time.Second)))*time.Second)
 	}
 	eventCh := make(chan *muxl.MuxlEvent, 8)
 	errCh := make(chan error, 1)
@@ -328,6 +324,16 @@ func (mm *MediaManager) LiveRenditionNames(did string) []string {
 		return nil
 	}
 	return renditionNames(w.VideoTracks())
+}
+
+// LiveDVRStart is the time of the oldest footage of the public stream viewers
+// can rewind to here, or zero when they can't.
+func (mm *MediaManager) LiveDVRStart(did string) time.Time {
+	w, published := mm.LiveWindowState(did)
+	if w == nil || !published {
+		return time.Time{}
+	}
+	return w.DVRStart()
 }
 
 // RenditionName is the name a rendition of these dimensions goes by

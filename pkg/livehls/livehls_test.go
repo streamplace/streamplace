@@ -483,6 +483,29 @@ func TestDVRMasterPlaylistOmitsUnarchivedRenditions(t *testing.T) {
 	}
 }
 
+func TestDVRStartFollowsTheFootageAndTheCap(t *testing.T) {
+	now := time.UnixMilli(1_000_000_000_000)
+	first := now
+	w := NewWriter(WithWindow(2))
+	w.now = func() time.Time { return now }
+	require.NoError(t, w.Observe(initEvent()))
+	require.NoError(t, w.ObserveAt(segEvent([]byte{1}, []byte{2}), now))
+	require.True(t, w.DVRStart().IsZero(), "nothing to rewind to with DVR off")
+
+	w.SetDVR(true, 0)
+	require.True(t, first.Equal(w.DVRStart()))
+	for range 25 {
+		now = now.Add(time.Hour)
+		require.NoError(t, w.ObserveAt(segEvent([]byte{1}, []byte{2}), now))
+	}
+	require.True(t, now.Add(-MaxDVRWindow).Equal(w.DVRStart()), "a stream without a limit rewinds 24 hours")
+
+	w.SetDVR(true, 48*time.Hour)
+	require.True(t, now.Add(-MaxDVRWindow).Equal(w.DVRStart()), "a longer limit is still 24 hours")
+	w.SetDVR(true, 2*time.Hour)
+	require.True(t, now.Add(-2*time.Hour).Equal(w.DVRStart()))
+}
+
 func makeTFDTChunk(tfdt uint64, payload byte) []byte {
 	// Minimal moof(traf(tfdt v1)) + mdat box so firstTFDT parses baseMediaDecodeTime.
 	tfdtBox := []byte{

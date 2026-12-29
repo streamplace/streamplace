@@ -768,9 +768,9 @@ export const ContentMetadataForm = forwardRef<any, ContentMetadataFormProps>(
                       DVR Rewind Window
                     </Text>
                     <Text size="xs" color="muted">
-                      Cap how far back viewers can rewind. With a cap, older
-                      footage is deleted and nothing is published to your
-                      account.
+                      Viewers can always rewind up to 24 hours. With a shorter
+                      window, older footage is deleted and nothing is published
+                      to your account.
                     </Text>
                     <SegmentedTabs
                       options={[

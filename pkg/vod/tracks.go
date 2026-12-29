@@ -172,9 +172,10 @@ func tracksDurationMS(tracks []TrackBlob) int64 {
 // tracks in the same group with another codec are re-encodes of the group's
 // first track; text is captions of the main audio.
 func markRenditions(tracks []TrackBlob) {
+	sources := byKind(tracks)
 	for i := range tracks {
 		t := &tracks[i]
-		for _, s := range tracks {
+		for _, s := range sources {
 			switch {
 			case t.Type == "text" && s.Type == "audio":
 			case t.Type == "video" && s.Type == "video":
@@ -193,15 +194,21 @@ func markRenditions(tracks []TrackBlob) {
 	}
 }
 
-// publishTracks publishes one ing.dasl.muxl.track record per track, sources
-// before the tracks made from them, and returns them as a video record's
-// source: video first, then audio, then text.
-func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
+// byKind orders tracks so that sources come before the tracks made from them:
+// video first, then audio, the main mix before any stems, then text.
+func byKind(tracks []TrackBlob) []TrackBlob {
 	kinds := []string{"video", "audio", "text"}
 	ordered := slices.Clone(tracks)
 	slices.SortStableFunc(ordered, func(a, b TrackBlob) int {
-		return slices.Index(kinds, a.Type) - slices.Index(kinds, b.Type)
+		return cmp.Or(slices.Index(kinds, a.Type)-slices.Index(kinds, b.Type), cmp.Compare(a.Group, b.Group))
 	})
+	return ordered
+}
+
+// publishTracks publishes one ing.dasl.muxl.track record per track, in the order
+// of byKind, and returns them as a video record's source.
+func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
+	ordered := byKind(tracks)
 	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	refs := make([]comatproto.RepoStrongRef, 0, len(ordered))
 	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}

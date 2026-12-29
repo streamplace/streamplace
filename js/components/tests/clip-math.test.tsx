@@ -6,6 +6,7 @@ import {
   computeInitialBounds,
   formatClipSpan,
   formatClipTimestamp,
+  moveRange,
   parseClipSegmentsHeader,
   resolveLiveClipRange,
 } from "../../app/components/clip/clip-math";
@@ -38,6 +39,15 @@ describe("clip-math", () => {
     expect(clampInPoint(-4, 30, 60)).toBe(0);
     expect(clampOutPoint(10.5, 10, 60)).toBe(12);
     expect(clampOutPoint(80, 10, 60)).toBe(60);
+  });
+
+  it("moves a selection without changing its length, stopping at the edges", () => {
+    expect(moveRange(12.34, 30, 0, 60)).toEqual({
+      inTime: 12.3,
+      outTime: 42.3,
+    });
+    expect(moveRange(-5, 30, 0, 60)).toEqual({ inTime: 0, outTime: 30 });
+    expect(moveRange(50, 30, 0, 60)).toEqual({ inTime: 30, outTime: 60 });
   });
 
   it("applies duration presets cleanly for live and vod modes", () => {

@@ -54,6 +54,17 @@ export function clampOutPoint(
   return roundTenths(Math.max(minAllowed, Math.min(maxAllowed, nextOut)));
 }
 
+// Moves the whole selection, keeping its length, within [min, max].
+export function moveRange(
+  nextIn: number,
+  span: number,
+  min: number,
+  max: number,
+): { inTime: number; outTime: number } {
+  const start = roundTenths(Math.max(min, Math.min(max - span, nextIn)));
+  return { inTime: start, outTime: roundTenths(start + span) };
+}
+
 export function applyDurationPreset(
   presetSeconds: number,
   inTime: number,

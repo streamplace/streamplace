@@ -32,7 +32,7 @@ import {
   WifiOff,
 } from "lucide-react-native";
 import { type ReactNode, useEffect, useState } from "react";
-import { Clipboard as RNClipboard, Platform, View } from "react-native";
+import { Platform, Clipboard as RNClipboard, View } from "react-native";
 import { useStreamplaceUrl } from "store/hooks";
 import { useLiveUser } from "../../hooks/useLiveUser";
 import StreamScreen from "./live-selector";

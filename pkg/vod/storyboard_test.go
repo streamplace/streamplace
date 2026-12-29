@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/test/remote"
 )
 
@@ -57,6 +58,34 @@ func TestGenerateStoryboard(t *testing.T) {
 	}
 	// A frame repeated across most tiles means they were misplaced.
 	require.Greater(t, len(tiles), sb.Count/2)
+
+	// With the picture cut out of a passage, that passage is black and the rest
+	// is what it was, though they decode with different init segments.
+	const from, to = 20_000, 24_000
+	rd := &Redaction{
+		Recordings: &Recordings{Store: store}, Mode: constants.RedactModeVideo,
+		Hit: func(_ MetafileSegment, startMS, endMS int64) bool { return startMS < to && endMS > from },
+	}
+	redacted, err := rd.Blob(ctx, nil, cid)
+	require.NoError(t, err)
+	require.NoError(t, GenerateStoryboard(ctx, store, redacted[0].CID))
+	sheet := func(cid string) image.Image {
+		r, err := store.Open(ctx, StoryboardSheetKey(cid, 0))
+		require.NoError(t, err)
+		defer r.Close()
+		img, err := jpeg.Decode(io.NewSectionReader(r, 0, r.Size()))
+		require.NoError(t, err)
+		return img
+	}
+	was, now := sheet(cid), sheet(redacted[0].CID)
+	for local := range sb.Cols * sb.Rows {
+		if ms := local * sb.Interval * 1000; ms >= from && ms < to {
+			require.Greater(t, tileLuma(was, sb, local), 20.0)
+			require.Less(t, tileLuma(now, sb, local), 8.0, "tile %d", local)
+		} else {
+			require.InDelta(t, tileLuma(was, sb, local), tileLuma(now, sb, local), 1, "tile %d", local)
+		}
+	}
 }
 
 func tileRect(sb *Storyboard, local int) image.Rectangle {

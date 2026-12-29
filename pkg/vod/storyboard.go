@@ -102,32 +102,18 @@ func GenerateStoryboard(ctx context.Context, store blob.Store, cid string) error
 		picks[k] = seg
 	}
 
-	init := commonInit(video)
-	for k, pick := range picks {
-		picks[k] = nearestWithInit(video, pick, init)
-	}
-	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+init+".mp4")
-	if err != nil {
-		return fmt.Errorf("read init blob: %w", err)
-	}
 	content, err := store.Open(ctx, BlobsPrefix+video.BlobCID+".mp4")
 	if err != nil {
 		return fmt.Errorf("open content blob: %w", err)
 	}
 	defer content.Close()
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	go func() {
-		pw.CloseWithError(writeKeyframes(pw, initSeg, content, meta.FlatHeaderSize, video.Segments, picks))
-	}()
-
 	sb := Storyboard{Interval: interval, Cols: storyboardGrid, Rows: storyboardGrid, Count: count}
 	sb.Width, sb.Height = storyboardTileSize(video.Width, video.Height)
 	perSheet := sb.Cols * sb.Rows
 	sheet := image.NewRGBA(image.Rect(0, 0, sb.Cols*sb.Width, sb.Rows*sb.Height))
 	rowBytes := sb.Width * 4
 	k := 0
-	err = media.DecodeFrames(ctx, pr, sb.Width, sb.Height, func(rgba []byte) error {
+	draw := func(rgba []byte) error {
 		if k >= count {
 			return fmt.Errorf("decoded more frames than the %d keyframes sent", count)
 		}
@@ -147,9 +133,19 @@ func GenerateStoryboard(ctx context.Context, store blob.Store, cid string) error
 			}
 		}
 		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("decode storyboard frames: %w", err)
+	}
+	// A decoder takes one init segment, so each run of picks that share one has
+	// its own.
+	for from := 0; from < count; {
+		init := video.Init(video.Segments[picks[from]])
+		to := from
+		for to < count && video.Init(video.Segments[picks[to]]) == init {
+			to++
+		}
+		if err := decodeKeyframes(ctx, store, content, meta.FlatHeaderSize, video, picks[from:to], sb, draw); err != nil {
+			return fmt.Errorf("decode storyboard frames: %w", err)
+		}
+		from = to
 	}
 	if k != count {
 		return fmt.Errorf("decoded frames for %d of %d storyboard tiles", k, count)
@@ -210,30 +206,19 @@ func storyboardTileSize(width, height uint32) (int, int) {
 	return scaled(width, height), storyboardTile
 }
 
-// commonInit is the init blob most of a track's segments decode with.
-func commonInit(t *MetafileTrack) string {
-	counts, best := map[string]int{}, t.InitCID
-	for _, seg := range t.Segments {
-		init := t.Init(seg)
-		if counts[init]++; counts[init] > counts[best] {
-			best = init
-		}
+// decodeKeyframes calls frame with the first picture of each picked segment, once
+// per segment. They all decode with the same init segment.
+func decodeKeyframes(ctx context.Context, store blob.Store, content io.ReaderAt, flatHeaderSize int64, video *MetafileTrack, picks []int, sb Storyboard, frame func([]byte) error) error {
+	initSeg, err := readWholeBlob(ctx, store, BlobsPrefix+video.Init(video.Segments[picks[0]])+".mp4")
+	if err != nil {
+		return fmt.Errorf("read init blob: %w", err)
 	}
-	return best
-}
-
-// nearestWithInit is the last segment up to i that decodes with init, or else
-// the first one after it. One decoder makes the whole storyboard.
-func nearestWithInit(t *MetafileTrack, i int, init string) int {
-	for j := i; j >= 0; j-- {
-		if t.Init(t.Segments[j]) == init {
-			return j
-		}
-	}
-	for i < len(t.Segments)-1 && t.Init(t.Segments[i]) != init {
-		i++
-	}
-	return i
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	go func() {
+		pw.CloseWithError(writeKeyframes(pw, initSeg, content, flatHeaderSize, video.Segments, picks))
+	}()
+	return media.DecodeFrames(ctx, pr, sb.Width, sb.Height, frame)
 }
 
 // writeKeyframes writes a video-only fMP4 to w: the track's init, then the

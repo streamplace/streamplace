@@ -343,7 +343,7 @@ func (atsync *ATProtoSynchronizer) connectRelay(ctx context.Context, relay strin
 	defer cancel()
 
 	rsc := atsync.repoStreamCallbacks(ctx, relay, cursor, cancel)
-	scheduler := parallel.NewScheduler(10, 100, relay, rsc.EventHandler)
+	scheduler := parallel.NewScheduler(10, 100, relay, recoverEvents(ctx, rsc.EventHandler))
 
 	log.Log(ctx, "connected to relay firehose")
 	return events.HandleRepoStream(streamCtx, con, scheduler, nil)
@@ -358,6 +358,22 @@ func relayProtocol(relay string) string {
 		}
 	}
 	return "websocket"
+}
+
+// recoverEvents turns a handler panic into a rejection of that one event.
+// Relays replay whatever crashed us, so an escaped panic is a crash loop.
+func recoverEvents(ctx context.Context, handle func(context.Context, *events.XRPCStreamEvent) error) func(context.Context, *events.XRPCStreamEvent) error {
+	return func(evtCtx context.Context, evt *events.XRPCStreamEvent) error {
+		did := ""
+		switch {
+		case evt.RepoCommit != nil:
+			did = evt.RepoCommit.Repo
+		case evt.RepoIdentity != nil:
+			did = evt.RepoIdentity.Did
+		}
+		logCtx := log.WithLogValues(ctx, "did", did, "seq", strconv.FormatInt(evt.Sequence(), 10))
+		return log.Recover(logCtx, func() error { return handle(evtCtx, evt) })
+	}
 }
 
 // repoStreamCallbacks builds the callbacks shared by the WebSocket and MoQ
@@ -596,7 +612,7 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 				log.Error(ctx, "reading record from event blocks (CAR)", "err", err)
 				break
 			}
-			if !op.Cid.Defined() || glex.Link(rc) != glex.Link(cid.Cid(*op.Cid)) {
+			if op.Cid == nil || !op.Cid.Defined() || glex.Link(rc) != glex.Link(cid.Cid(*op.Cid)) {
 				log.Error(ctx, "mismatch between commit op CID and record block", "recordCID", rc, "opCID", op.Cid)
 				break
 			}

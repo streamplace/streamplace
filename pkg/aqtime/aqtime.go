@@ -40,11 +40,11 @@ func FromString(str string) (AQTime, error) {
 	if err != nil {
 		// Fall back to file-safe variant (e.g. 2024-09-13T18-10-17-090Z)
 		if bits := RE.FindStringSubmatch(str); bits != nil {
-			if bits[2] < "01" || bits[2] > "12" || bits[3] < "01" || bits[3] > "31" ||
-				bits[4] > "23" || bits[5] > "59" || bits[6] > "60" {
-				return "", fmt.Errorf("bad time format, invalid date/time values in %s", str)
+			normalized := fmt.Sprintf("%s-%s-%sT%s:%s:%s.%sZ", bits[1], bits[2], bits[3], bits[4], bits[5], bits[6], bits[7])
+			if _, err := time.Parse(fstr, normalized); err != nil {
+				return "", fmt.Errorf("bad time format, invalid date/time values in %s: %w", str, err)
 			}
-			return AQTime(str), nil
+			return AQTime(normalized), nil
 		}
 		return "", fmt.Errorf("bad time format: %w", err)
 	}

@@ -24,6 +24,10 @@ func TestTimeParse(t *testing.T) {
 	for _, str := range []string{"2024-09-13T18:10:17.090Z", "2024-09-13T18-10-17-090Z"} {
 		aqt, err := FromString(str)
 		require.NoError(t, err)
+		require.Equal(t, "2024-09-13T18:10:17.090Z", aqt.String())
+		var formatted string
+		require.NotPanics(t, func() { formatted = aqt.Time().Format(fstr) })
+		require.Equal(t, "2024-09-13T18:10:17.090Z", formatted)
 		yr, mon, day, hr, min, sec, ms := aqt.Parts()
 		require.Equal(t, "2024", yr)
 		require.Equal(t, "09", mon)
@@ -98,6 +102,8 @@ func TestBadCases(t *testing.T) {
 		// syntax looks ok, but datetime is not valid
 		"1985-04-12T23:99:50.123Z",
 		"1985-00-12T23:20:50.123Z",
+		"2024-02-31T18-10-17-090Z",
+		"2024-09-13T18-10-60-090Z",
 		// ISO-8601, but normalizes to a negative time
 		"0000-01-01T00:00:00+01:00",
 	} {

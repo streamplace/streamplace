@@ -246,11 +246,29 @@ func TestProcessedUploadRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, p.Tracks)
 	pds := &fakePDS{}
-	_, err = publishSharedBlobTracks(context.Background(), pds, "did:plc:alice", "bafkr4is", 10, "did:key:z1", p.VODResult)
+	_, err = publishSharedBlobTracks(context.Background(), pds, "did:plc:alice", "bafkr4is", 10, "did:key:z1", p.VODResult, nil)
 	require.NoError(t, err)
 	require.Len(t, pds.records, 2)
 	for _, rec := range pds.records {
 		require.Equal(t, constants.PLACE_STREAM_MEDIA_TRACK, rec["$type"])
 		require.Equal(t, "bafkr4is", rec["track"].(map[string]any)["blob"])
 	}
+}
+
+func TestPublishMuxlTracksMarksReused(t *testing.T) {
+	pds := &fakePDS{}
+	tracks := []TrackBlob{
+		{ID: 1, CID: "bafkr4iv", Size: 100, DurationMS: 1000, Type: "video", Codec: "avc1.640028", Width: 1280, Height: 720},
+		{ID: 2, CID: "bafkr4ia", Size: 50, DurationMS: 1000, Type: "audio", Codec: "opus", SampleRate: 48000, Channels: 2},
+	}
+	existing := map[string]comatproto.RepoStrongRef{
+		"bafkr4iv": {Uri: "at://did:plc:alice/" + constants.MUXL_TRACK + "/existing", Cid: "bafyexisting"},
+	}
+	out, err := publishMuxlTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", tracks, existing)
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	require.True(t, out[0].Reused)
+	require.Equal(t, "bafyexisting", out[0].Ref.Cid)
+	require.False(t, out[1].Reused)
+	require.Len(t, pds.records, 1, "reused track must not be written again")
 }

@@ -46,7 +46,10 @@
           },
           "derivedFrom": {
             "type": "array",
-            "items": { "type": "union", "refs": ["#trackSource"] },
+            "items": {
+              "type": "union",
+              "refs": ["#trackSource", "#blobSource"]
+            },
             "description": "What this track was made from, such as the source of a transcode, or the audio behind a dub or captions."
           },
           "signers": {
@@ -89,6 +92,17 @@
           "type": "string",
           "format": "at-uri",
           "description": "A record describing the source track: a hint for finding it."
+        }
+      }
+    },
+    "blobSource": {
+      "type": "object",
+      "description": "An atproto repo blob (such as a flat MP4) on the same timeline as this track, for clients that embed video by repo blob (e.g. app.bsky.embed.video).",
+      "required": ["blob"],
+      "properties": {
+        "blob": {
+          "type": "blob",
+          "accept": ["video/mp4"]
         }
       }
     },

@@ -207,7 +207,7 @@ func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, cli
 	if upload == nil {
 		return nil, nil
 	}
-	return tracksForUpload(ctx, state, client, did, upload)
+	return tracksForUpload(ctx, state, client, did, upload, nil)
 }
 
 // tracksForUpload is a finished upload's source: its track records,
@@ -215,9 +215,10 @@ func publishTracksFromUpload(ctx context.Context, state *statedb.StatefulDB, cli
 // processing time, and remembered on the upload row so that publishing the
 // same upload again (the operator repairing a video record, a retried
 // publish) reuses the same records rather than minting a second set. nil
-// when the upload has no probed streams.
-func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, upload *statedb.Upload) (*placestream.MediaDefs_SourceTracks, error) {
-	if refs, err := sourceTracksFromUpload(upload); err != nil {
+// when the upload has no probed streams. repoBlob, when set, is referenced by
+// each published track record.
+func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPCClient, did string, upload *statedb.Upload, repoBlob *glex.Blob) (*placestream.MediaDefs_SourceTracks, error) {
+	if refs, err := SourceTracksFromUpload(upload); err != nil {
 		return nil, err
 	} else if len(refs) > 0 {
 		return sourceTracks(refs), nil
@@ -232,15 +233,16 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 		if published, err = recordedRefs(ctx, state, did, processed.Tracks); err != nil {
 			return nil, err
 		}
-		tracks, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks, published)
+		tracks, err = publishTracksWithRepoBlob(ctx, client, did, upload.SigningKey, processed.Tracks, published, repoBlob)
 	} else if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	} else {
-		tracks, err = publishSharedBlobTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, processed.VODResult)
+		tracks, err = publishSharedBlobTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, processed.VODResult, repoBlob)
 	}
 	if err != nil || len(tracks) == 0 {
 		return nil, err
 	}
+	indexPublishedTracks(ctx, state, tracks)
 	source := sourceTracks(trackRefs(tracks))
 	log.Log(ctx, "published track records (deferred to publish)",
 		"uploadId", upload.ID, "cid", upload.ContentCID, "tracks", len(source.Tracks))
@@ -272,10 +274,10 @@ func recordedRefs(ctx context.Context, state *statedb.StatefulDB, did string, tr
 
 // publishSharedBlobTracks publishes one place.stream.media.track record per
 // probed A/V stream of the blob at cid; none when the probe found none.
-func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) ([]PublishedTrack, error) {
+func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult, repoBlob *glex.Blob) ([]PublishedTrack, error) {
 	tracks := make([]PublishedTrack, 0, 1+len(probe.Audio))
 	if probe.Video != nil {
-		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil, repoBlob)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
@@ -283,7 +285,7 @@ func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid st
 	}
 	for i := range probe.Audio {
 		audio := &probe.Audio[i]
-		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio, repoBlob)
 		if err != nil {
 			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
 		}

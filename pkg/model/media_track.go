@@ -27,10 +27,12 @@ import (
 // Everything else lives in the CBOR Record blob and is reached via
 // ToRecord or Info.
 type MediaTrack struct {
-	URI       string    `gorm:"primaryKey;column:uri"`
-	CID       string    `gorm:"column:cid"`
-	RepoDID   string    `gorm:"column:repo_did"`
-	Blob      string    `gorm:"column:blob;index"`
+	URI     string `gorm:"primaryKey;column:uri"`
+	CID     string `gorm:"column:cid"`
+	RepoDID string `gorm:"column:repo_did"`
+	Blob    string `gorm:"column:blob;index"`
+	// RepoBlob is the CID of the container's copy in the author's repo, if any.
+	RepoBlob  string    `gorm:"column:repo_blob;index"`
 	Record    []byte    `gorm:"column:record"`
 	IndexedAt time.Time `gorm:"column:indexed_at"`
 }
@@ -88,6 +90,21 @@ func (t *MediaTrack) Info() (TrackInfo, error) {
 	return TrackInfo{}, nil
 }
 
+// RepoBlobRef returns the atproto repo blob referenced by the track record, if any.
+func (t *MediaTrack) RepoBlobRef() (*glex.Blob, error) {
+	rec, err := t.ToRecord()
+	if err != nil {
+		return nil, err
+	}
+	switch rec := rec.(type) {
+	case *ingdasl.MuxlTrack:
+		return muxlTrackRepoBlob(*rec), nil
+	case *placestream.MediaTrack:
+		return rec.RepoBlob, nil
+	}
+	return nil, nil
+}
+
 // trackBlob pulls the MUXL container's blob CID off a typed track
 // record. Tracks not backed by a muxlTrack (no other shape defined
 // yet) return an empty string, leaving it to the caller to decide
@@ -97,6 +114,23 @@ func trackBlob(rec placestream.MediaTrack) string {
 		return ""
 	}
 	return rec.Track.MediaDefs_MuxlTrack.Blob
+}
+
+func repoBlob(rec placestream.MediaTrack) string {
+	if rec.RepoBlob == nil {
+		return ""
+	}
+	return rec.RepoBlob.Ref.String()
+}
+
+func muxlTrackRepoBlob(rec ingdasl.MuxlTrack) *glex.Blob {
+	for _, d := range rec.DerivedFrom {
+		if d.MuxlTrack_BlobSource != nil {
+			b := d.MuxlTrack_BlobSource.Blob
+			return &b
+		}
+	}
+	return nil
 }
 
 func (m *DBModel) UpsertMediaTrack(ctx context.Context, rec placestream.MediaTrack, aturi syntax.ATURI) error {
@@ -117,6 +151,7 @@ func (m *DBModel) UpsertMediaTrack(ctx context.Context, rec placestream.MediaTra
 		CID:       cid.String(),
 		RepoDID:   repoDID.String(),
 		Blob:      trackBlob(rec),
+		RepoBlob:  repoBlob(rec),
 		Record:    buf.Bytes(),
 		IndexedAt: aqtime.FromTime(time.Now().UTC()).Time().UTC(),
 	}
@@ -140,6 +175,9 @@ func (m *DBModel) UpsertMuxlTrack(ctx context.Context, rec ingdasl.MuxlTrack, at
 	}
 	if c := rec.Content.MuxlTrack_BdaslContent; c != nil {
 		t.Blob = c.Cid
+	}
+	if rb := muxlTrackRepoBlob(rec); rb != nil {
+		t.RepoBlob = rb.Ref.String()
 	}
 	return m.DB.WithContext(ctx).Save(t).Error
 }
@@ -190,6 +228,20 @@ func (m *DBModel) GetMediaTracksByBlob(ctx context.Context, blob string) ([]*Med
 		Find(&out).Error
 	if err != nil {
 		return nil, fmt.Errorf("list tracks for blob: %w", err)
+	}
+	return out, nil
+}
+
+// GetMediaTracksByRepoBlob returns every track of did whose repo blob is cid,
+// ordered by URI for deterministic playback resolution.
+func (m *DBModel) GetMediaTracksByRepoBlob(ctx context.Context, did, cid string) ([]*MediaTrack, error) {
+	var out []*MediaTrack
+	err := m.DB.WithContext(ctx).
+		Where("repo_blob = ? AND repo_did = ?", cid, did).
+		Order("uri ASC").
+		Find(&out).Error
+	if err != nil {
+		return nil, fmt.Errorf("list tracks for repo blob: %w", err)
 	}
 	return out, nil
 }

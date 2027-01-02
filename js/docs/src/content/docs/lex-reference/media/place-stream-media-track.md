@@ -19,12 +19,13 @@ A track for a video stream, either part of the source or a custom additional tra
 
 **Record Properties:**
 
-| Name          | Type                                                                                                                                   | Req'd | Description                                                                                          | Constraints      |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------- | ---------------- |
-| `track`       | Union of:<br/>&nbsp;&nbsp;[`place.stream.media.defs#muxlTrack`](/lex-reference/place-stream-media-defs#muxltrack)                      | ✅    |                                                                                                      |                  |
-| `video`       | `string`                                                                                                                               | ❌    | If this is a derived track like a transcode or a transcript, what was the source place.stream.video? | Format: `at-uri` |
-| `parentTrack` | [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ❌    | If this is a derived track like a transcode or a transcript, what was the parent track?              |                  |
-| `metadata`    | Union of:<br/>&nbsp;&nbsp;[`place.stream.media.track#commonMetadata`](/lex-reference/place-stream-media-track#commonmetadata)          | ❌    |                                                                                                      |                  |
+| Name          | Type                                                                                                                                   | Req'd | Description                                                                                                                                 | Constraints         |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `track`       | Union of:<br/>&nbsp;&nbsp;[`place.stream.media.defs#muxlTrack`](/lex-reference/place-stream-media-defs#muxltrack)                      | ✅    |                                                                                                                                             |                     |
+| `video`       | `string`                                                                                                                               | ❌    | If this is a derived track like a transcode or a transcript, what was the source place.stream.video?                                        | Format: `at-uri`    |
+| `parentTrack` | [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ❌    | If this is a derived track like a transcode or a transcript, what was the parent track?                                                     |                     |
+| `repoBlob`    | `blob`                                                                                                                                 | ❌    | The track's MUXL container as a plain MP4 blob in the author's repo, for clients that embed video by repo blob (e.g. app.bsky.embed.video). | Accept: `video/mp4` |
+| `metadata`    | Union of:<br/>&nbsp;&nbsp;[`place.stream.media.track#commonMetadata`](/lex-reference/place-stream-media-track#commonmetadata)          | ❌    |                                                                                                                                             |                     |
 
 ---
 
@@ -92,6 +93,11 @@ Metadata common to all media types. Contains subobjects for other media types.
             "type": "ref",
             "ref": "com.atproto.repo.strongRef",
             "description": "If this is a derived track like a transcode or a transcript, what was the parent track?"
+          },
+          "repoBlob": {
+            "type": "blob",
+            "accept": ["video/mp4"],
+            "description": "The track's MUXL container as a plain MP4 blob in the author's repo, for clients that embed video by repo blob (e.g. app.bsky.embed.video)."
           },
           "metadata": {
             "type": "union",

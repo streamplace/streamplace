@@ -145,6 +145,7 @@ func (t *MuxlTrack_Content) UnmarshalCBOR(b []byte) error {
 }
 
 type MuxlTrack_DerivedFrom_Elem struct {
+	MuxlTrack_BlobSource  *MuxlTrack_BlobSource
 	MuxlTrack_TrackSource *MuxlTrack_TrackSource
 	// Raw preserves a variant whose $type is not in this union's generated
 	// set, so unrecognized variants still round-trip losslessly through
@@ -156,6 +157,11 @@ type MuxlTrack_DerivedFrom_Elem struct {
 // union wire format. The value receiver stamps a copy, so the variant is
 // never mutated and both MuxlTrack_DerivedFrom_Elem and *MuxlTrack_DerivedFrom_Elem marshal correctly.
 func (t MuxlTrack_DerivedFrom_Elem) MarshalJSON() ([]byte, error) {
+	if t.MuxlTrack_BlobSource != nil {
+		cp := *t.MuxlTrack_BlobSource
+		cp.LexiconTypeID = "ing.dasl.muxl.track#blobSource"
+		return json.Marshal(&cp)
+	}
 	if t.MuxlTrack_TrackSource != nil {
 		cp := *t.MuxlTrack_TrackSource
 		cp.LexiconTypeID = "ing.dasl.muxl.track#trackSource"
@@ -177,6 +183,9 @@ func (t *MuxlTrack_DerivedFrom_Elem) UnmarshalJSON(b []byte) error {
 	}
 
 	switch typ {
+	case "ing.dasl.muxl.track#blobSource":
+		t.MuxlTrack_BlobSource = new(MuxlTrack_BlobSource)
+		return json.Unmarshal(b, t.MuxlTrack_BlobSource)
 	case "ing.dasl.muxl.track#trackSource":
 		t.MuxlTrack_TrackSource = new(MuxlTrack_TrackSource)
 		return json.Unmarshal(b, t.MuxlTrack_TrackSource)
@@ -191,6 +200,11 @@ func (t *MuxlTrack_DerivedFrom_Elem) UnmarshalJSON(b []byte) error {
 // when the union appears inside another record, so nested unions serialize
 // correctly.
 func (t MuxlTrack_DerivedFrom_Elem) MarshalCBOR() ([]byte, error) {
+	if t.MuxlTrack_BlobSource != nil {
+		cp := *t.MuxlTrack_BlobSource
+		cp.LexiconTypeID = "ing.dasl.muxl.track#blobSource"
+		return glex.MarshalCBORBytes(&cp)
+	}
 	if t.MuxlTrack_TrackSource != nil {
 		cp := *t.MuxlTrack_TrackSource
 		cp.LexiconTypeID = "ing.dasl.muxl.track#trackSource"
@@ -212,6 +226,9 @@ func (t *MuxlTrack_DerivedFrom_Elem) UnmarshalCBOR(b []byte) error {
 	}
 
 	switch typ {
+	case "ing.dasl.muxl.track#blobSource":
+		t.MuxlTrack_BlobSource = new(MuxlTrack_BlobSource)
+		return glex.UnmarshalCBORBytes(b, t.MuxlTrack_BlobSource)
 	case "ing.dasl.muxl.track#trackSource":
 		t.MuxlTrack_TrackSource = new(MuxlTrack_TrackSource)
 		return glex.UnmarshalCBORBytes(b, t.MuxlTrack_TrackSource)
@@ -463,6 +480,32 @@ func (t *MuxlTrack_BdaslContent) MarshalCBOR(w io.Writer) error {
 }
 
 func (t *MuxlTrack_BdaslContent) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}
+
+// MuxlTrack_BlobSource is a "blobSource" in the ing.dasl.muxl.track schema.
+//
+// An atproto repo blob (such as a flat MP4) on the same timeline as this track, for clients that embed video by repo blob (e.g. app.bsky.embed.video).
+type MuxlTrack_BlobSource struct {
+	LexiconTypeID string    `json:"$type,omitempty"`
+	Blob          glex.Blob `json:"blob"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *MuxlTrack_BlobSource) RecordTypeID() string { return "ing.dasl.muxl.track#blobSource" }
+
+func (t *MuxlTrack_BlobSource) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "ing.dasl.muxl.track#blobSource"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *MuxlTrack_BlobSource) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
 

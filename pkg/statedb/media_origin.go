@@ -1,9 +1,14 @@
 package statedb
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	"stream.place/streamplace/pkg/ingdasl"
+	"stream.place/streamplace/pkg/placestream"
 )
 
 // IndexOwnMediaOrigin records in the local index that this node holds the given
@@ -49,4 +54,32 @@ func (state *StatefulDB) OwnMediaOriginKey(ctx context.Context, blobCID string) 
 		return blobCID, err
 	}
 	return uri[strings.LastIndexByte(uri, '/')+1:], nil
+}
+
+// IndexMediaTrack indexes a legacy place.stream.media.track record this node
+// just published for a user, so playback does not wait on the firehose.
+func (state *StatefulDB) IndexMediaTrack(ctx context.Context, rec placestream.MediaTrack, uri syntax.ATURI) error {
+	if state.model == nil {
+		return nil
+	}
+	if err := state.model.UpsertMediaTrack(ctx, rec, uri); err != nil {
+		return fmt.Errorf("index media track: %w", err)
+	}
+	return nil
+}
+
+// IndexMuxlTrack indexes an ing.dasl.muxl.track record this node just published
+// for a user, so playback does not wait on the firehose.
+func (state *StatefulDB) IndexMuxlTrack(ctx context.Context, rec ingdasl.MuxlTrack, uri syntax.ATURI, cid string) error {
+	if state.model == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	if err := rec.MarshalCBOR(&buf); err != nil {
+		return fmt.Errorf("marshal muxl track: %w", err)
+	}
+	if err := state.model.UpsertMuxlTrack(ctx, rec, uri, cid, buf.Bytes()); err != nil {
+		return fmt.Errorf("index muxl track: %w", err)
+	}
+	return nil
 }

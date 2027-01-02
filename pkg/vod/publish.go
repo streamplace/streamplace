@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/xrpc"
 	glex "github.com/streamplace/glex/runtime"
 	"go.opentelemetry.io/otel/attribute"
@@ -14,14 +17,114 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 	"stream.place/streamplace/pkg/statedb"
 )
+
+// maxRepoVideoBytes is app.bsky.embed.video's maxSize.
+const maxRepoVideoBytes = 100_000_000
+
+// publishToRepo assembles a flat MP4 from the processed tracks, uploads it to
+// the user's repo, and publishes track records referencing that blob.
+func publishToRepo(ctx context.Context, state *statedb.StatefulDB, store blob.Store, uploadID, did string, tracks []TrackBlob) error {
+	metas := make([]*Metafile, len(tracks))
+	for i, t := range tracks {
+		m, err := readMetafile(ctx, store, t.CID)
+		if err != nil {
+			return fmt.Errorf("read metafile %s: %w", t.CID, err)
+		}
+		metas[i] = m
+	}
+	clip, err := NewVODClip(store, MergeMetafiles(metas), nil, nil)
+	if err != nil {
+		return fmt.Errorf("assemble flat mp4: %w", err)
+	}
+	header, err := clip.Header(ctx)
+	if err != nil {
+		return fmt.Errorf("synthesize flat header: %w", err)
+	}
+	totalSize := int64(len(header)) + clip.BodySize()
+	if totalSize > maxRepoVideoBytes {
+		return fmt.Errorf("processed video is %d bytes, over the %d byte limit", totalSize, maxRepoVideoBytes)
+	}
+	tmp, err := os.CreateTemp("", "bsky-video-*.mp4")
+	if err != nil {
+		return fmt.Errorf("create temp mp4: %w", err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+	if _, err := tmp.Write(header); err != nil {
+		return fmt.Errorf("write flat header: %w", err)
+	}
+	if err := clip.WriteSegments(ctx, tmp); err != nil {
+		return fmt.Errorf("write flat segments: %w", err)
+	}
+	client, err := getUserXRPCClient(ctx, state, did)
+	if err != nil {
+		return err
+	}
+	var out comatproto.RepoUploadBlob_Output
+	if err := client.Do(ctx, xrpc.Procedure, "video/mp4", "com.atproto.repo.uploadBlob", nil, io.NewSectionReader(tmp, 0, totalSize), &out); err != nil {
+		return fmt.Errorf("upload video blob: %w", err)
+	}
+	upload, err := state.GetUpload(ctx, uploadID)
+	if err != nil {
+		return fmt.Errorf("get upload: %w", err)
+	}
+	if upload == nil {
+		return fmt.Errorf("upload %s not found", uploadID)
+	}
+	src, err := tracksForUpload(ctx, state, client, did, upload, &out.Blob)
+	if err != nil {
+		return err
+	}
+	if src == nil {
+		return fmt.Errorf("upload %s has no tracks", uploadID)
+	}
+	// getJobStatus finds the tracks through the upload row, so recording them is required here.
+	b, err := json.Marshal(trackRefsJSON(src.Tracks))
+	if err != nil {
+		return err
+	}
+	return state.SetUploadTrackURIs(ctx, uploadID, string(b))
+}
+
+// indexPublishedTracks indexes freshly-published track records locally so
+// immediate playback and getJobStatus do not wait on the firehose.
+func indexPublishedTracks(ctx context.Context, state *statedb.StatefulDB, tracks []PublishedTrack) {
+	if state == nil {
+		return
+	}
+	for _, t := range tracks {
+		if t.Reused {
+			continue
+		}
+		uri, err := syntax.ParseATURI(t.Ref.Uri)
+		if err != nil {
+			log.Warn(ctx, "putRecord returned an invalid track URI", "uri", t.Ref.Uri, "error", err)
+			continue
+		}
+		switch rec := t.Record.(type) {
+		case *ingdasl.MuxlTrack:
+			if err := state.IndexMuxlTrack(ctx, *rec, uri, t.Ref.Cid); err != nil {
+				log.Error(ctx, "failed to index published muxl.track locally", "uri", t.Ref.Uri, "error", err)
+			}
+		case *placestream.MediaTrack:
+			if err := state.IndexMediaTrack(ctx, *rec, uri); err != nil {
+				log.Error(ctx, "failed to index published media.track locally", "uri", t.Ref.Uri, "error", err)
+			}
+		}
+	}
+}
 
 // trackRefJSON is the shape stored in Upload.TrackURIs.
 type trackRefJSON struct {
@@ -188,7 +291,7 @@ func publishOriginAt(ctx context.Context, cli *config.CLI, rkey, cid string, siz
 // this upload's segments — the same key signs every track of an upload.
 // Exactly one of videoMeta / audioMeta should be non-nil; the other
 // is ignored.
-func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*PublishedTrack, error) {
+func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack, repoBlob *glex.Blob) (*PublishedTrack, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.publishTrack", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("track_id", int64(trackID)),
@@ -249,6 +352,7 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		Metadata: &placestream.MediaTrack_Metadata{
 			MediaTrack_CommonMetadata: meta,
 		},
+		RepoBlob: repoBlob,
 	}
 
 	ref, err := putTrackRecord(ctx, client, did, constants.PLACE_STREAM_MEDIA_TRACK, rec)

@@ -204,6 +204,7 @@ type PublishedTrack struct {
 	Ref    comatproto.RepoStrongRef
 	Record glex.Record
 	Blob   TrackBlob // unset for a track that shares its blob
+	Reused bool      // true when an existing record was reused rather than written now
 }
 
 // errTrackScope means a session predates the ing.dasl.muxl.track scope.
@@ -212,10 +213,14 @@ var errTrackScope = errors.New("the account has to sign in again to publish trac
 // publishTracks publishes a record per track: ing.dasl.muxl.track, or
 // place.stream.media.track for a session that can't write those.
 func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef) ([]PublishedTrack, error) {
-	out, err := publishMuxlTracks(ctx, client, did, signingKey, tracks, published)
+	return publishTracksWithRepoBlob(ctx, client, did, signingKey, tracks, published, nil)
+}
+
+func publishTracksWithRepoBlob(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef, repoBlob *glex.Blob) ([]PublishedTrack, error) {
+	out, err := publishMuxlTracksWithRepoBlob(ctx, client, did, signingKey, tracks, published, repoBlob)
 	if errors.Is(err, errTrackScope) {
 		log.Warn(ctx, "publishing place.stream.media.track records", "did", did, "error", err)
-		return publishPlaceStreamTracks(ctx, client, did, signingKey, byKind(tracks))
+		return publishPlaceStreamTracks(ctx, client, did, signingKey, byKind(tracks), repoBlob)
 	}
 	return out, err
 }
@@ -234,19 +239,28 @@ func byKind(tracks []TrackBlob) []TrackBlob {
 // publishMuxlTracks publishes one ing.dasl.muxl.track record per track. A track
 // whose content already has a record in published, by CID, keeps that one.
 func publishMuxlTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef) ([]PublishedTrack, error) {
+	return publishMuxlTracksWithRepoBlob(ctx, client, did, signingKey, tracks, published, nil)
+}
+
+func publishMuxlTracksWithRepoBlob(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef, repoBlob *glex.Blob) ([]PublishedTrack, error) {
 	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	out := make([]PublishedTrack, 0, len(tracks))
 	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}
 	for _, t := range byKind(tracks) {
 		rec := trackRecord(t, signingKey, createdAt)
 		if src := sources[t.Source]; src != nil {
-			rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
+			rec.DerivedFrom = append(rec.DerivedFrom, ingdasl.MuxlTrack_DerivedFrom_Elem{MuxlTrack_TrackSource: src})
 			// Renditions the node made are signed with its key, not the streamer's.
 			rec.Signers = nil
 		}
+		if repoBlob != nil {
+			rec.DerivedFrom = append(rec.DerivedFrom, ingdasl.MuxlTrack_DerivedFrom_Elem{
+				MuxlTrack_BlobSource: &ingdasl.MuxlTrack_BlobSource{Blob: *repoBlob},
+			})
+		}
 		if ref, ok := published[t.CID]; ok {
 			sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
-			out = append(out, PublishedTrack{Ref: ref, Record: rec, Blob: t})
+			out = append(out, PublishedTrack{Ref: ref, Record: rec, Blob: t, Reused: true})
 			continue
 		}
 		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)
@@ -266,7 +280,7 @@ func publishMuxlTracks(ctx context.Context, client XRPCClient, did, signingKey s
 
 // publishPlaceStreamTracks publishes tracks that have a blob each as
 // place.stream.media.track records.
-func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) ([]PublishedTrack, error) {
+func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, repoBlob *glex.Blob) ([]PublishedTrack, error) {
 	out := make([]PublishedTrack, 0, len(tracks))
 	for _, t := range tracks {
 		var video *media.VODVideoTrack
@@ -280,7 +294,7 @@ func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signi
 				audio.Codec = "x-opus"
 			}
 		}
-		pub, err := publishTrack(ctx, client, did, t.CID, t.Size, t.DurationMS, t.ID, t.Type, signingKey, video, audio)
+		pub, err := publishTrack(ctx, client, did, t.CID, t.Size, t.DurationMS, t.ID, t.Type, signingKey, video, audio, repoBlob)
 		if err != nil {
 			return nil, fmt.Errorf("publish %s track %d: %w", t.Type, t.ID, err)
 		}

@@ -15,7 +15,9 @@ import (
 	"stream.place/streamplace/pkg/captions"
 )
 
-func reconnectCaptionFixture(t *testing.T, changeLanguage, textFirst bool) (*videoCaptionView, time.Duration, error) {
+// reconnectCaptionFixture reads back the captions of a recording whose streamer
+// reconnected before the last GoP, split into a blob per track.
+func reconnectCaptionFixture(t *testing.T, changeLanguage bool) (*videoCaptionView, time.Duration) {
 	t.Helper()
 	ctx := context.Background()
 	eng, err := upstream.NewWASM(ctx)
@@ -74,9 +76,6 @@ func reconnectCaptionFixture(t *testing.T, changeLanguage, textFirst bool) (*vid
 				keys = append(keys, key)
 			}
 			sort.Slice(keys, func(i, j int) bool {
-				if textFirst && (keys[i] == "100" || keys[j] == "100") {
-					return keys[i] == "100"
-				}
 				a, _ := strconv.ParseUint(keys[i], 10, 32)
 				b, _ := strconv.ParseUint(keys[j], 10, 32)
 				return a < b
@@ -90,36 +89,19 @@ func reconnectCaptionFixture(t *testing.T, changeLanguage, textFirst bool) (*vid
 	store, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)
 	const sourceKey = "reconnect-source.m4s"
-	w, err := store.NewWriter(ctx, sourceKey, "video/iso.segment")
+	require.NoError(t, writeBlob(ctx, store, sourceKey, joined))
+	tracks, err := splitRecordings(ctx, store, StagingPrefix+"reconnect", []string{sourceKey})
 	require.NoError(t, err)
-	_, err = w.Write(joined)
-	require.NoError(t, err)
-	require.NoError(t, w.Complete())
-	require.NoError(t, w.Close())
-	cid, _, meta, err := hashAndBuildFragmentMetafile(ctx, store, []string{sourceKey})
-	want := captionTicks(source[0].Durations["1"]+source[1].Durations["1"], scale) + 100*time.Millisecond
-	if textFirst {
-		require.Nil(t, meta, "non-canonical input must not emit mis-indexed byte ranges")
-		return nil, want, err
-	}
-	if err != nil {
-		return nil, want, err
-	}
-	w, err = store.NewWriter(ctx, BlobsPrefix+cid+".mp4", "video/mp4")
-	require.NoError(t, err)
-	_, err = w.Write(joined)
-	require.NoError(t, err)
-	require.NoError(t, w.Complete())
-	require.NoError(t, w.Close())
-	require.NoError(t, writeMetafile(ctx, store, cid, meta))
+	require.Len(t, tracks, 3)
 	out := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
-	err = (&VideoCaptions{Store: store}).readMuxl(ctx, cid, "at://did:plc:alice/place.stream.video/vod", out)
-	return out, want, err
+	for _, track := range tracks {
+		require.NoError(t, (&VideoCaptions{Store: store}).readMuxl(ctx, track.CID, "at://did:plc:alice/place.stream.video/vod", out))
+	}
+	return out, captionTicks(source[0].Durations["1"]+source[1].Durations["1"], scale) + 100*time.Millisecond
 }
 
 func TestVideoCaptionsReconnectKeepsConfigurationEpochs(t *testing.T) {
-	out, want, err := reconnectCaptionFixture(t, true, false)
-	require.NoError(t, err)
+	out, want := reconnectCaptionFixture(t, true)
 	english := out.cues["canonical-auto-en"]
 	spanish := out.cues["canonical-human-es"]
 	require.Len(t, english, 2, "a reused numeric ID must not relabel earlier English speech")
@@ -128,14 +110,8 @@ func TestVideoCaptionsReconnectKeepsConfigurationEpochs(t *testing.T) {
 }
 
 func TestVideoCaptionsReconnectUsesContainingGoPClock(t *testing.T) {
-	out, want, err := reconnectCaptionFixture(t, false, false)
-	require.NoError(t, err)
+	out, want := reconnectCaptionFixture(t, false)
 	cues := out.cues["canonical-auto-en"]
 	require.Len(t, cues, 3)
 	require.Equal(t, want, cues[2].Start, "reset text uses its containing GoP's accumulated VOD clock")
-}
-
-func TestVideoCaptionIndexerRejectsNoncanonicalTextFirstOrder(t *testing.T) {
-	_, _, err := reconnectCaptionFixture(t, false, true)
-	require.ErrorContains(t, err, "non-canonical MUXL track order")
 }

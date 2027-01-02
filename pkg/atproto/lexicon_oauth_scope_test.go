@@ -39,6 +39,7 @@ func TestPublishedLexiconsOAuthScope(t *testing.T) {
 	require.NotContains(t, scopes, "repo?collection="+lexicons.AuthFullID)
 	require.Contains(t, scopes, "repo?collection="+constants.TAML_TRANSCRIPT)
 	require.Contains(t, scopes, "repo?collection="+constants.TAML_CHUNK)
+	require.Contains(t, scopes, "repo?collection="+constants.MUXL_TRACK)
 	space, err := spaces.OAuthScope()
 	require.NoError(t, err)
 	require.Contains(t, scopes, space)

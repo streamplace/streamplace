@@ -75,7 +75,7 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, writer.Complete())
 	require.NoError(t, writer.Close())
-	mb := newFragmentMetafileBuilder(ctx, store)
+	mb := newMetafileBuilder(ctx, store)
 	ch = make(chan *upstream.Event, 32)
 	go func() { errs <- eng.UnwrapEvents(ctx, bytes.NewReader(joined), ch); close(ch) }()
 	for ev := range ch {
@@ -85,7 +85,6 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 	meta := mb.Finalize(cid, int64(len(joined)))
 	require.NoError(t, writeMetafile(ctx, store, cid, meta))
 	require.Equal(t, "text", meta.Tracks["9"].Type)
-	require.Equal(t, []textProbeJSON{{TrackID: "9", Language: "en", Label: "auto"}}, metafileTextTracks(meta))
 	m, err := model.MakeDB(":memory:")
 	require.NoError(t, err)
 	const video = "at://did:plc:alice/place.stream.video/vod"

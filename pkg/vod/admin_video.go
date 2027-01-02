@@ -281,7 +281,7 @@ func DeleteVideo(ctx context.Context, state *statedb.StatefulDB, uri string, wit
 			// sourceTracks holds plain strong refs: only a track record of
 			// the video's own repo is deleted, never whatever else a
 			// hand-written record might point at.
-			if err != nil || turi.Authority().String() != did || turi.Collection().String() != constants.PLACE_STREAM_MEDIA_TRACK {
+			if err != nil || turi.Authority().String() != did || (turi.Collection().String() != constants.PLACE_STREAM_MEDIA_TRACK && turi.Collection().String() != constants.MUXL_TRACK) {
 				log.Warn(ctx, "not deleting a source ref that is not one of the video's own track records", "ref", t)
 				continue
 			}

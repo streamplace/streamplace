@@ -57,6 +57,9 @@ func oauthScope(lexs []*lexicon.SchemaFile) (string, error) {
 		// the intended grant, but nobody publishes it yet.
 		"repo?collection=" + constants.TAML_TRANSCRIPT,
 		"repo?collection=" + constants.TAML_CHUNK,
+		// A permission set can't reach outside its own namespace, so
+		// place.stream.authFull can't grant this one either.
+		"repo?collection=" + constants.MUXL_TRACK,
 	}
 	for _, perm := range authFull.Permissions {
 		if perm.Resource != "repo" {

@@ -67,14 +67,14 @@ func TestVODStarterStore(t *testing.T) {
 		require.NoError(t, err)
 		cid := fmt.Sprintf("meta%d", i)
 		put(vod.BlobsPrefix+cid+".json", data)
-		_, err = s.videoParts(ctx, cid)
+		_, err = s.videoParts(ctx, []string{cid})
 		require.NoError(t, err)
 	}
 	require.Len(t, s.vodCache.entries, vodPartsCacheSize)
 	require.NotContains(t, s.vodCache.entries, "meta0")
-	first, err := s.videoParts(ctx, "meta1")
+	first, err := s.videoParts(ctx, []string{"meta1"})
 	require.NoError(t, err)
-	againParts, err := s.videoParts(ctx, "meta1")
+	againParts, err := s.videoParts(ctx, []string{"meta1"})
 	require.NoError(t, err)
 	require.Same(t, first, againParts)
 }

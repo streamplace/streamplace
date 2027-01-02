@@ -39,7 +39,7 @@ type Upload struct {
 	// read it.
 	TrackURIs  string `gorm:"column:track_uris"`
 	DurationMS int64  `gorm:"column:duration_ms"`
-	// ContentCID is the BDASL CID of the processed fMP4 blob. Stored so the
+	// ContentCID is the BDASL CID of the processed video track. Stored so the
 	// server can locate the content blob + metafile later (e.g. for
 	// publishVideo's thumbnail generation) without re-deriving it from the
 	// published track records.
@@ -48,15 +48,12 @@ type Upload struct {
 	// segments. Stored at processing time so PublishDraft can publish the
 	// place.stream.media.track records (which carry it) at publish time.
 	SigningKey string `gorm:"column:signing_key"`
-	// ProbeJSON is the gstreamer probe metadata (video/audio codec, dims,
-	// fps, rate, channels) serialized as JSON. Stored at processing time so
-	// PublishDraft can publish the track records (deferred from processing)
-	// without re-probing the blob.
+	// ProbeJSON describes the processed tracks (CID, size, codec, dims, ...).
+	// Stored at processing time so PublishDraft can publish the track records
+	// (deferred from processing) without reading the blobs again.
 	ProbeJSON string `gorm:"column:probe_json"`
-	// BlobSize is the byte size of the processed MUXL content blob (distinct
-	// from Size, the raw upload size). Stored at processing time so
-	// PublishDraft can populate the track records' size field without
-	// re-statting the blob.
+	// BlobSize is the byte size of all processed tracks (distinct from Size,
+	// the raw upload size).
 	BlobSize int64 `gorm:"column:blob_size"`
 }
 

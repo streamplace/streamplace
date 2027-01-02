@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -108,49 +110,34 @@ type metafileBuilder struct {
 	trackSegments map[string][]MetafileSegment
 
 	runningOffset int64 // bytes written to the concatenated output so far
-	seenInit      bool
 
-	// leadingInitInBlob is true when the blob being measured physically begins
-	// with the init segment ([init][segments], the legacy/transfer shape), so
-	// segment offsets start after it. False for the flat-MP4 shape, where the
-	// stored blob is [flat-header][bare fragments]: segment offsets are
-	// fragment-relative (from 0) and HLS adds the flat-header size at serve time.
-	leadingInitInBlob bool
+	// trackOffsets, when set, counts bytes per track instead: each track is
+	// going into a blob of its own.
+	trackOffsets map[string]int64
 
 	// lastTFDT / tfdtSeen track each track's previous baseMediaDecodeTime so a
 	// backward jump (a concatenated reconnect/restart) can be flagged as a
 	// discontinuity. See MetafileSegment.Discontinuity.
 	lastTFDT        map[string]uint64
 	tfdtSeen        map[string]bool
-	textConfigs     map[string]textProbeJSON
+	textConfigs     map[string]muxl.TextTrack
 	referenceScale  uint32
 	referenceTicks  uint64
 	referenceOffset time.Duration
-	// Set only when indexing untouched archived fragments: compare their
-	// original content hash with the ascending-numeric event serialization.
-	canonicalHash *bdasl.Writer
 }
 
+// newMetafileBuilder builds a metafile whose segment offsets count from the
+// first canonical segment, whatever header a blob stores ahead of it.
 func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder {
 	return &metafileBuilder{
-		ctx:               ctx,
-		store:             store,
-		trackInitCIDs:     map[string]string{},
-		trackSegments:     map[string][]MetafileSegment{},
-		leadingInitInBlob: true,
-		lastTFDT:          map[string]uint64{},
-		tfdtSeen:          map[string]bool{},
-		textConfigs:       map[string]textProbeJSON{},
+		ctx:           ctx,
+		store:         store,
+		trackInitCIDs: map[string]string{},
+		trackSegments: map[string][]MetafileSegment{},
+		lastTFDT:      map[string]uint64{},
+		tfdtSeen:      map[string]bool{},
+		textConfigs:   map[string]muxl.TextTrack{},
 	}
-}
-
-// newFragmentMetafileBuilder builds a metafile whose segment offsets are
-// relative to the bare canonical fragments (from 0), for the flat-MP4 blob
-// shape [flat-header][fragments] where the fragments don't start at byte 0.
-func newFragmentMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder {
-	b := newMetafileBuilder(ctx, store)
-	b.leadingInitInBlob = false
-	return b
 }
 
 // The flat MP4 sample tables address signed chunks in numeric MP4 track ID order.
@@ -159,6 +146,10 @@ func sortedTrackIDs(ev *muxl.MuxlEvent) []string {
 	for id := range ev.Tracks {
 		ids = append(ids, id)
 	}
+	return sortTrackIDs(ids)
+}
+
+func sortTrackIDs(ids []string) []string {
 	sort.Slice(ids, func(i, j int) bool {
 		if len(ids[i]) != len(ids[j]) {
 			return len(ids[i]) < len(ids[j])
@@ -177,29 +168,18 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		if ev.Catalog != nil && ev.Catalog.Text != nil {
 			for _, c := range ev.Catalog.Text.Renditions {
 				id := strconv.FormatUint(uint64(c.TrackID()), 10)
-				b.textConfigs[id] = textProbeJSON{TrackID: id, Language: c.Language, Label: c.Label}
+				b.textConfigs[id] = muxl.TextTrack{TrackID: c.TrackID(), Language: c.Language, Label: c.Label}
 			}
 		}
 		b.catalog = mergeCatalog(b.catalog, ev.Catalog)
 		// Write per-track init bytes to the blob.Store keyed by their
-		// own BDASL CID. The primary blob's init occupies bytes
-		// [0, len(ev.Data)) in the output; advance runningOffset by
-		// that amount so the first segment's offset is correct.
+		// own BDASL CID.
 		for tid, initBytes := range ev.TrackInits {
 			cid, err := writeInitBlob(b.ctx, b.store, initBytes)
 			if err != nil {
 				return fmt.Errorf("write init blob for track %s: %w", tid, err)
 			}
 			b.trackInitCIDs[tid] = cid
-		}
-		// Advance past the leading init only when it physically prefixes the
-		// blob. For the flat-MP4 shape the fragments start at 0 (the flat-header
-		// is added at serve/store time, not measured here).
-		if !b.seenInit {
-			if b.leadingInitInBlob {
-				b.runningOffset = int64(len(ev.Data))
-			}
-			b.seenInit = true
 		}
 	case "segment", "signed-segment":
 		refID, scale := catalogCaptionReference(b.catalog, ev.Tracks)
@@ -217,11 +197,6 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
-			if b.canonicalHash != nil {
-				if _, err := b.canonicalHash.Write(chunk); err != nil {
-					return fmt.Errorf("hash canonical MUXL layout: %w", err)
-				}
-			}
 			// Flag a discontinuity when this track's decode time jumps backward
 			// vs its previous segment — the signature of a concatenated
 			// reconnect/restart. A normal stream's tfdt is strictly increasing
@@ -236,8 +211,14 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 				b.lastTFDT[tid] = tfdt
 				b.tfdtSeen[tid] = true
 			}
+			offset := b.runningOffset
+			b.runningOffset += int64(len(chunk))
+			if b.trackOffsets != nil {
+				offset = b.trackOffsets[tid]
+				b.trackOffsets[tid] += int64(len(chunk))
+			}
 			entry := MetafileSegment{
-				Offset:           b.runningOffset,
+				Offset:           offset,
 				Size:             int64(len(chunk)),
 				DurationTicks:    ev.Durations[tid],
 				SampleCount:      ev.SampleCounts[tid],
@@ -256,7 +237,6 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 				entry.CaptionOffsetNanos = int64(captionOffset)
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], entry)
-			b.runningOffset += int64(len(chunk))
 		}
 		b.referenceTicks += ev.Durations[refID]
 	default:
@@ -348,6 +328,47 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		BlobSize: size,
 		Tracks:   tracks,
 	}
+}
+
+// finalizeTrack is the metafile of one track's own blob.
+func (b *metafileBuilder) finalizeTrack(id, cid string, size int64) *Metafile {
+	meta := b.Finalize(cid, size)
+	meta.Tracks = map[string]MetafileTrack{id: meta.Tracks[id]}
+	return meta
+}
+
+// MergeMetafiles is the metafile of a video whose tracks are spread over
+// several blobs. Each track keeps its own BlobCID, and offsets become absolute
+// within that blob. A track whose ID is already taken gets a new one.
+func MergeMetafiles(metas []*Metafile) *Metafile {
+	if len(metas) == 1 {
+		return metas[0]
+	}
+	out := &Metafile{Tracks: map[string]MetafileTrack{}}
+	var last uint64
+	for _, m := range metas {
+		if out.BlobCID == "" {
+			out.BlobCID = m.BlobCID
+		}
+		out.BlobSize += m.BlobSize
+		for _, id := range sortTrackIDs(slices.Collect(maps.Keys(m.Tracks))) {
+			t := m.Tracks[id]
+			if m.FlatHeaderSize != 0 {
+				t.Segments = slices.Clone(t.Segments)
+				for i := range t.Segments {
+					t.Segments[i].Offset += m.FlatHeaderSize
+				}
+			}
+			if _, taken := out.Tracks[id]; taken {
+				id = strconv.FormatUint(last+1, 10)
+			}
+			if n, err := strconv.ParseUint(id, 10, 32); err == nil {
+				last = max(last, n)
+			}
+			out.Tracks[id] = t
+		}
+	}
+	return out
 }
 
 // writeMetafile JSON-encodes m and writes it to the store at

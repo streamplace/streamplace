@@ -42,22 +42,18 @@ type publishParams struct {
 	cli        *config.CLI
 	state      *statedb.StatefulDB
 	in         Input
-	cid        string
-	size       int64
-	mimeType   string
-	probe      media.VODResult
+	tracks     []TrackBlob
 	signingKey string
-	text       []textProbeJSON
 }
 
 // publishRecords does the post-processing record publish. With tracks
 // deferred to publishDraft time, this now:
 //
-//  1. place.stream.media.origin in the SERVER's repo (we attest that this
-//     blob is fetchable from us). Idempotent: rkey is the CID.
-//  2. Stores the probe metadata + signing key + duration + CID on the Upload
-//     row so publishDraft can publish the place.stream.media.track records
-//     (and build the video's source) at publish time.
+//  1. place.stream.media.origin in the SERVER's repo for each track's blob (we
+//     attest that it is fetchable from us). Idempotent: rkey is the CID.
+//  2. Stores the tracks + signing key + duration on the Upload row so
+//     publishDraft can publish the ing.dasl.muxl.track records (and build the
+//     video's source) at publish time.
 //
 // Track records are intentionally NOT published here: with drafts, the video
 // record isn't visible until the user publishes, so publishing tracks at
@@ -65,40 +61,41 @@ type publishParams struct {
 // them when the video record is created.
 func publishRecords(ctx context.Context, p publishParams) error {
 	ctx, span := vodTracer.Start(ctx, "vod.publishRecords", trace.WithAttributes(
-		attribute.String("cid", p.cid),
+		attribute.Int("tracks", len(p.tracks)),
 		attribute.String("did", p.in.RepoDID),
 	))
 	defer span.End()
 
-	if err := PublishOrigin(ctx, p.cli, p.cid, p.size, p.mimeType); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "origin")
-		return fmt.Errorf("publish origin: %w", err)
-	}
+	var size int64
+	for _, t := range p.tracks {
+		size += t.Size
+		if err := PublishOrigin(ctx, p.cli, t.CID, t.Size, trackMimeType); err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "origin")
+			return fmt.Errorf("publish origin: %w", err)
+		}
 
-	// The commit above reaches the local index by federating back to us over
-	// the firehose, which is a single point of failure: miss that one event and
-	// the video plays fine by direct link but never shows up in any listing,
-	// with nothing to reconcile it later. Index it directly as well. Not fatal
-	// — a VOD that published its records but lost a race with the indexer is
-	// still a successful VOD, and the firehose upsert (or a reindex) converges
-	// it. Idempotent either way, keyed by URI.
-	if p.state != nil {
-		if err := p.state.IndexOwnMediaOrigin(ctx, p.cid, p.size, p.mimeType); err != nil {
-			log.Error(ctx, "failed to index own media.origin locally", "cid", p.cid, "error", err)
+		// The commit above reaches the local index by federating back to us over
+		// the firehose, which is a single point of failure: miss that one event and
+		// the video plays fine by direct link but never shows up in any listing,
+		// with nothing to reconcile it later. Index it directly as well. Not fatal
+		// — a VOD that published its records but lost a race with the indexer is
+		// still a successful VOD, and the firehose upsert (or a reindex) converges
+		// it. Idempotent either way, keyed by URI.
+		if err := p.state.IndexOwnMediaOrigin(ctx, t.CID, t.Size, trackMimeType); err != nil {
+			log.Error(ctx, "failed to index own media.origin locally", "cid", t.CID, "error", err)
 		}
 	}
 
-	// Serialize the probe so publishDraft can publish the track records later
-	// without re-probing the blob.
-	probeJSON, err := json.Marshal(probeJSONShape{VODResult: p.probe, Text: p.text})
+	processed, err := json.Marshal(processedUpload{Tracks: p.tracks})
 	if err != nil {
 		span.RecordError(err)
-		span.SetStatus(codes.Error, "marshal_probe")
-		return fmt.Errorf("marshal probe: %w", err)
+		span.SetStatus(codes.Error, "marshal_tracks")
+		return fmt.Errorf("marshal tracks: %w", err)
 	}
 
-	if err := p.state.SetUploadProcessed(ctx, p.in.UploadID, p.probe.DurationMS, p.cid, p.signingKey, string(probeJSON), p.size); err != nil {
+	cid, durationMS := primaryTrack(p.tracks).CID, tracksDurationMS(p.tracks)
+	if err := p.state.SetUploadProcessed(ctx, p.in.UploadID, durationMS, cid, p.signingKey, string(processed), size); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "store_results")
 		return fmt.Errorf("store processing results: %w", err)
@@ -106,33 +103,27 @@ func publishRecords(ctx context.Context, p publishParams) error {
 
 	span.SetStatus(codes.Ok, "")
 	log.Log(ctx, "stored processing results (tracks deferred to publish)",
-		"uploadId", p.in.UploadID, "cid", p.cid, "duration_ms", p.probe.DurationMS)
+		"uploadId", p.in.UploadID, "cid", cid, "tracks", len(p.tracks), "duration_ms", durationMS)
 	return nil
 }
 
-// probeJSONShape is the Upload row's probe_json: the VOD probe, plus the
-// text tracks a finalized livestream's metafile carries.
-type probeJSONShape struct {
+// processedUpload is the Upload row's probe_json. An upload processed before
+// each track had its own blob has the VODResult fields instead of Tracks.
+type processedUpload struct {
 	media.VODResult
-	Text []textProbeJSON `json:"text,omitempty"`
+	Tracks []TrackBlob `json:"tracks,omitempty"`
 }
 
-type textProbeJSON struct {
-	TrackID  string `json:"trackId"`
-	Language string `json:"language"`
-	Label    string `json:"label"`
-}
-
-func unmarshalProbe(s string) (media.VODResult, []textProbeJSON, error) {
+func unmarshalProcessed(s string) (processedUpload, error) {
 	if s == "" {
-		return media.VODResult{}, nil, nil
+		return processedUpload{}, nil
 	}
 	var p struct {
-		probeJSONShape
+		processedUpload
 		LegacyAudio *media.VODAudioTrack `json:"audio"`
 	}
 	if err := json.Unmarshal([]byte(s), &p); err != nil {
-		return media.VODResult{}, nil, fmt.Errorf("unmarshal probe: %w", err)
+		return processedUpload{}, fmt.Errorf("unmarshal processed upload: %w", err)
 	}
 	// Older uploads stored one audio object and implicitly used video ID 1 and audio ID 2.
 	if p.Video != nil && p.Video.TrackID == 0 {
@@ -142,7 +133,7 @@ func unmarshalProbe(s string) (media.VODResult, []textProbeJSON, error) {
 		p.LegacyAudio.TrackID = 2
 		p.Audio = []media.VODAudioTrack{*p.LegacyAudio}
 	}
-	return p.VODResult, p.Text, nil
+	return p.processedUpload, nil
 }
 
 // PublishOrigin attests that this server has the blob with the given
@@ -181,7 +172,8 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 }
 
 // publishTrack creates one place.stream.media.track record in the
-// user's repo. trackID identifies the stream within the MUXL container.
+// user's repo: for an upload processed into one blob for all its tracks, or a
+// session that can't write ing.dasl.muxl.track. trackID identifies the stream within the MUXL container.
 // blobSize is the byte size of the shared MUXL container blob;
 // durationMS is the source duration in milliseconds (same for every
 // track of one upload since they all read from the same container).
@@ -189,7 +181,7 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 // this upload's segments — the same key signs every track of an upload.
 // Exactly one of videoMeta / audioMeta should be non-nil; the other
 // is ignored.
-func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack, textMeta *textProbeJSON) (*comatproto.RepoStrongRef, error) {
+func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*comatproto.RepoStrongRef, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.publishTrack", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("track_id", int64(trackID)),
@@ -230,9 +222,6 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 			Channels: int64(audioMeta.Channels),
 		}
 	}
-	if textMeta != nil {
-		meta.Language = &textMeta.Language
-	}
 
 	rec := &placestream.MediaTrack{
 		LexiconTypeID: constants.PLACE_STREAM_MEDIA_TRACK,
@@ -251,27 +240,34 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 		},
 	}
 
-	rkey := spid.TIDClock.Next().String()
-	inp := comatproto.RepoPutRecord_Input{
-		Collection: constants.PLACE_STREAM_MEDIA_TRACK,
-		Record:     &glex.LexiconTypeDecoder{Val: rec},
-		Rkey:       rkey,
-		Repo:       did,
-	}
-	out := comatproto.RepoPutRecord_Output{}
-	if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.putRecord", map[string]any{}, inp, &out); err != nil {
+	ref, err := putTrackRecord(ctx, client, did, constants.PLACE_STREAM_MEDIA_TRACK, rec)
+	if err != nil {
 		span.RecordError(err)
 		return nil, fmt.Errorf("putRecord track %s: %w", mediaType, err)
 	}
 	span.SetAttributes(
-		attribute.String("uri", out.Uri),
-		attribute.String("cid", out.Cid),
+		attribute.String("uri", ref.Uri),
+		attribute.String("cid", ref.Cid),
 	)
 	log.Log(ctx, "published media.track",
 		"mediaType", mediaType,
 		"trackId", trackID,
-		"uri", out.Uri,
+		"uri", ref.Uri,
 	)
+	return ref, nil
+}
+
+func putTrackRecord(ctx context.Context, client XRPCClient, did, collection string, rec glex.Record) (*comatproto.RepoStrongRef, error) {
+	inp := comatproto.RepoPutRecord_Input{
+		Collection: collection,
+		Record:     &glex.LexiconTypeDecoder{Val: rec},
+		Rkey:       spid.TIDClock.Next().String(),
+		Repo:       did,
+	}
+	out := comatproto.RepoPutRecord_Output{}
+	if err := client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.putRecord", map[string]any{}, inp, &out); err != nil {
+		return nil, err
+	}
 	return &comatproto.RepoStrongRef{
 		LexiconTypeID: "com.atproto.repo.strongRef",
 		Uri:           out.Uri,

@@ -71,14 +71,14 @@ func (s *Server) resolvePlaybackRequest(c echo.Context, redirect bool) (*videoPl
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlob(ctx, uri)
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
 		return nil, err
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, err
 	}
@@ -102,24 +102,24 @@ func (s *Server) ResolveServableVideo(ctx context.Context, did, rkey, sid string
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := s.resolveVideoBlob(ctx, aturi.String())
+	resolved, err := s.resolveVideoBlobs(ctx, aturi.String())
 	if err != nil {
 		return nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobCID); err != nil {
+	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
 		return nil, err
 	}
-	meta, err := s.cachedMetafile(ctx, resolved.blobCID)
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, err
 	}
-	out := &vod.ServableVideo{OwnerDID: did, SID: session.ID, BlobCID: resolved.blobCID, Tracks: make(map[string][]vod.ByteRange, len(meta.Tracks))}
+	out := &vod.ServableVideo{OwnerDID: did, SID: session.ID, Tracks: make(map[string]vod.ServableTrack, len(meta.Tracks))}
 	for id, track := range meta.Tracks {
 		ranges := make([]vod.ByteRange, len(track.Segments))
 		for i, seg := range track.Segments {
 			ranges[i] = vod.ByteRange{Offset: meta.FlatHeaderSize + seg.Offset, Size: seg.Size}
 		}
-		out.Tracks[id] = ranges
+		out.Tracks[id] = vod.ServableTrack{BlobCID: track.BlobCID, Segments: ranges}
 	}
 	return out, nil
 }

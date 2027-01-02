@@ -1,0 +1,154 @@
+{
+  "lexicon": 1,
+  "id": "ing.dasl.muxl.track",
+  "description": "Draft. Provisional copy until DASL publishes the lexicon.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "description": "One media track stored as canonical MUXL (https://dasl.ing/muxl.html): a single video, audio or text track.",
+      "key": "tid",
+      "record": {
+        "type": "object",
+        "required": ["content", "media", "createdAt"],
+        "properties": {
+          "content": {
+            "type": "union",
+            "refs": ["#bdaslContent"],
+            "description": "The track's bytes."
+          },
+          "media": {
+            "type": "union",
+            "refs": ["#video", "#audio", "#text"],
+            "description": "What kind of track this is. Summarizes the MUXL catalog embedded in the content; the catalog wins if they disagree."
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Total duration of the track's segments in milliseconds."
+          },
+          "language": {
+            "type": "string",
+            "format": "language",
+            "description": "BCP 47 language of the track, if it has one."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 640,
+            "maxGraphemes": 64,
+            "description": "Human-readable name, such as \"Music\" or \"Director's commentary\"."
+          },
+          "role": {
+            "type": "string",
+            "knownValues": ["dub", "commentary", "description", "caption"],
+            "maxLength": 640,
+            "maxGraphemes": 64,
+            "description": "What the track is for, when it is something other than the main version of its media. A track with a derivedFrom and no role is another encoding of its source."
+          },
+          "derivedFrom": {
+            "type": "array",
+            "items": { "type": "union", "refs": ["#trackSource"] },
+            "description": "What this track was made from, such as the source of a transcode, or the audio behind a dub or captions."
+          },
+          "signers": {
+            "type": "array",
+            "items": { "type": "union", "refs": ["#didSigner"] },
+            "description": "Who S2PA-signed the track's segments."
+          },
+          "createdAt": { "type": "string", "format": "datetime" }
+        }
+      }
+    },
+    "bdaslContent": {
+      "type": "object",
+      "description": "The track's canonical MUXL segments concatenated in order, including any S2PA boxes, with no MP4 header.",
+      "required": ["cid", "size"],
+      "properties": {
+        "cid": {
+          "type": "string",
+          "format": "cid",
+          "description": "BDASL (BLAKE3) CID of exactly these bytes."
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Length of exactly these bytes."
+        }
+      }
+    },
+    "trackSource": {
+      "type": "object",
+      "description": "A track on the same timeline as this one: a presentation time names the same moment in both.",
+      "required": ["cid"],
+      "properties": {
+        "cid": {
+          "type": "string",
+          "format": "cid",
+          "description": "CID of the source track's content. This is its identity."
+        },
+        "uri": {
+          "type": "string",
+          "format": "at-uri",
+          "description": "A record describing the source track: a hint for finding it."
+        }
+      }
+    },
+    "didSigner": {
+      "type": "object",
+      "required": ["did"],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did",
+          "description": "The DID in the segments' signing certificates, such as a did:key."
+        }
+      }
+    },
+    "video": {
+      "type": "object",
+      "required": ["codec", "codedWidth", "codedHeight"],
+      "properties": {
+        "codec": {
+          "type": "string",
+          "description": "WebCodecs codec string, such as avc1.640028."
+        },
+        "codedWidth": { "type": "integer", "minimum": 1 },
+        "codedHeight": { "type": "integer", "minimum": 1 },
+        "framerate": {
+          "type": "union",
+          "refs": ["#rational"],
+          "description": "Frames per second."
+        }
+      }
+    },
+    "audio": {
+      "type": "object",
+      "required": ["codec", "sampleRate", "numberOfChannels"],
+      "properties": {
+        "codec": {
+          "type": "string",
+          "description": "WebCodecs codec string, such as opus or mp4a.40.2."
+        },
+        "sampleRate": { "type": "integer", "minimum": 1 },
+        "numberOfChannels": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "text": {
+      "type": "object",
+      "required": ["codec"],
+      "properties": {
+        "codec": {
+          "type": "string",
+          "description": "Codec from the MUXL catalog, such as wvtt."
+        }
+      }
+    },
+    "rational": {
+      "type": "object",
+      "required": ["num", "den"],
+      "properties": {
+        "num": { "type": "integer", "minimum": 0 },
+        "den": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

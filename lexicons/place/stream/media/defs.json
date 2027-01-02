@@ -9,7 +9,7 @@
       "properties": {
         "tracks": {
           "type": "array",
-          "description": "The canonical list of tracks specifying the source of a video.",
+          "description": "The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos.",
           "items": {
             "type": "ref",
             "ref": "com.atproto.repo.strongRef"

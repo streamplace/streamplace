@@ -38,7 +38,7 @@ const maxWritesPerCommit = 200
 // it.
 type ImportStore interface {
 	GetVideoByURI(ctx context.Context, uri string) (*placestream.Video, error)
-	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
+	GetMediaTrackByURI(ctx context.Context, uri string) (*model.MediaTrack, error)
 	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*model.TamlTranscript, error)
 	Indexer
 }
@@ -191,7 +191,14 @@ func (im *Importer) videoMedia(ctx context.Context, videoURI string, video *plac
 			if err != nil {
 				return ingdasl.TamlTranscript_Media{}, fmt.Errorf("get media track: %w", err)
 			}
-			if track != nil && track.Track.MediaDefs_MuxlTrack != nil && track.Track.MediaDefs_MuxlTrack.MediaType == "audio" {
+			if track == nil {
+				continue
+			}
+			info, err := track.Info()
+			if err != nil {
+				return ingdasl.TamlTranscript_Media{}, err
+			}
+			if info.MediaType == "audio" {
 				return hostedMedia(videoURI, &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: ref.Uri, Cid: ref.Cid}), nil
 			}
 		}

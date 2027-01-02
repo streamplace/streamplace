@@ -539,6 +539,42 @@ func TestAggregateWindowTidWithoutStrongRefIsDropped(t *testing.T) {
 	require.Equal(t, refs["1"].Uri, res.VideoCounts[0].Tracks[0].Track.Uri)
 }
 
+// An ing.dasl.muxl.track record names a blob holding one track, so it doesn't
+// say which ID that track has inside it.
+func TestAggregateWindowCreditsSingleTrackBlob(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
+	w := newAggTestWriter(t, root, "did:web:node1", now)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx)
+	const videoA = "at://did:plc:alice/place.stream.video/v1"
+	w.Log(ctx, Event{Ts: now, Type: EventTypeManifestRequest, VideoURI: videoA, SID: "sid"})
+	w.Log(ctx, Event{Ts: now.Add(time.Second), Type: EventTypeSegmentRequest, CID: "bafkr4iaudio", SID: "sid", RangeStart: 0, RangeEnd: 99})
+	require.NoError(t, w.Close())
+
+	store, err := blob.NewFileStore(root)
+	require.NoError(t, err)
+	res, err := AggregateWindow(context.Background(), store, AggregateInput{
+		WindowStart: now.Add(-time.Minute),
+		WindowEnd:   now.Add(time.Minute),
+		FetchMetafile: func(ctx context.Context, cid string) (*vod.Metafile, error) {
+			return &vod.Metafile{Tracks: map[string]vod.MetafileTrack{
+				"2": {Type: "audio", Timescale: 1000, Segments: []vod.MetafileSegment{{Size: 100, DurationTicks: 1000}}},
+			}}, nil
+		},
+		FetchTrackRefs: func(ctx context.Context, cid string) (map[string]comatproto.RepoStrongRef, error) {
+			return map[string]comatproto.RepoStrongRef{"": {Uri: "at://did:plc:alice/ing.dasl.muxl.track/a", Cid: "bafyrecord"}}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, res.VideoCounts, 1)
+	require.Len(t, res.VideoCounts[0].Tracks, 1)
+	require.Equal(t, "at://did:plc:alice/ing.dasl.muxl.track/a", res.VideoCounts[0].Tracks[0].Track.Uri)
+	require.Equal(t, int64(100), res.VideoCounts[0].Tracks[0].Bytes)
+	require.Equal(t, int64(1000), res.VideoCounts[0].Tracks[0].DurationMS)
+}
+
 func TestAggregateWindowMissingMetafileDoesNotPoison(t *testing.T) {
 	// A segment_request whose CID has no metafile still counts toward
 	// the sid view (the threshold cares about request count, not byte

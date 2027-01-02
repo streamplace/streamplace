@@ -129,14 +129,14 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 			if t == nil {
 				continue
 			}
-			cid, err := spid.GetCID(t)
+			trackRec, err := t.JSON()
 			if err != nil {
-				return nil, fmt.Errorf("get cid: %w", err)
+				return nil, err
 			}
 			tracks = append(tracks, placestream.MediaTrack_TrackView{
-				Record: &glex.LexiconTypeDecoder{Val: t},
-				Uri:    track.Uri,
-				Cid:    cid.String(),
+				Record: &glex.LexiconTypeDecoder{Val: trackRec},
+				Uri:    t.URI,
+				Cid:    t.CID,
 				Author: author,
 			})
 		}

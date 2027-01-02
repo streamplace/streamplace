@@ -50,10 +50,9 @@ func vodFixture(t *testing.T, ctx context.Context) (blob.Store, []byte, *vod.Ser
 	return store, content, &vod.ServableVideo{
 		OwnerDID: "did:plc:owner",
 		SID:      "sid1",
-		BlobCID:  "bafyvideo",
-		Tracks: map[string][]vod.ByteRange{
-			"1": {{Offset: 16, Size: 1000}, {Offset: 1016, Size: 200 << 10}},
-			"2": {{Offset: 250000, Size: 512}},
+		Tracks: map[string]vod.ServableTrack{
+			"1": {BlobCID: "bafyvideo", Segments: []vod.ByteRange{{Offset: 16, Size: 1000}, {Offset: 1016, Size: 200 << 10}}},
+			"2": {BlobCID: "bafyvideo", Segments: []vod.ByteRange{{Offset: 250000, Size: 512}}},
 		},
 	}
 }
@@ -114,7 +113,7 @@ func TestMoqServesVOD(t *testing.T) {
 		track    string
 		sequence uint64
 	}{{"1", 1}, {"2", 0}, {"1", 0}} {
-		segment := video.Tracks[fetch.track][fetch.sequence]
+		segment := video.Tracks[fetch.track].Segments[fetch.sequence]
 		frames, err := fetchVODGroup(ctx, broadcast, fetch.track, fetch.sequence)
 		require.NoError(t, err)
 		require.Len(t, frames, 1, "a segment is one frame")

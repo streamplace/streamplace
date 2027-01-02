@@ -33,7 +33,8 @@ token encoding in `pkg/captions/transcript`, records in
   livestream; `originMs` is the wall-clock start of the session's first
   segment in Unix milliseconds.
 - **Audio (§5).** `media.audio` is a `com.atproto.repo.strongRef` to the audio
-  track's record. That record names the track's bytes by CID, so its own CID
+  track's record: an `ing.dasl.muxl.track` (see [muxl-tracks.md](muxl-tracks.md)),
+  or a `place.stream.media.track` for older videos. It names the track's bytes by CID, so its own CID
   changes when the audio does, and TAML needs no hash of its own.
 - **VOD imports.** An uploaded VTT/SRT file is one `applyWrites` commit: its
   chunks, then a transcript `derivedFrom` the owner's current transcript of

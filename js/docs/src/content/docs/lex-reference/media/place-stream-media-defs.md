@@ -17,9 +17,9 @@ A collection of tracks representing the canonical source of a video.
 
 **Properties:**
 
-| Name     | Type                                                                                                                                            | Req'd | Description                                                    | Constraints |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | -------------------------------------------------------------- | ----------- |
-| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The canonical list of tracks specifying the source of a video. |             |
+| Name     | Type                                                                                                                                            | Req'd | Description                                                                                                                                       | Constraints |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos. |             |
 
 ---
 
@@ -76,7 +76,7 @@ A track backed by a MUXL container
       "properties": {
         "tracks": {
           "type": "array",
-          "description": "The canonical list of tracks specifying the source of a video.",
+          "description": "The canonical list of tracks specifying the source of a video: ing.dasl.muxl.track records, or place.stream.media.track records for older videos.",
           "items": {
             "type": "ref",
             "ref": "com.atproto.repo.strongRef"

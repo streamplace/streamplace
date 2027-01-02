@@ -3,11 +3,11 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	glex "github.com/streamplace/glex/runtime"
 	"stream.place/streamplace/pkg/appbsky"
-	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/placestream"
 )
 
@@ -148,7 +148,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 	return out, nil
 }
 
-// WalkVideoContentBlobs visits the primary content blob of every resolvable
+// WalkVideoContentBlobs visits the content blobs of every resolvable
 // video in the local index, without requiring an origin or hydrating views.
 // A blob can be visited more than once (e.g. for a video and its clips).
 func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) error) error {
@@ -165,12 +165,12 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 		}
 		for i := range rows {
 			row := &rows[i]
-			blobCID, err := m.videoContentBlob(ctx, row)
+			blobs, err := m.videoContentBlobs(ctx, row)
 			if err != nil {
-				return fmt.Errorf("resolve content blob for %s: %w", row.URI, err)
+				return fmt.Errorf("resolve content blobs for %s: %w", row.URI, err)
 			}
-			if blobCID != "" {
-				if err := visit(blobCID); err != nil {
+			for _, cid := range blobs {
+				if err := visit(cid); err != nil {
 					return err
 				}
 			}
@@ -182,23 +182,25 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 	}
 }
 
-// hostedVideoRows resolves each row to its content blob CID and returns the
-// set of row URIs whose blob this server hosts (has a place.stream.media.origin
-// for under serverDID). A row we can't resolve to a blob is treated as not
+// hostedVideoRows resolves each row to its content blob CIDs and returns the
+// set of row URIs whose blobs this server hosts (has a place.stream.media.origin
+// for each under serverDID). A row we can't resolve to a blob is treated as not
 // hosted — if we can't find the blob we certainly can't serve it.
 func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string) (map[string]bool, error) {
-	uriToBlob := make(map[string]string, len(rows))
+	uriToBlobs := make(map[string][]string, len(rows))
 	blobSet := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		blob, err := m.videoContentBlob(ctx, row)
+		blobs, err := m.videoContentBlobs(ctx, row)
 		if err != nil {
-			return nil, fmt.Errorf("resolve content blob for %s: %w", row.URI, err)
+			return nil, fmt.Errorf("resolve content blobs for %s: %w", row.URI, err)
 		}
-		if blob == "" {
+		if len(blobs) == 0 {
 			continue
 		}
-		uriToBlob[row.URI] = blob
-		blobSet[blob] = struct{}{}
+		uriToBlobs[row.URI] = blobs
+		for _, blob := range blobs {
+			blobSet[blob] = struct{}{}
+		}
 	}
 
 	blobs := make([]string, 0, len(blobSet))
@@ -210,64 +212,42 @@ func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID 
 		return nil, err
 	}
 
-	out := make(map[string]bool, len(uriToBlob))
-	for uri, blob := range uriToBlob {
-		if hostedBlobs[blob] {
-			out[uri] = true
-		}
+	out := make(map[string]bool, len(uriToBlobs))
+	for uri, blobs := range uriToBlobs {
+		out[uri] = !slices.ContainsFunc(blobs, func(blob string) bool { return !hostedBlobs[blob] })
 	}
 	return out, nil
 }
 
-// videoContentBlob resolves a video row to the BDASL CID of the primary
-// content blob a player would read segments from: a sourceTracks record's
-// first track's muxlTrack.blob, or — for a sourceClip — the same on its
-// parent video (one level only, mirroring the playback resolver). Returns
-// "" (not an error) when the record has no resolvable blob.
-func (m *DBModel) videoContentBlob(ctx context.Context, row *Video) (string, error) {
+// videoContentBlobs resolves a video row to the BDASL CIDs of the content
+// blobs a player would read segments from: those of a sourceTracks record's
+// tracks, or — for a sourceClip — the same on its parent video (one level
+// only, mirroring the playback resolver). Returns none (not an error) when the
+// record has no resolvable blob.
+func (m *DBModel) videoContentBlobs(ctx context.Context, row *Video) ([]string, error) {
 	rec, err := row.ToRecord()
 	if err != nil {
-		return "", err
-	}
-	if rec.Source.MediaDefs_SourceTracks == nil && rec.Source.MediaDefs_SourceClip == nil {
-		return "", nil
+		return nil, err
 	}
 	switch {
 	case rec.Source.MediaDefs_SourceTracks != nil:
-		return m.firstTrackBlobCID(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
+		return m.TrackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
 	case rec.Source.MediaDefs_SourceClip != nil:
 		clip := rec.Source.MediaDefs_SourceClip
 		if clip.Video == "" {
-			return "", nil
+			return nil, nil
 		}
 		parent, err := m.GetVideoByURI(ctx, clip.Video)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if parent == nil || parent.Source.MediaDefs_SourceTracks == nil {
-			return "", nil
+			return nil, nil
 		}
-		return m.firstTrackBlobCID(ctx, parent.Source.MediaDefs_SourceTracks.Tracks)
+		return m.TrackBlobs(ctx, parent.Source.MediaDefs_SourceTracks.Tracks)
 	default:
-		return "", nil
+		return nil, nil
 	}
-}
-
-// firstTrackBlobCID returns the muxlTrack.blob CID of the first track ref in
-// a sourceTracks bundle, via the local track index. Returns "" when the ref
-// is empty or the track isn't indexed / isn't a muxlTrack.
-func (m *DBModel) firstTrackBlobCID(ctx context.Context, tracks []comatproto.RepoStrongRef) (string, error) {
-	if len(tracks) == 0 || tracks[0].Uri == "" {
-		return "", nil
-	}
-	track, err := m.GetMediaTrackByURI(ctx, tracks[0].Uri)
-	if err != nil {
-		return "", err
-	}
-	if track == nil || track.Track.MediaDefs_MuxlTrack == nil {
-		return "", nil
-	}
-	return track.Track.MediaDefs_MuxlTrack.Blob, nil
 }
 
 // hostedBlobs returns the subset of the given blob CIDs for which serverDID

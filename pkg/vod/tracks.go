@@ -12,15 +12,19 @@ import (
 
 	"github.com/bluesky-social/indigo/xrpc"
 	glex "github.com/streamplace/glex/runtime"
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/placestream"
+	"stream.place/streamplace/pkg/spid"
+	"stream.place/streamplace/pkg/statedb"
 )
 
 const trackMimeType = "video/mp4"
@@ -43,6 +47,7 @@ type TrackBlob struct {
 	Group      uint32 `json:"group,omitempty"` // audio tracks sharing a nonzero group carry the same sound
 	Language   string `json:"language,omitempty"`
 	Source     uint32 `json:"source,omitempty"` // ID of the track this one was made from, if any
+	Signer     string `json:"signer,omitempty"` // did:key that S2PA-signed this track's segments
 }
 
 // trackSplitter writes each track of a MUXL event stream to a blob of its own.
@@ -141,6 +146,7 @@ func trackBlob(id uint32, cid string, size int64, m MetafileTrack) TrackBlob {
 	return TrackBlob{
 		ID: id, CID: cid, Size: size, DurationMS: metafileTrackDurationMS(m), Type: m.Type, Codec: m.Codec,
 		Width: m.Width, Height: m.Height, SampleRate: m.SampleRate, Channels: m.Channels, Group: m.Group, Language: m.Language,
+		Signer: m.SignerKey,
 	}
 }
 
@@ -250,8 +256,12 @@ func publishMuxlTracksWithRepoBlob(ctx context.Context, client XRPCClient, did, 
 		rec := trackRecord(t, signingKey, createdAt)
 		if src := sources[t.Source]; src != nil {
 			rec.DerivedFrom = append(rec.DerivedFrom, ingdasl.MuxlTrack_DerivedFrom_Elem{MuxlTrack_TrackSource: src})
-			// Renditions the node made are signed with its key, not the streamer's.
-			rec.Signers = nil
+			if t.Signer != "" {
+				rec.Signers = []ingdasl.MuxlTrack_Signers_Elem{{MuxlTrack_DidSigner: &ingdasl.MuxlTrack_DidSigner{Did: t.Signer}}}
+			} else {
+				// Fallback when segment signer wasn't captured; don't attribute to the streamer.
+				rec.Signers = nil
+			}
 		}
 		if repoBlob != nil {
 			rec.DerivedFrom = append(rec.DerivedFrom, ingdasl.MuxlTrack_DerivedFrom_Elem{
@@ -311,8 +321,8 @@ func trackRecord(t TrackBlob, signingKey, createdAt string) *ingdasl.MuxlTrack {
 		DurationMs:    &t.DurationMS,
 		CreatedAt:     createdAt,
 	}
-	if signingKey != "" {
-		rec.Signers = []ingdasl.MuxlTrack_Signers_Elem{{MuxlTrack_DidSigner: &ingdasl.MuxlTrack_DidSigner{Did: signingKey}}}
+	if signer := cmp.Or(t.Signer, signingKey); signer != "" {
+		rec.Signers = []ingdasl.MuxlTrack_Signers_Elem{{MuxlTrack_DidSigner: &ingdasl.MuxlTrack_DidSigner{Did: signer}}}
 	}
 	if t.Language != "" {
 		rec.Language = &t.Language
@@ -347,4 +357,42 @@ func sourceTracks(refs []comatproto.RepoStrongRef) *placestream.MediaDefs_Source
 		LexiconTypeID: "place.stream.media.defs#sourceTracks",
 		Tracks:        refs,
 	}
+}
+
+// PublishStationTrack commits a derived ing.dasl.muxl.track record to this
+// node's server repo and indexes it locally so playback discovers it immediately.
+func PublishStationTrack(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB, rkey string, rec *ingdasl.MuxlTrack) (string, string, error) {
+	if rkey == "" {
+		rkey = spid.TIDClock.Next().String()
+	}
+	if err := atproto.CommitServerRepoRecord(ctx, cli, constants.MUXL_TRACK, rkey, rec); err != nil {
+		return "", "", fmt.Errorf("commit station muxl.track: %w", err)
+	}
+	uri := fmt.Sprintf("at://%s/%s/%s", cli.ServerDID(), constants.MUXL_TRACK, rkey)
+	cid, data, err := encodeRecord(rec)
+	if err != nil {
+		return "", "", fmt.Errorf("encode station muxl.track: %w", err)
+	}
+	if state != nil {
+		if err := state.IndexOwnTrack(ctx, rec, uri, cid, data); err != nil {
+			log.Error(ctx, "failed to index station muxl.track locally", "uri", uri, "error", err)
+		}
+	}
+	return uri, cid, nil
+}
+
+// BuildDerivedTrackRecord builds an ing.dasl.muxl.track record for a transcoded
+// track derived from sourceCID (and optional sourceURI).
+func BuildDerivedTrackRecord(t TrackBlob, sourceCID, sourceURI, signerDID, createdAt string) *ingdasl.MuxlTrack {
+	if createdAt == "" {
+		createdAt = time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	}
+	rec := trackRecord(t, signerDID, createdAt)
+	src := &ingdasl.MuxlTrack_TrackSource{Cid: sourceCID}
+	if sourceURI != "" {
+		u := sourceURI
+		src.Uri = &u
+	}
+	rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
+	return rec
 }

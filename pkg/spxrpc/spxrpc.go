@@ -91,6 +91,12 @@ type Server struct {
 		RemoveConnection(ip string)
 	}
 	vodCache vodPartsCache
+	// TranscodeTrust overrides the default transcoder trust policy (tests / custom setups).
+	TranscodeTrust   media.TranscodeTrust
+	derivedPulls     singleflight.Group
+	derivedPullSlots *semaphore.Weighted
+	derivedPullHTTP  *http.Client
+	derivedOriginURL func(ctx context.Context, serverDID string) (string, error)
 }
 
 // vodCDN returns the playlist-generation CDN settings.
@@ -117,28 +123,29 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 		lcdn = liveCDN{URL: cli.LiveCDNURL, Signer: liveProvider.Signer, TTL: cli.LiveCDNTokenTTL}
 	}
 	s := &Server{
-		e:               e,
-		cli:             cli,
-		cdn:             vcdn,
-		live:            lcdn,
-		model:           model,
-		OGImageCache:    cache.New(5*time.Minute, 10*time.Minute),
-		LiveUsersCache:  cache.New(30*time.Second, 60*time.Second),
-		GameSearchCache: cache.New(60*time.Second, 2*time.Minute),
-		TypeaheadCache:  cache.New(60*time.Second, 2*time.Minute),
-		ScoreCache:      cache.New(30*time.Second, 60*time.Second),
-		accountDates:    cache.New(24*time.Hour, time.Hour),
-		accountSlots:    semaphore.NewWeighted(maxAccountLookups),
-		ATSync:          atsync,
-		statefulDB:      statefulDB,
-		bus:             bus,
-		op:              op,
-		localDB:         ldb,
-		mm:              mm,
-		uploadManager:   um,
-		playbackStore:   playbackStore,
-		viewLog:         viewLog,
-		aliases:         aliases,
+		e:                e,
+		cli:              cli,
+		cdn:              vcdn,
+		live:             lcdn,
+		model:            model,
+		OGImageCache:     cache.New(5*time.Minute, 10*time.Minute),
+		LiveUsersCache:   cache.New(30*time.Second, 60*time.Second),
+		GameSearchCache:  cache.New(60*time.Second, 2*time.Minute),
+		TypeaheadCache:   cache.New(60*time.Second, 2*time.Minute),
+		ScoreCache:       cache.New(30*time.Second, 60*time.Second),
+		accountDates:     cache.New(24*time.Hour, time.Hour),
+		accountSlots:     semaphore.NewWeighted(maxAccountLookups),
+		derivedPullSlots: semaphore.NewWeighted(maxDerivedPulls),
+		ATSync:           atsync,
+		statefulDB:       statefulDB,
+		bus:              bus,
+		op:               op,
+		localDB:          ldb,
+		mm:               mm,
+		uploadManager:    um,
+		playbackStore:    playbackStore,
+		viewLog:          viewLog,
+		aliases:          aliases,
 	}
 	s.identityRefreshes = newIdentityRefreshCache()
 	if atsync != nil {

@@ -322,7 +322,11 @@ func (s *Server) loadArchivedLiveTrackSegment(ctx context.Context, did, track st
 			rawSeg = s.mm.BufferedSegmentAt(did, startMs)
 		}
 		if rawSeg == nil && s.statefulDB != nil && s.playbackStore != nil {
-			key, off, size, ok, err := s.statefulDB.FindS3SegmentAt(ctx, did, startMs)
+			var trackID uint32
+			if parsed, perr := strconv.ParseUint(track, 10, 32); perr == nil {
+				trackID = uint32(parsed)
+			}
+			key, off, size, ok, err := s.statefulDB.FindS3SegmentAt(ctx, did, startMs, trackID)
 			if err != nil {
 				return nil, err
 			}

@@ -38,6 +38,14 @@ func (r StatedbRecording) Spans(ctx context.Context, livestreamURIs []string) ([
 		if s.CompletedAt == nil {
 			continue
 		}
+		// Per-track recording objects cover overlapping wall-clock windows; merge them
+		// so the VOD timeline isn't double-counted.
+		if n := len(spans); n > 0 && !s.StartedAt.After(spans[n-1].End) {
+			if s.CompletedAt.After(spans[n-1].End) {
+				spans[n-1].End = *s.CompletedAt
+			}
+			continue
+		}
 		spans = append(spans, Span{Start: s.StartedAt, End: *s.CompletedAt})
 	}
 	return spans, nil

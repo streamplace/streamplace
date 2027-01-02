@@ -70,7 +70,17 @@ type TransferResult struct {
 // contentCID is the primary blob's BDASL CID. did is an account that owns a
 // track in the blob — the source's getVideoBlob requires it for egress
 // attribution and labeler enforcement on content blobs.
+// SegmentVerifier validates each canonical MUXL segment chunk streamed during
+// TransferVODVerified before the downloaded blob is committed to the store.
+type SegmentVerifier func(ctx context.Context, segment []byte) error
+
 func TransferVOD(ctx context.Context, cli *config.CLI, store blob.Store, httpClient *http.Client, sourceBaseURL, contentCID, did string) (*TransferResult, error) {
+	return TransferVODVerified(ctx, cli, store, httpClient, sourceBaseURL, contentCID, did, nil)
+}
+
+// TransferVODVerified is TransferVOD with an optional per-segment verifier that
+// runs before the downloaded blob is made visible in store.
+func TransferVODVerified(ctx context.Context, cli *config.CLI, store blob.Store, httpClient *http.Client, sourceBaseURL, contentCID, did string, verify SegmentVerifier) (*TransferResult, error) {
 	ctx = log.WithLogValues(ctx, "func", "TransferVOD", "cid", contentCID, "did", did)
 	ctx, span := vodTracer.Start(ctx, "vod.TransferVOD", trace.WithAttributes(
 		attribute.String("cid", contentCID),
@@ -101,7 +111,7 @@ func TransferVOD(ctx context.Context, cli *config.CLI, store blob.Store, httpCli
 	size, err := existingBlobSize(ctx, store, key)
 	switch {
 	case errors.Is(err, blob.ErrNotFound):
-		size, err = downloadContentBlob(ctx, httpClient, store, base, key, contentCID, did)
+		size, err = downloadContentBlob(ctx, httpClient, store, base, key, contentCID, did, verify)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "download")
@@ -195,7 +205,7 @@ func existingBlobSize(ctx context.Context, store blob.Store, key string) (int64,
 // whole-file hash is not enough. muxl unwrap re-derives the fragment stream
 // from the download as it streams; that hash is the primary check, with the
 // whole-file hash retained for legacy [init][segments] blobs.
-func downloadContentBlob(ctx context.Context, httpClient *http.Client, store blob.Store, base *url.URL, key, contentCID, did string) (int64, error) {
+func downloadContentBlob(ctx context.Context, httpClient *http.Client, store blob.Store, base *url.URL, key, contentCID, did string, verify SegmentVerifier) (int64, error) {
 	endpoint := strings.TrimRight(base.String(), "/") + "/xrpc/place.stream.playback.getVideoBlob"
 	u, err := url.Parse(endpoint)
 	if err != nil {
@@ -230,19 +240,33 @@ func downloadContentBlob(ctx context.Context, httpClient *http.Client, store blo
 	verified := make(chan verifyResult, 1)
 	go func() {
 		events := make(chan *muxl.MuxlEvent, 16)
-		fragCID := make(chan string, 1)
+		fragRes := make(chan verifyResult, 1)
 		go func() {
 			h := bdasl.NewWriter()
+			var verr error
 			for ev := range events {
-				hashEventChunks(h, ev, sortedTrackIDs(ev))
+				ids := sortedTrackIDs(ev)
+				hashEventChunks(h, ev, ids)
+				if verr == nil && verify != nil && (ev.Type == "segment" || ev.Type == "signed-segment") {
+					for _, id := range ids {
+						if err := verify(ctx, ev.Tracks[id]); err != nil {
+							verr = err
+							break
+						}
+					}
+				}
 			}
-			fragCID <- h.CID()
+			fragRes <- verifyResult{cid: h.CID(), err: verr}
 		}()
 		err := muxl.RunMuxlUnwrapEvents(ctx, pr, events)
 		close(events)
 		// Unblocks a copy still feeding the pipe if unwrap stopped early.
 		_ = pr.CloseWithError(err)
-		verified <- verifyResult{cid: <-fragCID, err: err}
+		fr := <-fragRes
+		if err == nil {
+			err = fr.err
+		}
+		verified <- verifyResult{cid: fr.cid, err: err}
 	}()
 
 	n, copyErr := io.Copy(io.MultiWriter(w, whole, pw), resp.Body)
@@ -399,17 +423,22 @@ func dedupedInitCIDs(meta *Metafile) []string {
 	return out
 }
 
-// segmentSource returns the account and signing key named by the S2PA manifest
-// of a canonical segment, or nothing for one a node signed for itself.
-func segmentSource(ctx context.Context, segment []byte) (did, key string) {
-	valid, err := media.ValidateMP4MediaC2PA(ctx, segment)
-	if err != nil || valid == nil || valid.Meta == nil || valid.Pub == nil {
-		return "", ""
+// segmentProvenance extracts the creator DID (empty for ephemeral key signers),
+// signing did:key, and per-streamer trustedTranscoders from a canonical segment's S2PA manifest.
+func segmentProvenance(ctx context.Context, segment []byte) (did, key string, trusted []string) {
+	verified, err := media.VerifySegmentC2PA(ctx, segment)
+	if err != nil || len(verified) == 0 {
+		return "", "", nil
 	}
-	if creator := valid.Meta.Creator; creator != "" && !strings.HasPrefix(creator, "did:key:") {
-		return creator, valid.Pub.DIDKey()
+	v := verified[0]
+	key = v.SigningKey
+	if v.Creator != "" && !strings.HasPrefix(v.Creator, "did:key:") {
+		did = v.Creator
 	}
-	return "", ""
+	if len(v.TrustedTranscoders) > 0 {
+		trusted = v.TrustedTranscoders
+	}
+	return did, key, trusted
 }
 
 // PopulateMetafileFromReader fills in the source identity and clipping policies
@@ -432,7 +461,13 @@ func PopulateMetafileFromReader(ctx context.Context, r io.ReaderAt, totalSize in
 				continue
 			}
 			if meta.SourceDID == "" && i == 0 {
-				meta.SourceDID, meta.SourceSigningKey = segmentSource(ctx, buf)
+				did, key, trusted := segmentProvenance(ctx, buf)
+				if did != "" {
+					meta.SourceDID, meta.SourceSigningKey = did, key
+				}
+				if len(meta.TrustedTranscoders) == 0 && len(trusted) > 0 {
+					meta.TrustedTranscoders = trusted
+				}
 			}
 			if !needPolicies {
 				continue

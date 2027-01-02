@@ -23,8 +23,9 @@ type RecordedTrack struct {
 	URI     string `gorm:"column:uri;primarykey"`
 	RepoDID string `gorm:"column:repo_did;index:idx_recorded_tracks_repo_end,priority:1"`
 	// Session groups the tracks of one recording.
-	Session string `gorm:"column:session;index"`
-	TrackID uint32 `gorm:"column:track_id"`
+	Session     string `gorm:"column:session;index"`
+	TrackID     uint32 `gorm:"column:track_id"`
+	IsRendition bool   `gorm:"column:is_rendition;default:false"`
 	// CID is the track's content. RecordCID is the record's, empty until it is
 	// published, and PublishedCID the content that record names.
 	CID          string `gorm:"column:cid;index"`
@@ -92,7 +93,7 @@ func (state *StatefulDB) DeleteRecordedTrack(ctx context.Context, uri string) er
 // RecordedTracksForSession returns one recording's tracks in track ID order.
 func (state *StatefulDB) RecordedTracksForSession(ctx context.Context, session string) ([]*RecordedTrack, error) {
 	var out []*RecordedTrack
-	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("session, track_id").Find(&out).Error
+	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("session, is_rendition, track_id").Find(&out).Error
 	return out, err
 }
 
@@ -101,7 +102,7 @@ func (state *StatefulDB) RecordedTracksInRange(ctx context.Context, repoDID stri
 	var out []*RecordedTrack
 	err := state.DB.WithContext(ctx).
 		Where("repo_did = ? AND start_ms < ? AND end_ms > ?", repoDID, to.UnixMilli(), from.UnixMilli()).
-		Order("session, track_id").Find(&out).Error
+		Order("session, is_rendition, track_id").Find(&out).Error
 	return out, err
 }
 
@@ -177,7 +178,7 @@ func (state *StatefulDB) TagS3SegmentSession(ctx context.Context, id, session st
 // S3SegmentsForSession lists the objects of one recording in order.
 func (state *StatefulDB) S3SegmentsForSession(ctx context.Context, session string) ([]S3Segment, error) {
 	var out []S3Segment
-	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("started_at").Find(&out).Error
+	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("started_at ASC, is_rendition ASC, track_id ASC").Find(&out).Error
 	return out, err
 }
 

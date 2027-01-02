@@ -319,8 +319,9 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 	// the current object so it's immediately finalize-able instead of lingering
 	// un-completed (which made finalize report "no recorded S3 segments").
 	// Both are no-ops on a node that does not hold the record role.
+	var recMode recordingMode
 	if notif.Metadata.Published {
-		ss.s3Upload(ctx, notif)
+		recMode = ss.s3Upload(ctx, notif)
 	} else {
 		ss.s3Cutover(ctx)
 	}
@@ -385,7 +386,7 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 			defer cancel()
 			defer context.AfterFunc(*role, cancel)()
 			start := time.Now()
-			err := ss.Transcode(ctx, spseg, notif, renditionTurn)
+			err := ss.Transcode(ctx, spseg, notif, renditionTurn, recMode)
 			took := time.Since(start)
 			spmetrics.QueuedTranscodeDuration.WithLabelValues(spseg.Creator).Set(float64(took.Milliseconds()))
 			return err
@@ -909,7 +910,7 @@ func (ss *StreamSession) doUpdateViewCount(ctx context.Context, repoDID string) 
 	return nil
 }
 
-func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segment, notif *media.NewSegmentNotification, tn *turn) error {
+func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segment, notif *media.NewSegmentNotification, tn *turn, recMode recordingMode) error {
 	// Released on every exit: a segment that is skipped or fails must not
 	// hold the ones behind it.
 	defer tn.release()
@@ -1041,11 +1042,12 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 		return nil
 	}
 	if addendum != nil {
-		// Into the live window (HLS variants), and to the peers pulling
-		// this stream (see subscribeSegments). Only the websocket
-		// replicator carries rendition addenda; a peer syndicating over
-		// Iroh receives the source track alone and no renditions.
+		// Into the live window (HLS variants), to live recording per-track streams,
+		// and to peers pulling this stream (see subscribeSegments).
 		ss.mm.FeedLiveRenditions(context.WithoutCancel(ctx), spseg.Creator, addendum, notif.Metadata.StartTime.Time(), notif.Metadata.Published)
+		if notif.Metadata.Published {
+			ss.s3UploadRendition(ctx, addendum, notif, recMode)
+		}
 		ss.bus.PublishSegment(ctx, spseg.Creator, media.RenditionsChannel, &bus.Seg{
 			Muxl:      addendum,
 			Published: notif.Metadata.Published,

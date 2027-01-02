@@ -185,6 +185,7 @@ type Model interface {
 	TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
 	GetMediaTracksByRepoBlob(ctx context.Context, did, cid string) ([]*MediaTrack, error)
+	GetDerivedTracks(ctx context.Context, sourceCIDs, sourceURIs []string, role string) ([]*MediaTrack, error)
 
 	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
 	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error
@@ -365,6 +366,7 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 		BadgeIssuance{},
 		Video{},
 		MediaTrack{},
+		MediaTrackSource{},
 		TamlTranscript{},
 		TamlChunk{},
 		MediaOrigin{},
@@ -389,6 +391,9 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 	dbModel := &DBModel{DB: db}
 	if err := backfillVideoSourceStreamers(context.Background(), dbModel); err != nil {
 		return nil, fmt.Errorf("backfilling video source streamers: %w", err)
+	}
+	if err := backfillMediaTrackSources(context.Background(), dbModel); err != nil {
+		return nil, fmt.Errorf("backfilling media track sources: %w", err)
 	}
 	return dbModel, nil
 }

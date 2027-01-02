@@ -29,6 +29,7 @@ import (
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/crypto/spkey"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
@@ -240,9 +241,60 @@ func MakeServerRepo(ctx context.Context, cli *config.CLI, state *statedb.Statefu
 		} else {
 			log.Log(ctx, "restored media origins from server repo", "indexed", indexed, "errors", len(failures))
 		}
+		tIndexed, tFailures, err := ReplayServerMuxlTracks(ctx, cli.ServerDID(), func(track *ingdasl.MuxlTrack, uri, cid string, data []byte) error {
+			return state.IndexOwnTrack(ctx, track, uri, cid, data)
+		})
+		if err != nil {
+			log.Error(ctx, "failed to restore muxl tracks from server repo", "indexed", tIndexed, "err", err)
+		} else if tIndexed > 0 || len(tFailures) > 0 {
+			log.Log(ctx, "restored muxl tracks from server repo", "indexed", tIndexed, "errors", len(tFailures))
+		}
 	}
 
 	return &serverRepoCloser{carStore: sqliteStore}, nil
+}
+
+// ReplayServerMuxlTracks walks one snapshot of the server repo's ing.dasl.muxl.track records.
+func ReplayServerMuxlTracks(ctx context.Context, serverDID string, index func(*ingdasl.MuxlTrack, string, string, []byte) error) (indexed int, failures []string, err error) {
+	serverRepoLock.Lock()
+	r, ses, err := OpenServerRepo(ctx)
+	serverRepoLock.Unlock()
+	if err != nil {
+		return 0, nil, err
+	}
+	collection := constants.MUXL_TRACK
+	prefix := collection + "/"
+	err = r.ForEach(ctx, prefix, func(path string, c cid.Cid) error {
+		if !strings.HasPrefix(path, prefix) {
+			return atrepo.ErrDoneIterating
+		}
+		raw, err := getBlock(ctx, ses, c)
+		if err != nil {
+			return err
+		}
+		val, err := glex.CborDecodeValue(raw)
+		if err != nil {
+			return err
+		}
+		track, ok := val.(*ingdasl.MuxlTrack)
+		uri := "at://" + serverDID + "/" + path
+		if !ok {
+			err = fmt.Errorf("not a muxl.track record")
+		} else {
+			err = index(track, uri, c.String(), raw)
+		}
+		if err != nil {
+			log.Error(ctx, "reindex muxl tracks: record failed", "uri", uri, "error", err)
+			failures = append(failures, uri+": "+err.Error())
+		} else {
+			indexed++
+		}
+		return nil
+	})
+	if errors.Is(err, atrepo.ErrDoneIterating) {
+		err = nil
+	}
+	return indexed, failures, err
 }
 
 // ReplayServerOrigins walks one snapshot of the server's hosting records.

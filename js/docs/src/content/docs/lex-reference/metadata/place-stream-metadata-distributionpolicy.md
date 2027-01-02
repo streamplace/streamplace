@@ -25,6 +25,7 @@ Distribution and rebroadcast policy.
 | `clippingPolicy`      | `string`          | ❌    | Who may create clips from this content: 'everyone' (any signed-in user; default when undeclared), 'mods' (only the creator and moderators holding the 'clip' permission), or 'off' (clipping disabled). Stamped into every minted segment's S2PA manifest.                                                                                    | Enum: `everyone`, `mods`, `off` |
 | `dvrEnabled`          | `boolean`         | ❌    | Whether viewers may rewind this livestream (DVR). Streamplace then keeps ing.dasl.muxl.track and ing.dasl.taml.transcript records of the whole stream up to date in the streamer's repository while it is live. Absent means undeclared; Streamplace treats undeclared as false and stamps an explicit value into every minted segment.       |                                 |
 | `dvrWindowSeconds`    | `integer`         | ❌    | Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted.                                                                      |                                 |
+| `trustedTranscoders`  | Array of `string` | ❌    | List of DIDs (did:web, did:plc, or did:key) trusted by the creator to produce transcoded renditions of this content. Stamped into every minted segment's S2PA manifest so any holder of a source can verify transcoder trust offline.                                                                                                         |                                 |
 
 ---
 
@@ -66,6 +67,13 @@ Distribution and rebroadcast policy.
         "dvrWindowSeconds": {
           "type": "integer",
           "description": "Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted."
+        },
+        "trustedTranscoders": {
+          "type": "array",
+          "description": "List of DIDs (did:web, did:plc, or did:key) trusted by the creator to produce transcoded renditions of this content. Stamped into every minted segment's S2PA manifest so any holder of a source can verify transcoder trust offline.",
+          "items": {
+            "type": "string"
+          }
         }
       }
     }

@@ -133,7 +133,7 @@ func TestTransferVODFlatBlob(t *testing.T) {
 		base, err := url.Parse(srv.URL)
 		require.NoError(t, err)
 
-		n, err := downloadContentBlob(ctx, srv.Client(), dstStore, base, contentKey, contentCID, did)
+		n, err := downloadContentBlob(ctx, srv.Client(), dstStore, base, contentKey, contentCID, did, nil)
 		require.NoError(t, err)
 		require.Equal(t, int64(len(flat)), n)
 		require.Equal(t, flat, readTestBlob(t, ctx, dstStore, contentKey))
@@ -163,7 +163,7 @@ func TestTransferVODFlatBlob(t *testing.T) {
 		base, err := url.Parse(srv.URL)
 		require.NoError(t, err)
 
-		_, err = downloadContentBlob(ctx, srv.Client(), dstStore, base, contentKey, contentCID, did)
+		_, err = downloadContentBlob(ctx, srv.Client(), dstStore, base, contentKey, contentCID, did, nil)
 		require.ErrorContains(t, err, "CID mismatch")
 		_, err = dstStore.Open(ctx, contentKey)
 		require.ErrorIs(t, err, blob.ErrNotFound, "a rejected blob must not be stored")

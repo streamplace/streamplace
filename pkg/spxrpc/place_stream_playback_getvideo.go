@@ -93,7 +93,7 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	}
 	did := parsedDID.String()
 
-	if err := s.gateVideoBlob(ctx, cid); err != nil {
+	if err := s.gateVideoBlobFor(ctx, did, cid); err != nil {
 		return err
 	}
 	if err := s.gateDirectClipBlob(ctx, cid, did); err != nil {
@@ -118,41 +118,79 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	return serveBlobRange(c, r, "video/mp4")
 }
 
-// Gate shared content on its track owners, not the clipper or requesting DID.
+// Gate shared content on its verified source or track owners without letting an
+// unrelated banned third party spoof a track record to DoS another author's blob.
 // Init segments and unknown CIDs have no tracks and serve unguarded.
 func (s *Server) gateVideoBlob(ctx context.Context, cids ...string) error {
+	return s.gateVideoBlobFor(ctx, "", cids...)
+}
+
+func (s *Server) gateVideoBlobFor(ctx context.Context, requestDID string, cids ...string) error {
 	for _, cid := range cids {
 		tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
 		if err != nil {
 			log.Error(ctx, "playback: GetMediaTracksByBlob failed", "cid", cid, "error", err)
 			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 		}
-		for _, t := range tracks {
-			if banned, err := s.accountBanned(t.RepoDID); err != nil {
-				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-			} else if banned {
-				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-			}
-		}
-		if s.playbackStore == nil || len(tracks) == 0 {
+		if len(tracks) == 0 {
 			continue
 		}
-		meta, err := s.cachedMetafile(ctx, []string{cid})
-		if err != nil {
-			var he *echo.HTTPError
-			if errors.As(err, &he) && he.Code == http.StatusNotFound {
-				continue
+
+		// Cryptographic S2PA provenance wins when present: ban on the verified creator,
+		// so a banned third party pointing a spoofed track record at cid cannot poison it.
+		var meta *vod.Metafile
+		var sourceDID string
+		if s.playbackStore != nil {
+			var err error
+			meta, err = s.cachedMetafile(ctx, []string{cid})
+			if err != nil {
+				var he *echo.HTTPError
+				if !errors.As(err, &he) || he.Code != http.StatusNotFound {
+					return err
+				}
+			} else if meta != nil {
+				sourceDID, err = s.verifiedMetaSourceDID(ctx, meta)
+				if err != nil {
+					return err
+				}
 			}
-			return err
-		}
-		sourceDID, serr := s.verifiedMetaSourceDID(ctx, meta)
-		if serr != nil {
-			return serr
 		}
 		if sourceDID != "" {
 			if banned, err := s.accountBanned(sourceDID); err != nil {
 				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+			continue
+		}
+
+		// Ephemeral-key VOD uploads carry SourceDID in the ingest-written metafile
+		// even without a registered place.stream.key. Enforce bans on that uploader
+		// DID (and the requested DID) so an unrelated non-banned track claim cannot
+		// bypass the uploader's ban, nor can a banned third party poison an upload.
+		if meta != nil && meta.SourceDID != "" {
+			if banned, err := s.accountBanned(meta.SourceDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+			if requestDID != "" && requestDID != meta.SourceDID {
+				if banned, err := s.accountBanned(requestDID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				} else if banned {
+					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+				}
+			}
+			continue
+		}
+
+		// Unsigned blobs with no ingest provenance fail closed if any claiming track is banned.
+		for _, t := range tracks {
+			banned, err := s.accountBanned(t.RepoDID)
+			if err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			}
+			if banned {
 				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 			}
 		}
@@ -543,9 +581,11 @@ func optionalInt64Param(c echo.Context, name string) (*int64, error) {
 const maxTracksClipMS = int64((vod.MaxClipDuration + 15*time.Second) / time.Millisecond)
 
 type resolvedVideo struct {
-	blobs       []string
-	clipStartMS int64
-	clipEndMS   *int64
+	blobs           []string
+	sourceTrackURIs []string
+	repoBlob        string
+	clipStartMS     int64
+	clipEndMS       *int64
 }
 
 // resolveVideoBlobs loads the place.stream.video record at uri and walks
@@ -566,11 +606,11 @@ type resolvedVideo struct {
 //     restrict the emitted segments.
 func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVideo, error) {
 	if col := syntax.ATURI(uri).Collection().String(); col == constants.MUXL_TRACK || col == constants.PLACE_STREAM_MEDIA_TRACK {
-		blobs, err := s.resolveTrackBlobs(ctx, uri)
+		blobs, uris, repoBlob, err := s.resolveTrackBlobs(ctx, uri)
 		if err != nil {
 			return nil, err
 		}
-		return &resolvedVideo{blobs: blobs}, nil
+		return &resolvedVideo{blobs: blobs, sourceTrackURIs: uris, repoBlob: repoBlob}, nil
 	}
 	videoRec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
@@ -579,11 +619,12 @@ func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVi
 
 	switch {
 	case videoRec.Source.MediaDefs_SourceTracks != nil:
-		blobs, err := s.trackBlobs(ctx, videoRec.Source.MediaDefs_SourceTracks.Tracks)
+		tracks := videoRec.Source.MediaDefs_SourceTracks.Tracks
+		blobs, err := s.trackBlobs(ctx, tracks)
 		if err != nil {
 			return nil, err
 		}
-		return &resolvedVideo{blobs: blobs}, nil
+		return &resolvedVideo{blobs: blobs, sourceTrackURIs: strongRefURIs(tracks)}, nil
 
 	case videoRec.Source.MediaDefs_SourceTracksClip != nil:
 		clip := videoRec.Source.MediaDefs_SourceTracksClip
@@ -594,7 +635,7 @@ func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVi
 		if err != nil {
 			return nil, err
 		}
-		return &resolvedVideo{blobs: blobs, clipStartMS: clip.Start, clipEndMS: &clip.End}, nil
+		return &resolvedVideo{blobs: blobs, sourceTrackURIs: strongRefURIs(clip.Tracks), clipStartMS: clip.Start, clipEndMS: &clip.End}, nil
 
 	case videoRec.Source.MediaDefs_SourceClip != nil:
 		clip := videoRec.Source.MediaDefs_SourceClip
@@ -619,15 +660,17 @@ func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVi
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity,
 				"sourceClip's parent video must use sourceTracks (clip-of-clip is not supported)")
 		}
-		blobs, err := s.trackBlobs(ctx, parentRec.Source.MediaDefs_SourceTracks.Tracks)
+		tracks := parentRec.Source.MediaDefs_SourceTracks.Tracks
+		blobs, err := s.trackBlobs(ctx, tracks)
 		if err != nil {
 			return nil, err
 		}
 		end := clip.End
 		return &resolvedVideo{
-			blobs:       blobs,
-			clipStartMS: clip.Start,
-			clipEndMS:   &end,
+			blobs:           blobs,
+			sourceTrackURIs: strongRefURIs(tracks),
+			clipStartMS:     clip.Start,
+			clipEndMS:       &end,
 		}, nil
 
 	default:
@@ -666,41 +709,56 @@ func (s *Server) trackBlobs(ctx context.Context, tracks []comatproto.RepoStrongR
 	return blobs, nil
 }
 
-// resolveTrackBlobs returns the content blob CID(s) of a bare track record.
-// When the track carries a repoBlob (e.g. app.bsky.video), all sibling tracks
-// sharing that repoBlob are included so video and audio play together.
-func (s *Server) resolveTrackBlobs(ctx context.Context, uri string) ([]string, error) {
+func strongRefURIs(refs []comatproto.RepoStrongRef) []string {
+	out := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref.Uri != "" {
+			out = append(out, ref.Uri)
+		}
+	}
+	return out
+}
+
+// resolveTrackBlobs returns the content blob CID(s), source track URIs, and
+// repoBlob CID (if any) of a bare track record. When the track carries a
+// repoBlob (e.g. app.bsky.video), all sibling tracks sharing that repoBlob are
+// included so video and audio play together.
+func (s *Server) resolveTrackBlobs(ctx context.Context, uri string) ([]string, []string, string, error) {
 	track, err := s.model.GetMediaTrackByURI(ctx, uri)
 	if err != nil {
 		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", uri, "error", err)
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return nil, nil, "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	if track == nil || track.Blob == "" {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+		return nil, nil, "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
 	if track.RepoBlob == "" {
-		return []string{track.Blob}, nil
+		return []string{track.Blob}, []string{track.URI}, "", nil
 	}
 	siblings, err := s.model.GetMediaTracksByRepoBlob(ctx, track.RepoDID, track.RepoBlob)
 	if err != nil {
 		log.Error(ctx, "playback: GetMediaTracksByRepoBlob failed", "did", track.RepoDID, "repoBlob", track.RepoBlob, "error", err)
-		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		return nil, nil, "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 	blobs := make([]string, 0, len(siblings))
+	uris := make([]string, 0, len(siblings))
 	for _, sib := range siblings {
 		if sib.URI != uri {
 			if err := s.gateVideo(ctx, sib.URI, sib.RepoDID); err != nil {
-				return nil, err
+				return nil, nil, "", err
 			}
+		}
+		if sib.URI != "" {
+			uris = append(uris, sib.URI)
 		}
 		if sib.Blob != "" && !slices.Contains(blobs, sib.Blob) {
 			blobs = append(blobs, sib.Blob)
 		}
 	}
 	if len(blobs) == 0 {
-		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+		return nil, nil, "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
-	return blobs, nil
+	return blobs, uris, track.RepoBlob, nil
 }
 
 // fetchMetafile reads blobs/<cid>.json from the playback store and

@@ -31,6 +31,8 @@ type MetadataDistributionPolicy struct {
 	DvrEnabled *bool `json:"dvrEnabled,omitempty"`
 	// dvrWindowSeconds: Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted.
 	DvrWindowSeconds *int64 `json:"dvrWindowSeconds,omitempty"`
+	// trustedTranscoders: List of DIDs (did:web, did:plc, or did:key) trusted by the creator to produce transcoded renditions of this content. Stamped into every minted segment's S2PA manifest so any holder of a source can verify transcoder trust offline.
+	TrustedTranscoders []string `json:"trustedTranscoders,omitempty"`
 }
 
 // RecordTypeID implements glex.Record.

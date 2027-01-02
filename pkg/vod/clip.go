@@ -33,6 +33,7 @@ var (
 // a completed recording object.
 type clipPart struct {
 	startMs        int64
+	trackID        uint32
 	clippingPolicy string
 	data           []byte
 	key            string
@@ -64,14 +65,29 @@ type SegmentBuffer interface {
 func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, buf SegmentBuffer, did string, from, to time.Time, moderation bool) (*Clip, error) {
 	fromMs, toMs := from.UnixMilli(), to.UnixMilli()
 	buffered := buf.BufferedSegments(did)
+	bufferedAt := make(map[int64]bool, len(buffered))
+	for _, seg := range buffered {
+		ms := seg.Start.UnixMilli()
+		if ms >= fromMs && ms <= toMs && (seg.Published || moderation) {
+			bufferedAt[ms] = true
+		}
+	}
 	c := &Clip{store: store}
 	recorded := map[int64]bool{}
 	if state != nil && store != nil {
 		// Open objects first: one that completes after this check is then
 		// in the completed listing below, rather than missed by both.
-		if !moderation {
-			if err := checkOpenRecording(ctx, state, did, fromMs, toMs, buffered); err != nil {
-				return nil, err
+		var openFromMs int64
+		open, err := state.EarliestOpenSourceS3Segment(ctx, did, time.Now().Add(-s3.MaxOpenObjectAge))
+		if err != nil {
+			return nil, fmt.Errorf("find open recording: %w", err)
+		}
+		if open != nil && open.StartedAt.UnixMilli() <= toMs {
+			openFromMs = open.StartedAt.UnixMilli()
+			if !moderation {
+				if err := verifyOpenBuffer(openFromMs, fromMs, toMs, buffered); err != nil {
+					return nil, err
+				}
 			}
 		}
 		objs, err := state.ListS3SegmentsInRange(ctx, did, from, to)
@@ -79,12 +95,22 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 			return nil, fmt.Errorf("list recordings: %w", err)
 		}
 		for _, obj := range objs {
+			if obj.IsRendition {
+				continue
+			}
 			// Segments are taken one by one: an object stores them in
 			// arrival order, which needn't be start-time order.
 			var off int64
 			for _, seg := range obj.Segments {
 				if seg.StartMs >= fromMs && seg.StartMs <= toMs {
-					c.parts = append(c.parts, clipPart{startMs: seg.StartMs, key: obj.Key, off: off, size: seg.Size})
+					// While any sibling source track object is still open at or
+					// before seg.StartMs, prefer the complete multi-track
+					// buffered segment so a closed track never shadows an open one.
+					if openFromMs > 0 && seg.StartMs >= openFromMs && bufferedAt[seg.StartMs] {
+						off += seg.Size
+						continue
+					}
+					c.parts = append(c.parts, clipPart{startMs: seg.StartMs, trackID: obj.TrackID, key: obj.Key, off: off, size: seg.Size})
 					recorded[seg.StartMs] = true
 				}
 				off += seg.Size
@@ -99,7 +125,13 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 		}
 		c.parts = append(c.parts, clipPart{startMs: ms, clippingPolicy: seg.ClippingPolicy, data: seg.Data, size: int64(len(seg.Data))})
 	}
-	sort.SliceStable(c.parts, func(i, j int) bool { return c.parts[i].startMs < c.parts[j].startMs })
+	// Flat MP4 header synthesis expects tracks at the same timestamp in ascending MP4 track ID order.
+	sort.SliceStable(c.parts, func(i, j int) bool {
+		if c.parts[i].startMs != c.parts[j].startMs {
+			return c.parts[i].startMs < c.parts[j].startMs
+		}
+		return c.parts[i].trackID < c.parts[j].trackID
+	})
 	if len(c.parts) == 0 {
 		return nil, ErrClipNotFound
 	}
@@ -180,10 +212,9 @@ func (c *Clip) ClippingPolicy(ctx context.Context) (string, error) {
 	return effective, nil
 }
 
-// FilterTrailingAllowedParts trims c to the latest contiguous suffix of segments whose
-// S2PA-burned clippingPolicy satisfies allow. If the newest segment in c is disallowed,
-// that error is returned immediately so active restrictions are enforced strictly while
-// an earlier restricted prefix does not poison subsequent live buffer requests.
+// FilterTrailingAllowedParts trims c to the latest contiguous suffix of GoPs whose
+// S2PA-burned clippingPolicy satisfies allow. Parts sharing a startMs (per-track
+// objects of the same GoP) are kept or dropped together under their strictest policy.
 func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy string) error) (*Clip, error) {
 	if len(c.parts) == 0 {
 		return nil, ErrClipNotFound
@@ -193,8 +224,18 @@ func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy
 	}
 	firstAllowed := len(c.parts)
 	var lastErr error
-	for i := len(c.parts) - 1; i >= 0; i-- {
-		pol := c.parts[i].clippingPolicy
+	for end := len(c.parts); end > 0; {
+		ms := c.parts[end-1].startMs
+		start := end - 1
+		pol := ""
+		for start > 0 && c.parts[start-1].startMs == ms {
+			start--
+		}
+		for i := start; i < end; i++ {
+			if p := c.parts[i].clippingPolicy; p != "" {
+				pol = RestrictiveClippingPolicy(pol, p)
+			}
+		}
 		if pol == "" {
 			pol = constants.DefaultClippingPolicy
 		}
@@ -202,7 +243,8 @@ func (c *Clip) FilterTrailingAllowedParts(ctx context.Context, allow func(policy
 			lastErr = err
 			break
 		}
-		firstAllowed = i
+		firstAllowed = start
+		end = start
 	}
 	if firstAllowed == len(c.parts) {
 		if lastErr != nil {
@@ -231,15 +273,8 @@ func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
 // memory until the object completes (see MediaManager.RetainSegments). So the
 // buffer covers the range if it reaches back to the object's first segment or
 // the range's start, and every segment from there on is local.
-func checkOpenRecording(ctx context.Context, state *statedb.StatefulDB, did string, fromMs, toMs int64, buffered []media.BufferedSegment) error {
-	open, err := state.LatestOpenS3Segment(ctx, did, time.Now().Add(-s3.MaxOpenObjectAge))
-	if err != nil {
-		return fmt.Errorf("find open recording: %w", err)
-	}
-	if open == nil || open.StartedAt.UnixMilli() > toMs {
-		return nil
-	}
-	need := max(open.StartedAt.UnixMilli(), fromMs)
+func verifyOpenBuffer(openStartMs, fromMs, toMs int64, buffered []media.BufferedSegment) error {
+	need := max(openStartMs, fromMs)
 	if len(buffered) == 0 || buffered[0].Start.UnixMilli() > need {
 		return ErrClipUnavailable
 	}
@@ -344,8 +379,16 @@ func (c *Clip) recorded() []s3.RecordedSegment {
 	return out
 }
 
-// Len is the number of segments in the clip.
-func (c *Clip) Len() int { return len(c.parts) }
+// Len is the number of distinct segment timestamps (GoPs) in the clip.
+func (c *Clip) Len() int {
+	n := 0
+	for i, p := range c.parts {
+		if i == 0 || p.startMs != c.parts[i-1].startMs {
+			n++
+		}
+	}
+	return n
+}
 
 // clipBlobReader opens a recording when it is first read from: a long stream has
 // hundreds, and a range of it needs one or two.

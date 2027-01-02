@@ -277,6 +277,9 @@ func (r *Recordings) RecordedRange(ctx context.Context, did string, clip *Clip) 
 	}
 	bySession := map[string][]*statedb.RecordedTrack{}
 	for _, row := range rows {
+		if !strings.HasPrefix(row.URI, "at://"+did+"/") {
+			continue
+		}
 		if row.PublishedCID == row.CID && row.StartMs <= first.UnixMilli() && row.EndMs > last.UnixMilli() {
 			bySession[row.Session] = append(bySession[row.Session], row)
 		}

@@ -47,6 +47,9 @@ type Metafile struct {
 	// manifests name. The key's owner still has to be checked before trusting them.
 	SourceDID        string `json:"sourceDid,omitempty"`
 	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// TrustedTranscoders caches per-streamer trusted transcoder DIDs from the
+	// S2PA-burned distributionPolicy so holders can evaluate trust offline.
+	TrustedTranscoders []string `json:"trustedTranscoders,omitempty"`
 	// Recording is set on the metafile of a track whose recording isn't finished:
 	// its bytes can only be read through this node.
 	Recording bool `json:"recording,omitempty"`
@@ -91,6 +94,8 @@ type MetafileTrack struct {
 	// Group is the track's alternateGroup: the lowest is the full mix,
 	// higher ones are stems (absent on older metafiles: all one group).
 	Group uint32 `json:"group,omitempty"`
+	// SignerKey is the did:key that S2PA-signed this track's segments, if known.
+	SignerKey string `json:"signerKey,omitempty"`
 }
 
 // MetafileSegment is one GOP-sized byte range within the blob.
@@ -156,6 +161,12 @@ func (t MetafileTrack) PlayedMS(atMS int64) int64 {
 	return ticksMS(played, t.Timescale)
 }
 
+type captionRefClock struct {
+	ticks  uint64
+	scale  uint32
+	offset time.Duration
+}
+
 // metafileBuilder consumes the rich event stream from the muxl
 // concatenator and incrementally assembles a Metafile. It also writes
 // each per-track init segment to the blob.Store eagerly, since they're
@@ -189,15 +200,20 @@ type metafileBuilder struct {
 
 	// clocks follow each track's decode time, to flag discontinuities and place
 	// segments on the original timeline.
-	clocks        map[string]*trackClock
-	summaryPolicy string
-	sourceDID     string
-	sourceKey     string
-	textConfigs   map[string]muxl.TextTrack
+	clocks             map[string]*trackClock
+	summaryPolicy      string
+	sourceDID          string
+	sourceKey          string
+	trustedTranscoders []string
+	trackSigners       map[string]string
+	textConfigs        map[string]muxl.TextTrack
 	// end is how far along the original timeline the segments are, by the
 	// reference track, whose timescale was referenceScale.
-	end            time.Duration
-	referenceScale uint32
+	end               time.Duration
+	referenceScale    uint32
+	streamStartWallMs int64                     // earliest wall-clock start across per-track objects
+	timelineByWall    map[int64]time.Duration   // shared wall-clock -> stream timeline offset across per-track builders
+	refClockByWall    map[int64]captionRefClock // shared wall-clock -> AV reference clock for per-track captions
 }
 
 // newMetafileBuilder builds a metafile whose segment offsets count from the
@@ -210,6 +226,7 @@ func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder 
 		latestInits:   map[string]string{},
 		trackSegments: map[string][]MetafileSegment{},
 		clocks:        map[string]*trackClock{},
+		trackSigners:  map[string]string{},
 		textConfigs:   map[string]muxl.TextTrack{},
 	}
 }
@@ -299,9 +316,19 @@ func (b *metafileBuilder) place(ev *muxl.MuxlEvent, ids []string, refID string, 
 		var start *uint64
 		if known, ok := b.placed[tid][wall]; ok && wall != clock.wall {
 			start = &known
-		} else if scale := catalogTimescale(b.catalog, tid); at > 0 && scale != 0 && (rescaled || (!clock.seen && clock.played == 0)) {
-			ticks := uint64(math.Round(at.Seconds() * float64(scale)))
-			start = &ticks
+		} else if scale := catalogTimescale(b.catalog, tid); scale != 0 && (rescaled || (!clock.seen && clock.played == 0)) {
+			effAt := at
+			if effAt == 0 && !clock.seen && clock.played == 0 && wall > 0 {
+				if shared, ok := b.timelineByWall[wall]; ok && shared > 0 {
+					effAt = shared
+				} else if b.streamStartWallMs > 0 && wall > b.streamStartWallMs {
+					effAt = time.Duration(wall-b.streamStartWallMs) * time.Millisecond
+				}
+			}
+			if effAt > 0 {
+				ticks := uint64(math.Round(effAt.Seconds() * float64(scale)))
+				start = &ticks
+			}
 		}
 		clock.wall = wall
 		tfdt, known := muxl.FirstTFDT(ev.Tracks[tid])
@@ -313,6 +340,11 @@ func (b *metafileBuilder) place(ev *muxl.MuxlEvent, ids []string, refID string, 
 		put(refID, b.referenceScale != 0 && b.referenceScale != refScale)
 		b.referenceScale = refScale
 		at = captionTicks(b.clock(refID).start, refScale)
+		if b.timelineByWall != nil && wall > 0 {
+			if _, exists := b.timelineByWall[wall]; !exists {
+				b.timelineByWall[wall] = at
+			}
+		}
 		b.end = captionTicks(b.clock(refID).start+ev.Durations[refID], refScale)
 	}
 	for _, tid := range ids {
@@ -374,8 +406,17 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		}
 		segPolicy := ""
 		for _, tid := range ids {
-			if b.sourceDID == "" {
-				b.sourceDID, b.sourceKey = segmentSource(b.ctx, ev.Tracks[tid])
+			if b.sourceDID == "" || b.trackSigners[tid] == "" {
+				did, key, trusted := segmentProvenance(b.ctx, ev.Tracks[tid])
+				if b.sourceDID == "" && did != "" {
+					b.sourceDID, b.sourceKey = did, key
+				}
+				if len(b.trustedTranscoders) == 0 && len(trusted) > 0 {
+					b.trustedTranscoders = trusted
+				}
+				if b.trackSigners[tid] == "" && key != "" {
+					b.trackSigners[tid] = key
+				}
 			}
 			if segPolicy == "" {
 				segPolicy = media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid])
@@ -390,6 +431,11 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		var captionOffset time.Duration
 		if scale != 0 {
 			captionOffset = captionTicks(b.clock(refID).start, scale)
+			if referenceKnown && b.refClockByWall != nil && wall > 0 {
+				if _, exists := b.refClockByWall[wall]; !exists {
+					b.refClockByWall[wall] = captionRefClock{ticks: refTicks, scale: scale, offset: captionOffset}
+				}
+			}
 		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
@@ -421,12 +467,23 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			if config, ok := b.textConfigs[tid]; ok {
 				entry.CaptionLanguage = config.Language
 				entry.CaptionLabel = config.Label
-				if !referenceKnown || scale == 0 {
+				cRefTicks, cRefScale, cOffset, cOK := refTicks, scale, captionOffset, referenceKnown && scale != 0
+				if !cOK && b.refClockByWall != nil && wall > 0 {
+					if shared, ok := b.refClockByWall[wall]; ok && shared.scale != 0 {
+						cRefTicks, cRefScale, cOffset, cOK = shared.ticks, shared.scale, shared.offset, true
+					}
+				}
+				if !cOK {
+					if ts := catalogTimescale(b.catalog, tid); known && ts != 0 {
+						cRefTicks, cRefScale, cOffset, cOK = tfdt, ts, captionTicks(b.clock(tid).start, ts), true
+					}
+				}
+				if !cOK {
 					return fmt.Errorf("caption reference AV clock missing")
 				}
-				entry.CaptionReferenceTicks = refTicks
-				entry.CaptionReferenceScale = scale
-				entry.CaptionOffsetNanos = int64(captionOffset)
+				entry.CaptionReferenceTicks = cRefTicks
+				entry.CaptionReferenceScale = cRefScale
+				entry.CaptionOffsetNanos = int64(cOffset)
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], entry)
 		}
@@ -443,11 +500,12 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 	tracks := map[string]MetafileTrack{}
 	for tid, segments := range b.trackSegments {
 		track := MetafileTrack{
-			Type:     "unknown",
-			InitCID:  b.trackInitCIDs[tid],
-			BlobCID:  cid,
-			BlobSize: size,
-			Segments: segments,
+			Type:      "unknown",
+			InitCID:   b.trackInitCIDs[tid],
+			BlobCID:   cid,
+			BlobSize:  size,
+			Segments:  segments,
+			SignerKey: b.trackSigners[tid],
 		}
 		// Look up the per-track config in the catalog. Track keys are
 		// stringified u32; the catalog stores them in CMAF Container
@@ -515,11 +573,13 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		tracks[tid] = track
 	}
 	return &Metafile{
-		BlobCID:        cid,
-		BlobSize:       size,
-		Tracks:         tracks,
-		ClippingPolicy: b.summaryPolicy,
-		SourceDID:      b.sourceDID, SourceSigningKey: b.sourceKey,
+		BlobCID:            cid,
+		BlobSize:           size,
+		Tracks:             tracks,
+		ClippingPolicy:     b.summaryPolicy,
+		SourceDID:          b.sourceDID,
+		SourceSigningKey:   b.sourceKey,
+		TrustedTranscoders: b.trustedTranscoders,
 	}
 }
 
@@ -547,6 +607,9 @@ func MergeMetafiles(metas []*Metafile) *Metafile {
 		out.Recording = out.Recording || m.Recording
 		if out.SourceDID == "" {
 			out.SourceDID, out.SourceSigningKey = m.SourceDID, m.SourceSigningKey
+		}
+		if len(out.TrustedTranscoders) == 0 && len(m.TrustedTranscoders) > 0 {
+			out.TrustedTranscoders = m.TrustedTranscoders
 		}
 		if m.ClippingPolicy != "" {
 			out.ClippingPolicy = RestrictiveClippingPolicy(out.ClippingPolicy, m.ClippingPolicy)

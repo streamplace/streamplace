@@ -164,6 +164,21 @@ func (state *StatefulDB) LatestOpenS3Segment(ctx context.Context, repoDID string
 	return &segs[0], nil
 }
 
+// EarliestOpenSourceS3Segment returns repoDID's earliest still-open non-rendition
+// recording object that started at or after since, or nil.
+func (state *StatefulDB) EarliestOpenSourceS3Segment(ctx context.Context, repoDID string, since time.Time) (*S3Segment, error) {
+	var segs []S3Segment
+	err := state.DB.WithContext(ctx).
+		Where("user_did = ? AND completed_at IS NULL AND NOT is_rendition AND started_at >= ?", repoDID, since.UTC()).
+		Order("started_at ASC").
+		Limit(1).
+		Find(&segs).Error
+	if err != nil || len(segs) == 0 {
+		return nil, err
+	}
+	return &segs[0], nil
+}
+
 // RecordedSince reports whether any recording object of repoDID started at or
 // after since.
 func (state *StatefulDB) RecordedSince(ctx context.Context, repoDID string, since time.Time) (bool, error) {

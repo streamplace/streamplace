@@ -59,9 +59,12 @@ type LiveTracks struct {
 	*Recordings
 	did, session string
 
-	mu     sync.Mutex
-	metas  map[string]*metafileBuilder // nil when the stored tracks have to be read again
-	tracks map[string]*liveTrack
+	mu            sync.Mutex
+	metas         map[string]*metafileBuilder // nil when the stored tracks have to be read again
+	tracks        map[string]*liveTrack       // keyed by liveTrackKey(id, isRendition)
+	streamStartMs int64
+	wallTimeline  map[int64]time.Duration
+	wallRefClock  map[int64]captionRefClock
 }
 
 type liveTrack struct {
@@ -109,26 +112,40 @@ func (t *LiveTracks) Add(ctx context.Context, objectID string) error {
 	return t.publish(ctx, t.did, t.rows())
 }
 
+func liveTrackKey(id string, isRendition bool) string {
+	if isRendition {
+		return "r" + id
+	}
+	return id
+}
+
 func (t *LiveTracks) metaKey(obj *statedb.S3Segment) string {
 	if obj == nil || obj.TrackID == 0 {
 		return ""
 	}
-	if obj.IsRendition {
-		return "r" + trackIDString(obj.TrackID)
-	}
-	return trackIDString(obj.TrackID)
+	return liveTrackKey(trackIDString(obj.TrackID), obj.IsRendition)
 }
 
 func (t *LiveTracks) metaFor(ctx context.Context, obj *statedb.S3Segment) *metafileBuilder {
 	if t.metas == nil {
 		t.metas = map[string]*metafileBuilder{}
 	}
+	if t.wallTimeline == nil {
+		t.wallTimeline = map[int64]time.Duration{}
+	}
+	if t.wallRefClock == nil {
+		t.wallRefClock = map[int64]captionRefClock{}
+	}
 	key := t.metaKey(obj)
 	if m := t.metas[key]; m != nil {
+		m.streamStartWallMs = t.streamStartMs
 		return m
 	}
 	m := newMetafileBuilder(ctx, t.Store)
 	m.trackOffsets = map[string]int64{}
+	m.streamStartWallMs = t.streamStartMs
+	m.timelineByWall = t.wallTimeline
+	m.refClockByWall = t.wallRefClock
 	t.metas[key] = m
 	return m
 }
@@ -138,7 +155,15 @@ func (t *LiveTracks) rows() []*statedb.RecordedTrack {
 	for _, lt := range t.tracks {
 		rows = append(rows, lt.row)
 	}
-	slices.SortFunc(rows, func(a, b *statedb.RecordedTrack) int { return int(a.TrackID) - int(b.TrackID) })
+	slices.SortFunc(rows, func(a, b *statedb.RecordedTrack) int {
+		if a.IsRendition != b.IsRendition {
+			if !a.IsRendition {
+				return -1
+			}
+			return 1
+		}
+		return int(a.TrackID) - int(b.TrackID)
+	})
 	return rows
 }
 
@@ -147,7 +172,7 @@ func (t *LiveTracks) matches(stored []*statedb.RecordedTrack) bool {
 		return false
 	}
 	for _, row := range stored {
-		lt := t.tracks[trackIDString(row.TrackID)]
+		lt := t.tracks[liveTrackKey(trackIDString(row.TrackID), row.IsRendition)]
 		if lt == nil || lt.hash.CID() != row.CID {
 			return false
 		}
@@ -160,16 +185,22 @@ func (t *LiveTracks) matches(stored []*statedb.RecordedTrack) bool {
 func (t *LiveTracks) reload(ctx context.Context, stored []*statedb.RecordedTrack) error {
 	t.metas = map[string]*metafileBuilder{}
 	t.tracks = map[string]*liveTrack{}
+	t.wallTimeline = map[int64]time.Duration{}
+	t.wallRefClock = map[int64]captionRefClock{}
+	t.streamStartMs = 0
 	old := map[string]*statedb.RecordedTrack{}
 	oldPlaces := map[string]map[int64]uint64{}
 	for _, row := range stored {
-		id := trackIDString(row.TrackID)
-		old[id] = row
+		key := liveTrackKey(trackIDString(row.TrackID), row.IsRendition)
+		old[key] = row
+		if row.StartMs > 0 && (t.streamStartMs == 0 || row.StartMs < t.streamStartMs) {
+			t.streamStartMs = row.StartMs
+		}
 		places, err := t.places(ctx, row)
 		if err != nil {
 			return err
 		}
-		oldPlaces[id] = places
+		oldPlaces[key] = places
 	}
 	if err := t.State.DeleteRecordedTrackParts(ctx, t.session); err != nil {
 		return err
@@ -178,29 +209,40 @@ func (t *LiveTracks) reload(ctx context.Context, stored []*statedb.RecordedTrack
 	if err != nil {
 		return err
 	}
+	for i := range objs {
+		for _, seg := range objs[i].Segments {
+			if seg.StartMs > 0 && (t.streamStartMs == 0 || seg.StartMs < t.streamStartMs) {
+				t.streamStartMs = seg.StartMs
+			}
+		}
+	}
 	seeded := map[string]bool{}
 	for i := range objs {
 		mb := t.metaFor(ctx, &objs[i])
 		key := t.metaKey(&objs[i])
 		if !seeded[key] {
 			seeded[key] = true
-			for id, row := range old {
-				if objs[i].TrackID != 0 && trackIDString(objs[i].TrackID) != id {
+			for rowKey, row := range old {
+				if row.IsRendition != objs[i].IsRendition {
 					continue
 				}
+				if objs[i].TrackID != 0 && row.TrackID != objs[i].TrackID {
+					continue
+				}
+				id := trackIDString(row.TrackID)
 				mb.startTimeline(id, row.BaseTicks)
 				if mb.placed == nil {
 					mb.placed = map[string]map[int64]uint64{}
 				}
-				mb.placed[id] = oldPlaces[id]
+				mb.placed[id] = oldPlaces[rowKey]
 			}
 		}
 		if err := t.observeAs(ctx, &objs[i], old); err != nil {
 			return err
 		}
 	}
-	for id, row := range old {
-		if t.tracks[id] == nil {
+	for rowKey, row := range old {
+		if t.tracks[rowKey] == nil {
 			if err := t.unpublish(ctx, row); err != nil {
 				return err
 			}
@@ -250,6 +292,11 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 	}
 	defer r.Close()
 
+	for _, seg := range obj.Segments {
+		if seg.StartMs > 0 && (t.streamStartMs == 0 || seg.StartMs < t.streamStartMs) {
+			t.streamStartMs = seg.StartMs
+		}
+	}
 	mb := t.metaFor(ctx, obj)
 	added := map[string][]recordedSegment{}
 	mb.trackSegments = map[string][]MetafileSegment{}
@@ -282,10 +329,11 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 	meta := mb.Finalize("", 0)
 	var parts []statedb.RecordedTrackPart
 	for id, segs := range added {
-		lt := t.tracks[id]
+		key := liveTrackKey(id, obj.IsRendition)
+		lt := t.tracks[key]
 		m := meta.Tracks[id]
 		if m.Type == "unknown" {
-			delete(t.tracks, id)
+			delete(t.tracks, key)
 			continue
 		}
 		first, last := segs[0], segs[len(segs)-1]
@@ -319,14 +367,15 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 }
 
 func (t *LiveTracks) track(id string, isRendition bool, old map[string]*statedb.RecordedTrack) (*liveTrack, error) {
-	if lt := t.tracks[id]; lt != nil {
+	key := liveTrackKey(id, isRendition)
+	if lt := t.tracks[key]; lt != nil {
 		return lt, nil
 	}
 	n, err := parseTrackID(id)
 	if err != nil {
 		return nil, err
 	}
-	row := old[id]
+	row := old[key]
 	if row == nil {
 		now := time.Now().UTC()
 		repoAuthority := t.did
@@ -335,14 +384,14 @@ func (t *LiveTracks) track(id string, isRendition bool, old map[string]*statedb.
 		}
 		row = &statedb.RecordedTrack{
 			URI:     fmt.Sprintf("at://%s/%s/%s", repoAuthority, constants.MUXL_TRACK, spid.TIDClock.Next()),
-			RepoDID: t.did, Session: t.session, TrackID: n, CreatedAt: now, UpdatedAt: now,
+			RepoDID: t.did, Session: t.session, TrackID: n, IsRendition: isRendition, CreatedAt: now, UpdatedAt: now,
 		}
 	}
 	lt := &liveTrack{row: row, hash: bdasl.NewWriter()}
 	if t.tracks == nil {
 		t.tracks = map[string]*liveTrack{}
 	}
-	t.tracks[id] = lt
+	t.tracks[key] = lt
 	return lt, nil
 }
 
@@ -372,9 +421,12 @@ func (r *Recordings) publish(ctx context.Context, did string, rows []*statedb.Re
 			defaultSigner = r.SigningKey(did)
 		}
 		rec := trackRecord(blobs[i], defaultSigner, row.CreatedAt.Format("2006-01-02T15:04:05.000Z"))
-		foundSource := blobs[i].Source == 0
+		foundSource := blobs[i].Source == 0 && !row.IsRendition
 		for j, src := range blobs {
-			if src.ID == blobs[i].Source {
+			if rows[j].IsRendition {
+				continue
+			}
+			if src.ID == blobs[i].Source || (row.IsRendition && src.Type == "video") {
 				foundSource = true
 				rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: &ingdasl.MuxlTrack_TrackSource{Cid: src.CID, Uri: &rows[j].URI}}}
 				if blobs[i].Signer != "" {
@@ -382,6 +434,7 @@ func (r *Recordings) publish(ctx context.Context, did string, rows []*statedb.Re
 				} else {
 					rec.Signers = nil
 				}
+				break
 			}
 		}
 		if isStation && !foundSource {

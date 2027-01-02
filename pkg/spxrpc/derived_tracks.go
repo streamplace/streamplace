@@ -132,31 +132,36 @@ func (s *Server) discoverDerivedBlobs(ctx context.Context, ownerDID string, reso
 		return cmp.Compare(a.rank, b.rank)
 	})
 
-	chosen := make([]derivedCandidate, 0, min(len(eligible), maxDerivedTracks))
-	seenKeys := make(map[string]bool, len(eligible))
+	// Per dedupKey, always serve the highest-ranked locally playable fallback
+	// immediately, while asynchronously pulling a higher-ranked remote candidate
+	// if enabled and reachable from an indexed origin.
+	chosenKeys := make(map[string]bool, maxDerivedTracks)
+	localForKey := make(map[string]bool, maxDerivedTracks)
+	pullForKey := make(map[string]bool, maxDerivedTracks)
+	var localBlobs []string
 	for _, e := range eligible {
-		if seenKeys[e.dedupKey] || have[e.track.Blob] {
+		if have[e.track.Blob] || localForKey[e.dedupKey] {
 			continue
 		}
-		seenKeys[e.dedupKey] = true
-		have[e.track.Blob] = true
-		chosen = append(chosen, e)
-		if len(chosen) >= maxDerivedTracks {
-			break
+		if !chosenKeys[e.dedupKey] && len(chosenKeys) >= maxDerivedTracks {
+			continue
 		}
-	}
-
-	var localBlobs []string
-	for _, e := range chosen {
 		if s.hasLocalMetafile(ctx, e.track.Blob) {
 			if err := s.gateVideoBlob(ctx, e.track.Blob); err != nil {
 				continue
 			}
+			chosenKeys[e.dedupKey] = true
+			localForKey[e.dedupKey] = true
+			have[e.track.Blob] = true
 			localBlobs = append(localBlobs, e.track.Blob)
 			continue
 		}
-		if s.cli != nil && s.cli.PullDerivedTracks {
-			s.scheduleDerivedPull(e.track, tc, resolved.blobs)
+		if !pullForKey[e.dedupKey] && s.cli != nil && s.cli.PullDerivedTracks {
+			if origins, err := s.model.GetMediaOriginsByBlob(ctx, e.track.Blob); err == nil && len(origins) > 0 {
+				chosenKeys[e.dedupKey] = true
+				pullForKey[e.dedupKey] = true
+				s.scheduleDerivedPull(e.track, tc, resolved.blobs)
+			}
 		}
 	}
 	return localBlobs

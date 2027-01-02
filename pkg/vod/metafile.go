@@ -161,6 +161,12 @@ func (t MetafileTrack) PlayedMS(atMS int64) int64 {
 	return ticksMS(played, t.Timescale)
 }
 
+type captionRefClock struct {
+	ticks  uint64
+	scale  uint32
+	offset time.Duration
+}
+
 // metafileBuilder consumes the rich event stream from the muxl
 // concatenator and incrementally assembles a Metafile. It also writes
 // each per-track init segment to the blob.Store eagerly, since they're
@@ -203,8 +209,11 @@ type metafileBuilder struct {
 	textConfigs        map[string]muxl.TextTrack
 	// end is how far along the original timeline the segments are, by the
 	// reference track, whose timescale was referenceScale.
-	end            time.Duration
-	referenceScale uint32
+	end               time.Duration
+	referenceScale    uint32
+	streamStartWallMs int64                     // earliest wall-clock start across per-track objects
+	timelineByWall    map[int64]time.Duration   // shared wall-clock -> stream timeline offset across per-track builders
+	refClockByWall    map[int64]captionRefClock // shared wall-clock -> AV reference clock for per-track captions
 }
 
 // newMetafileBuilder builds a metafile whose segment offsets count from the
@@ -307,9 +316,19 @@ func (b *metafileBuilder) place(ev *muxl.MuxlEvent, ids []string, refID string, 
 		var start *uint64
 		if known, ok := b.placed[tid][wall]; ok && wall != clock.wall {
 			start = &known
-		} else if scale := catalogTimescale(b.catalog, tid); at > 0 && scale != 0 && (rescaled || (!clock.seen && clock.played == 0)) {
-			ticks := uint64(math.Round(at.Seconds() * float64(scale)))
-			start = &ticks
+		} else if scale := catalogTimescale(b.catalog, tid); scale != 0 && (rescaled || (!clock.seen && clock.played == 0)) {
+			effAt := at
+			if effAt == 0 && !clock.seen && clock.played == 0 && wall > 0 {
+				if shared, ok := b.timelineByWall[wall]; ok && shared > 0 {
+					effAt = shared
+				} else if b.streamStartWallMs > 0 && wall > b.streamStartWallMs {
+					effAt = time.Duration(wall-b.streamStartWallMs) * time.Millisecond
+				}
+			}
+			if effAt > 0 {
+				ticks := uint64(math.Round(effAt.Seconds() * float64(scale)))
+				start = &ticks
+			}
 		}
 		clock.wall = wall
 		tfdt, known := muxl.FirstTFDT(ev.Tracks[tid])
@@ -321,6 +340,11 @@ func (b *metafileBuilder) place(ev *muxl.MuxlEvent, ids []string, refID string, 
 		put(refID, b.referenceScale != 0 && b.referenceScale != refScale)
 		b.referenceScale = refScale
 		at = captionTicks(b.clock(refID).start, refScale)
+		if b.timelineByWall != nil && wall > 0 {
+			if _, exists := b.timelineByWall[wall]; !exists {
+				b.timelineByWall[wall] = at
+			}
+		}
 		b.end = captionTicks(b.clock(refID).start+ev.Durations[refID], refScale)
 	}
 	for _, tid := range ids {
@@ -407,6 +431,11 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		var captionOffset time.Duration
 		if scale != 0 {
 			captionOffset = captionTicks(b.clock(refID).start, scale)
+			if referenceKnown && b.refClockByWall != nil && wall > 0 {
+				if _, exists := b.refClockByWall[wall]; !exists {
+					b.refClockByWall[wall] = captionRefClock{ticks: refTicks, scale: scale, offset: captionOffset}
+				}
+			}
 		}
 		for _, tid := range ids {
 			chunk := ev.Tracks[tid]
@@ -438,12 +467,23 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			if config, ok := b.textConfigs[tid]; ok {
 				entry.CaptionLanguage = config.Language
 				entry.CaptionLabel = config.Label
-				if !referenceKnown || scale == 0 {
+				cRefTicks, cRefScale, cOffset, cOK := refTicks, scale, captionOffset, referenceKnown && scale != 0
+				if !cOK && b.refClockByWall != nil && wall > 0 {
+					if shared, ok := b.refClockByWall[wall]; ok && shared.scale != 0 {
+						cRefTicks, cRefScale, cOffset, cOK = shared.ticks, shared.scale, shared.offset, true
+					}
+				}
+				if !cOK {
+					if ts := catalogTimescale(b.catalog, tid); known && ts != 0 {
+						cRefTicks, cRefScale, cOffset, cOK = tfdt, ts, captionTicks(b.clock(tid).start, ts), true
+					}
+				}
+				if !cOK {
 					return fmt.Errorf("caption reference AV clock missing")
 				}
-				entry.CaptionReferenceTicks = refTicks
-				entry.CaptionReferenceScale = scale
-				entry.CaptionOffsetNanos = int64(captionOffset)
+				entry.CaptionReferenceTicks = cRefTicks
+				entry.CaptionReferenceScale = cRefScale
+				entry.CaptionOffsetNanos = int64(cOffset)
 			}
 			b.trackSegments[tid] = append(b.trackSegments[tid], entry)
 		}

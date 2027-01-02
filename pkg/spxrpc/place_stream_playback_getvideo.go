@@ -138,9 +138,11 @@ func (s *Server) gateVideoBlobFor(ctx context.Context, requestDID string, cids .
 
 		// Cryptographic S2PA provenance wins when present: ban on the verified creator,
 		// so a banned third party pointing a spoofed track record at cid cannot poison it.
+		var meta *vod.Metafile
 		var sourceDID string
 		if s.playbackStore != nil {
-			meta, err := s.cachedMetafile(ctx, []string{cid})
+			var err error
+			meta, err = s.cachedMetafile(ctx, []string{cid})
 			if err != nil {
 				var he *echo.HTTPError
 				if !errors.As(err, &he) || he.Code != http.StatusNotFound {
@@ -162,24 +164,35 @@ func (s *Server) gateVideoBlobFor(ctx context.Context, requestDID string, cids .
 			continue
 		}
 
-		// Unsigned or ephemeral-key blobs have no verifiable S2PA account DID:
-		// block if the requested owner's track is banned, or if every indexed track
-		// claiming this blob belongs to a banned account.
-		allBanned := true
+		// Ephemeral-key VOD uploads carry SourceDID in the ingest-written metafile
+		// even without a registered place.stream.key. Enforce bans on that uploader
+		// DID (and the requested DID) so an unrelated non-banned track claim cannot
+		// bypass the uploader's ban, nor can a banned third party poison an upload.
+		if meta != nil && meta.SourceDID != "" {
+			if banned, err := s.accountBanned(meta.SourceDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+			if requestDID != "" && requestDID != meta.SourceDID {
+				if banned, err := s.accountBanned(requestDID); err != nil {
+					return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+				} else if banned {
+					return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+				}
+			}
+			continue
+		}
+
+		// Unsigned blobs with no ingest provenance fail closed if any claiming track is banned.
 		for _, t := range tracks {
 			banned, err := s.accountBanned(t.RepoDID)
 			if err != nil {
 				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 			}
-			if banned && requestDID != "" && t.RepoDID == requestDID {
+			if banned {
 				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 			}
-			if !banned {
-				allBanned = false
-			}
-		}
-		if allBanned {
-			return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 		}
 	}
 	return nil

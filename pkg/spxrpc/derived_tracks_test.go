@@ -388,10 +388,81 @@ func TestGateVideoBlobSpoofHardening(t *testing.T) {
 	banAccount(t, m, mallory)
 	require.NoError(t, s.gateVideoBlobFor(ctx, alice, blobCID))
 
-	// Ban Alice: Alice's blob is now blocked!
+	// Ban Alice: Alice's blob is now blocked — even when an unbanned bystander
+	// publishes a spoofed track claiming Alice's ephemeral-key VOD blob and
+	// requests it under their own DID.
 	banAccount(t, m, alice)
-	err = s.gateVideoBlobFor(ctx, alice, blobCID)
-	var he *echo.HTTPError
-	require.ErrorAs(t, err, &he)
-	require.Equal(t, http.StatusForbidden, he.Code)
+	bystander := "did:plc:bystander"
+	upsertMuxlTrack(t, m, "at://"+bystander+"/ing.dasl.muxl.track/spoof2", ingdasl.MuxlTrack{
+		LexiconTypeID: constants.MUXL_TRACK,
+		Content:       ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: blobCID, Size: 100}},
+		Media:         ingdasl.MuxlTrack_Media{MuxlTrack_Video: &ingdasl.MuxlTrack_Video{Codec: "avc1.640028", CodedWidth: 640, CodedHeight: 360}},
+		CreatedAt:     "2026-12-22T03:00:02.000Z",
+	})
+	putMetafile(t, store, blobCID, vod.Metafile{
+		BlobCID:          blobCID,
+		BlobSize:         100,
+		SourceDID:        alice,
+		SourceSigningKey: "did:key:zEphemeralUnregisteredUploadKey",
+		Tracks: map[string]vod.MetafileTrack{
+			"1": {Type: "video", Codec: "avc1.640028", Timescale: 90000, BlobCID: blobCID, BlobSize: 100},
+		},
+	})
+	for _, reqDID := range []string{alice, bystander, ""} {
+		err = s.gateVideoBlobFor(ctx, reqDID, blobCID)
+		var he *echo.HTTPError
+		require.ErrorAs(t, err, &he)
+		require.Equal(t, http.StatusForbidden, he.Code)
+	}
+}
+
+func TestDerivedTracksKeepLocalFallbackWhenHigherRankRemoteUnplayable(t *testing.T) {
+	ctx := context.Background()
+	m := newTestModel(t)
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	cli := &config.CLI{
+		ServerHost:        "station.example",
+		BroadcasterHost:   "station.example",
+		PullDerivedTracks: false,
+	}
+	s := &Server{cli: cli, model: m, playbackStore: store}
+
+	creator := "did:plc:creator"
+	srcCID := "bafkrsrc"
+	remoteOwnerCID := "bafkrremoteowner720"
+	localStationCID := "bafkrlocalstation720"
+
+	putMetafile(t, store, srcCID, vod.Metafile{
+		BlobCID:   srcCID,
+		BlobSize:  1000,
+		SourceDID: creator,
+		Tracks:    map[string]vod.MetafileTrack{"1": {Type: "video", Codec: "avc1.640028", Width: 1920, Height: 1080, Timescale: 90000, BlobCID: srcCID, BlobSize: 1000}},
+	})
+	putMetafile(t, store, localStationCID, vod.Metafile{
+		BlobCID:   localStationCID,
+		BlobSize:  500,
+		SourceDID: creator,
+		Tracks:    map[string]vod.MetafileTrack{"100": {Type: "video", Codec: "av01.0.05M.08", Width: 1280, Height: 720, Timescale: 90000, BlobCID: localStationCID, BlobSize: 500}},
+	})
+
+	// Owner's remote 720p AV1 (rank 0, not stored locally) + station's local 720p AV1 (rank 1, local).
+	upsertMuxlTrack(t, m, "at://"+creator+"/ing.dasl.muxl.track/r0", ingdasl.MuxlTrack{
+		LexiconTypeID: constants.MUXL_TRACK,
+		Content:       ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: remoteOwnerCID, Size: 500}},
+		DerivedFrom:   []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: &ingdasl.MuxlTrack_TrackSource{Cid: srcCID}}},
+		Media:         ingdasl.MuxlTrack_Media{MuxlTrack_Video: &ingdasl.MuxlTrack_Video{Codec: "av01.0.05M.08", CodedWidth: 1280, CodedHeight: 720}},
+		CreatedAt:     "2026-12-22T03:00:00.000Z",
+	})
+	upsertMuxlTrack(t, m, "at://did:web:station.example/ing.dasl.muxl.track/r1", ingdasl.MuxlTrack{
+		LexiconTypeID: constants.MUXL_TRACK,
+		Content:       ingdasl.MuxlTrack_Content{MuxlTrack_BdaslContent: &ingdasl.MuxlTrack_BdaslContent{Cid: localStationCID, Size: 500}},
+		DerivedFrom:   []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: &ingdasl.MuxlTrack_TrackSource{Cid: srcCID}}},
+		Media:         ingdasl.MuxlTrack_Media{MuxlTrack_Video: &ingdasl.MuxlTrack_Video{Codec: "av01.0.05M.08", CodedWidth: 1280, CodedHeight: 720}},
+		CreatedAt:     "2026-12-22T03:00:01.000Z",
+	})
+
+	// Local station rendition must remain playable even when higher-ranked remote is unavailable.
+	got := s.discoverDerivedBlobs(ctx, creator, &resolvedVideo{blobs: []string{srcCID}}, nil)
+	require.Equal(t, []string{localStationCID}, got)
 }

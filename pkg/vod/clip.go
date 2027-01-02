@@ -65,14 +65,29 @@ type SegmentBuffer interface {
 func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, buf SegmentBuffer, did string, from, to time.Time, moderation bool) (*Clip, error) {
 	fromMs, toMs := from.UnixMilli(), to.UnixMilli()
 	buffered := buf.BufferedSegments(did)
+	bufferedAt := make(map[int64]bool, len(buffered))
+	for _, seg := range buffered {
+		ms := seg.Start.UnixMilli()
+		if ms >= fromMs && ms <= toMs && (seg.Published || moderation) {
+			bufferedAt[ms] = true
+		}
+	}
 	c := &Clip{store: store}
 	recorded := map[int64]bool{}
 	if state != nil && store != nil {
 		// Open objects first: one that completes after this check is then
 		// in the completed listing below, rather than missed by both.
-		if !moderation {
-			if err := checkOpenRecording(ctx, state, did, fromMs, toMs, buffered); err != nil {
-				return nil, err
+		var openFromMs int64
+		open, err := state.EarliestOpenSourceS3Segment(ctx, did, time.Now().Add(-s3.MaxOpenObjectAge))
+		if err != nil {
+			return nil, fmt.Errorf("find open recording: %w", err)
+		}
+		if open != nil && open.StartedAt.UnixMilli() <= toMs {
+			openFromMs = open.StartedAt.UnixMilli()
+			if !moderation {
+				if err := verifyOpenBuffer(openFromMs, fromMs, toMs, buffered); err != nil {
+					return nil, err
+				}
 			}
 		}
 		objs, err := state.ListS3SegmentsInRange(ctx, did, from, to)
@@ -88,6 +103,13 @@ func FindClip(ctx context.Context, state *statedb.StatefulDB, store blob.Store, 
 			var off int64
 			for _, seg := range obj.Segments {
 				if seg.StartMs >= fromMs && seg.StartMs <= toMs {
+					// While any sibling source track object is still open at or
+					// before seg.StartMs, prefer the complete multi-track
+					// buffered segment so a closed track never shadows an open one.
+					if openFromMs > 0 && seg.StartMs >= openFromMs && bufferedAt[seg.StartMs] {
+						off += seg.Size
+						continue
+					}
 					c.parts = append(c.parts, clipPart{startMs: seg.StartMs, trackID: obj.TrackID, key: obj.Key, off: off, size: seg.Size})
 					recorded[seg.StartMs] = true
 				}
@@ -251,15 +273,8 @@ func (c *Clip) SliceParts(firstIdx, count int) (*Clip, error) {
 // memory until the object completes (see MediaManager.RetainSegments). So the
 // buffer covers the range if it reaches back to the object's first segment or
 // the range's start, and every segment from there on is local.
-func checkOpenRecording(ctx context.Context, state *statedb.StatefulDB, did string, fromMs, toMs int64, buffered []media.BufferedSegment) error {
-	open, err := state.LatestOpenS3Segment(ctx, did, time.Now().Add(-s3.MaxOpenObjectAge))
-	if err != nil {
-		return fmt.Errorf("find open recording: %w", err)
-	}
-	if open == nil || open.StartedAt.UnixMilli() > toMs {
-		return nil
-	}
-	need := max(open.StartedAt.UnixMilli(), fromMs)
+func verifyOpenBuffer(openStartMs, fromMs, toMs int64, buffered []media.BufferedSegment) error {
+	need := max(openStartMs, fromMs)
 	if len(buffered) == 0 || buffered[0].Start.UnixMilli() > need {
 		return ErrClipUnavailable
 	}

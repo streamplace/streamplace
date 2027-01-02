@@ -221,7 +221,7 @@ func (ss *StreamSession) s3InOrder(ctx context.Context, prepare func(context.Con
 	return true
 }
 
-func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNotification) {
+func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNotification) recordingMode {
 	// notif.ArchiveCopy is the bare canonical segment (with its captions laid
 	// out again for the recording, which can take seconds); it concatenates
 	// directly (the S3 uploader synthesizes one init and prepends it per object).
@@ -230,7 +230,7 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 	mode := ss.recordingMode(ctx, notif)
 	if mode == (recordingMode{}) {
 		ss.s3Cutover(ctx)
-		return
+		return recordingMode{}
 	}
 	ss.s3InOrder(ctx, notif.ArchiveCopy, func(ctx context.Context, u liveRecorder, seg []byte) error {
 		ss.setRecordingMode(ctx, u, mode)
@@ -243,19 +243,22 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 		}
 		return nil
 	})
+	return mode
 }
 
 // s3UploadRendition records transcoded video rendition tracks into their own
-// per-track recording objects without blocking source segment recording.
-func (ss *StreamSession) s3UploadRendition(ctx context.Context, addendum []byte, notif *media.NewSegmentNotification) {
-	if len(addendum) == 0 || notif == nil {
+// per-track recording objects using the source segment's original recording
+// mode so async transcodes never cross recording policy boundaries.
+func (ss *StreamSession) s3UploadRendition(ctx context.Context, addendum []byte, notif *media.NewSegmentNotification, mode recordingMode) {
+	if len(addendum) == 0 || notif == nil || mode == (recordingMode{}) {
 		return
 	}
 	uri := ss.recordingLivestreamURI(ctx, notif)
 	start := notif.Segment.StartTime
 	data := append([]byte(nil), addendum...)
 	ss.s3InOrder(ctx, nil, func(ctx context.Context, u liveRecorder, _ []byte) error {
-		if ss.recording.Load() == nil {
+		cur := ss.recording.Load()
+		if cur == nil || cur.recordingMode != mode {
 			return nil
 		}
 		if pt, ok := u.(*perTrackRecorder); ok {

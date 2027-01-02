@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -151,6 +152,17 @@ func finalizeRecordingGroups(ctx context.Context, store blob.Store, staging stri
 		return cmp.Compare(a.trackID, b.trackID)
 	})
 
+	var streamStartWallMs int64
+	for _, s := range segs {
+		for _, seg := range s.Segments {
+			if seg.StartMs > 0 && (streamStartWallMs == 0 || seg.StartMs < streamStartWallMs) {
+				streamStartWallMs = seg.StartMs
+			}
+		}
+	}
+	timelineByWall := map[int64]time.Duration{}
+	refClockByWall := map[int64]captionRefClock{}
+
 	for _, k := range keysList {
 		group := byGroup[k]
 		keys := make([]string, len(group))
@@ -165,7 +177,7 @@ func finalizeRecordingGroups(ctx context.Context, store blob.Store, staging stri
 		} else if k.trackID > 0 {
 			prefix = fmt.Sprintf("%s-t%d", staging, k.trackID)
 		}
-		tracks, err := splitRecordings(ctx, store, prefix, keys, recorded)
+		tracks, err := splitRecordingsWithTimeline(ctx, store, prefix, keys, recorded, streamStartWallMs, timelineByWall, refClockByWall)
 		if err != nil {
 			return nil, nil, fmt.Errorf("track group %d: %w", k.trackID, err)
 		}
@@ -183,20 +195,31 @@ func finalizeRecordingGroups(ctx context.Context, store blob.Store, staging stri
 // splitRecordings copies each track of the recorded objects, in order, into a
 // blob of its own.
 func splitRecordings(ctx context.Context, store blob.Store, staging string, keys []string, recorded []s3.RecordedSegment) ([]TrackBlob, error) {
+	return splitRecordingsWithTimeline(ctx, store, staging, keys, recorded, 0, nil, nil)
+}
+
+func splitRecordingsWithTimeline(ctx context.Context, store blob.Store, staging string, keys []string, recorded []s3.RecordedSegment, streamStartWallMs int64, timelineByWall map[int64]time.Duration, refClockByWall map[int64]captionRefClock) ([]TrackBlob, error) {
 	readers, closers, err := openFragmentReaders(ctx, store, keys)
 	if err != nil {
 		return nil, err
 	}
 	defer closeAll(closers)
-	return splitTracks(ctx, store, staging, io.MultiReader(readers...), recorded)
+	return splitTracksWithTimeline(ctx, store, staging, io.MultiReader(readers...), recorded, streamStartWallMs, timelineByWall, refClockByWall)
 }
 
 // splitTracks copies each track of a stream of canonical segments into a blob
 // of its own. recorded says when each segment was streamed.
 func splitTracks(ctx context.Context, store blob.Store, staging string, r io.Reader, recorded []s3.RecordedSegment) ([]TrackBlob, error) {
+	return splitTracksWithTimeline(ctx, store, staging, r, recorded, 0, nil, nil)
+}
+
+func splitTracksWithTimeline(ctx context.Context, store blob.Store, staging string, r io.Reader, recorded []s3.RecordedSegment, streamStartWallMs int64, timelineByWall map[int64]time.Duration, refClockByWall map[int64]captionRefClock) ([]TrackBlob, error) {
 	split := newTrackSplitter(ctx, store, staging)
 	defer split.Close()
 	split.meta.wallStart = recordedAt(recorded)
+	split.meta.streamStartWallMs = streamStartWallMs
+	split.meta.timelineByWall = timelineByWall
+	split.meta.refClockByWall = refClockByWall
 	if err := unwrapEach(ctx, r, split.Observe); err != nil {
 		return nil, err
 	}

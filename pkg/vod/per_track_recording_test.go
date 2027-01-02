@@ -184,16 +184,35 @@ func TestLiveTracksPerTrackObjectsGrowIndependently(t *testing.T) {
 	size1Before := meta1.BlobSize
 	size2Before := meta2.BlobSize
 
-	// Cutover 2: both tracks grow cleanly across a second cutover.
+	// Cutover 2: both tracks grow cleanly across a second cutover, and a late
+	// rendition track at track ID 100 starting 10s in preserves its 10s timeline
+	// offset without colliding with any source track.
 	addTrackObj("live-rec/1/b.m4s", 1, byTrack[1], 10)
 	addTrackObj("live-rec/2/b.m4s", 2, byTrack[2], 10)
 
+	renSeg, err := muxl.RunMuxlCanonicalize(ctx, frag, map[uint32]uint32{1: media.RenditionTrackBase})
+	require.NoError(t, err)
+	renTracks, err := media.SplitCanonicalTracks(ctx, renSeg)
+	require.NoError(t, err)
+	require.NoError(t, writeBlob(ctx, f.files, "live-rec/r100/b.m4s", renTracks[media.RenditionTrackBase]))
+	renID, err := f.r.State.RecordStartForTrack(ctx, recordedDID, "bucket", "live-rec/r100/b.m4s", "at://live", f.at(10), true, media.RenditionTrackBase, true)
+	require.NoError(t, err)
+	require.NoError(t, f.r.State.RecordComplete(ctx, renID, 1, int64(len(renTracks[media.RenditionTrackBase])), []s3.RecordedSegment{{StartMs: f.at(10).UnixMilli(), Size: int64(len(renTracks[media.RenditionTrackBase]))}}))
+	require.NoError(t, f.live.Add(ctx, renID))
+
 	rows2 := f.tracks()
-	require.Len(t, rows2, 2)
+	require.Len(t, rows2, 3)
+	require.True(t, rows2[2].IsRendition)
+	require.Equal(t, uint32(media.RenditionTrackBase), rows2[2].TrackID)
 	_, meta1After, err := f.read(rows2[0].CID)
 	require.NoError(t, err)
 	_, meta2After, err := f.read(rows2[1].CID)
 	require.NoError(t, err)
+	_, metaRen, err := f.read(rows2[2].CID)
+	require.NoError(t, err)
 	require.Greater(t, meta1After.BlobSize, size1Before)
 	require.Greater(t, meta2After.BlobSize, size2Before)
+	// Late rendition starting at t=10s must carry a non-zero StartTicks matching track 1's timeline.
+	require.NotNil(t, metaRen.Tracks["100"].Segments[0].StartTicks)
+	require.Greater(t, *metaRen.Tracks["100"].Segments[0].StartTicks, uint64(0))
 }

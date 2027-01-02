@@ -137,6 +137,22 @@ func TestGStreamerEngineVODAndLive(t *testing.T) {
 				require.Equal(t, "did:plc:creator", verified[0].Creator)
 				require.True(t, media.HasC2PAAction(verified[0].Manifest, "c2pa.transcoded"))
 			}
+
+			// Multi-codec renditions at the same size (120p AV1 + 120p H.264) collapse
+			// into one WebRTC playback packet with both codecs and one copy of audio.
+			if mode == ModeLive {
+				mm, err := media.MakeMediaManager(ctx, &config.CLI{BroadcasterHost: "node.test"}, nil, nil, nil, nil, nil)
+				require.NoError(t, err)
+				addendum := append(append([]byte(nil), gotByTrack[100]...), gotByTrack[101]...)
+				named := mm.PacketizeRenditionsNamed(ctx, canon, addendum)
+				require.Len(t, named, 1)
+				require.Equal(t, "120p", named[0].Name)
+				require.Equal(t, []uint32{100, 101}, named[0].TrackIDs)
+				require.Len(t, named[0].Packet.Video, 2)
+				require.NotEmpty(t, named[0].Packet.Audio)
+				mimes := []string{named[0].Packet.Video[0].MimeType, named[0].Packet.Video[1].MimeType}
+				require.ElementsMatch(t, []string{"video/AV1", "video/H264"}, mimes)
+			}
 		})
 	}
 }

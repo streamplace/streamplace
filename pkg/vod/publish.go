@@ -105,6 +105,9 @@ func indexPublishedTracks(ctx context.Context, state *statedb.StatefulDB, tracks
 		return
 	}
 	for _, t := range tracks {
+		if t.Reused {
+			continue
+		}
 		uri, err := syntax.ParseATURI(t.Ref.Uri)
 		if err != nil {
 			log.Warn(ctx, "putRecord returned an invalid track URI", "uri", t.Ref.Uri, "error", err)

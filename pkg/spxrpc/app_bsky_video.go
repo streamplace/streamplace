@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
@@ -241,16 +240,10 @@ func (s *Server) HandleBskyWatch(c echo.Context) error {
 		if s.playbackStore == nil {
 			return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 		}
-		blobs := make([]string, 0, len(tracks))
-		for _, t := range tracks {
-			if err := s.gateVideo(ctx, t.URI, did.String()); err != nil {
-				return err
-			}
-			if t.Blob != "" && !slices.Contains(blobs, t.Blob) {
-				blobs = append(blobs, t.Blob)
-			}
+		if err := s.gateVideo(ctx, primary.URI, did.String()); err != nil {
+			return err
 		}
-		if err := s.gateVideoBlob(ctx, blobs...); err != nil {
+		if _, _, err := s.resolvePlayable(ctx, primary.URI, did.String()); err != nil {
 			return err
 		}
 		thumb, err := vod.Thumbnail(ctx, s.playbackStore, primary.Blob)

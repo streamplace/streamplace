@@ -3,6 +3,7 @@ package spxrpc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/statedb"
+	"stream.place/streamplace/pkg/vod"
 )
 
 const (
@@ -225,4 +227,52 @@ func TestBskyWatchResolvesRepoBlob(t *testing.T) {
 	bskyLegacyTrack(t, m, legacyURI, legacyBlob)
 	putLabel(t, m, legacyURI, atproto.LabelWarn)
 	require.Equal(t, http.StatusForbidden, requireHTTPError(t, watch(url.PathEscape(testOwner), legacyBlob.Ref.String(), "playlist.m3u8")).Code)
+}
+
+func TestBareTrackEnforcesSourceClippingPolicy(t *testing.T) {
+	s, m, _, _ := newBskyTestServer(t)
+	ctx := context.Background()
+
+	// Write a metafile for testOwner's blob with clipping disabled.
+	meta := vod.Metafile{
+		BlobCID:        testContentCID,
+		BlobSize:       100,
+		SourceDID:      testOwner,
+		ClippingPolicy: constants.ClippingPolicyOff,
+		Tracks: map[string]vod.MetafileTrack{
+			"1": {
+				Type:      "video",
+				Codec:     "avc1.640028",
+				Timescale: 90000,
+				InitCID:   "bafkrinit",
+				BlobCID:   testContentCID,
+				BlobSize:  100,
+				Segments:  []vod.MetafileSegment{{Offset: 0, Size: 100, DurationTicks: 90000}},
+			},
+		},
+	}
+	metaBytes, err := json.Marshal(meta)
+	require.NoError(t, err)
+	w, err := s.playbackStore.NewWriter(ctx, vod.BlobsPrefix+testContentCID+".json", "application/json")
+	require.NoError(t, err)
+	_, err = w.Write(metaBytes)
+	require.NoError(t, err)
+	require.NoError(t, w.Complete())
+
+	// A foreign account publishing a bare track referencing testOwner's blob
+	// must be refused by the source streamer's clipping policy.
+	foreignBlob := bskyRepoBlob(t, "foreign mp4")
+	foreignURI := "at://" + testOtherUser + "/" + constants.MUXL_TRACK + "/1"
+	bskyMuxlTrack(t, m, foreignURI, testContentCID, "video", foreignBlob)
+
+	_, _, err = s.resolvePlayable(ctx, foreignURI, testOtherUser)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code)
+
+	// The owner's own bare track for the same blob is allowed.
+	ownerBlob := bskyRepoBlob(t, "owner mp4")
+	ownerURI := "at://" + testOwner + "/" + constants.MUXL_TRACK + "/1"
+	bskyMuxlTrack(t, m, ownerURI, testContentCID, "video", ownerBlob)
+
+	_, _, err = s.resolvePlayable(ctx, ownerURI, testOwner)
+	require.NoError(t, err)
 }

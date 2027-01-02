@@ -147,6 +147,16 @@ func isForeign(owner string, rec *placestream.Video) bool {
 // media when that streamer's clipping policy doesn't let them, wherever the
 // record was written.
 func (s *Server) gateClipPolicy(ctx context.Context, uri, owner string, resolved *resolvedVideo, meta *vod.Metafile) error {
+	if syntax.ATURI(uri).Collection().String() != videoCollection {
+		streamer, policy := s.effectiveVideoRangeClippingPolicy(ctx, owner, nil, meta, nil, nil, true)
+		if streamer == owner {
+			return nil
+		}
+		if ref := referenceMetafileTrack(meta); ref != nil && trackMS(ref) > maxTracksClipMS {
+			return echo.NewHTTPError(http.StatusForbidden, "ClippingRestricted")
+		}
+		return s.checkClipAllowed(ctx, owner, streamer, policy)
+	}
 	rec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
 		return err

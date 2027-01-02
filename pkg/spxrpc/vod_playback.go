@@ -119,9 +119,6 @@ func (s *Server) resolvePlayable(ctx context.Context, uri, did string) (*resolve
 	if err != nil {
 		return nil, nil, err
 	}
-	if syntax.ATURI(uri).Collection().String() != videoCollection {
-		return resolved, meta, nil
-	}
 	return resolved, meta, s.gateClipPolicy(ctx, uri, did, resolved, meta)
 }
 

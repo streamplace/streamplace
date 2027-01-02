@@ -204,6 +204,7 @@ type PublishedTrack struct {
 	Ref    comatproto.RepoStrongRef
 	Record glex.Record
 	Blob   TrackBlob // unset for a track that shares its blob
+	Reused bool      // true when an existing record was reused rather than written now
 }
 
 // errTrackScope means a session predates the ing.dasl.muxl.track scope.
@@ -259,7 +260,7 @@ func publishMuxlTracksWithRepoBlob(ctx context.Context, client XRPCClient, did, 
 		}
 		if ref, ok := published[t.CID]; ok {
 			sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
-			out = append(out, PublishedTrack{Ref: ref, Record: rec, Blob: t})
+			out = append(out, PublishedTrack{Ref: ref, Record: rec, Blob: t, Reused: true})
 			continue
 		}
 		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)

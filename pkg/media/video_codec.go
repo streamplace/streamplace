@@ -10,6 +10,7 @@ import (
 
 	"github.com/abema/go-mp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/codecs/av1"
+	"github.com/go-gst/go-gst/pkg/gst"
 	"github.com/pion/webrtc/v5"
 	"stream.place/streamplace/pkg/muxl"
 )
@@ -298,4 +299,78 @@ func av1CodecDataCaps(seq []byte) (string, error) {
 		return "", fmt.Errorf("marshal av1C: %w", err)
 	}
 	return fmt.Sprintf("%s,codec_data=(buffer)%x", VideoAV1.SampleCaps, b.Bytes()), nil
+}
+
+// AttachAV1CodecDataProbe attaches a probe on elem's src pad that defers the
+// initial caps event until the first buffer carrying an AV1 sequence header
+// OBU arrives, attaches an av1C codec_data buffer, and forwards the enriched
+// caps before mp4mux sees any buffers. Works around gstqtmux leaving bytes 2-3
+// of a synthesized av1C uninitialized when codec_data is absent.
+func AttachAV1CodecDataProbe(elem gst.Element) {
+	if elem == nil {
+		return
+	}
+	pad := elem.GetStaticPad("src")
+	if pad == nil {
+		return
+	}
+	var pendingCaps string
+	done := false
+	pad.AddProbe(gst.PadProbeTypeEventDownstream, func(_ gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		if done {
+			return gst.PadProbeRemove
+		}
+		ev := info.GetEvent()
+		if ev == nil || ev.GetType() != gst.EventCaps {
+			return gst.PadProbeOK
+		}
+		caps := ev.ParseCaps()
+		if caps == nil || caps.GetSize() == 0 {
+			return gst.PadProbeOK
+		}
+		s := caps.String()
+		if strings.Contains(s, "codec_data") {
+			done = true
+			return gst.PadProbeRemove
+		}
+		pendingCaps = s
+		return gst.PadProbeDrop
+	})
+	pad.AddProbe(gst.PadProbeTypeBuffer, func(p gst.Pad, info *gst.PadProbeInfo) gst.PadProbeReturn {
+		if done {
+			return gst.PadProbeRemove
+		}
+		buf := info.GetBuffer()
+		if buf == nil {
+			return gst.PadProbeOK
+		}
+		m, ok := buf.Map(gst.MapRead)
+		if !ok {
+			return gst.PadProbeOK
+		}
+		seq := tuSequenceHeader(m.Data())
+		m.Unmap()
+		if len(seq) == 0 {
+			return gst.PadProbeOK
+		}
+		capsStr := pendingCaps
+		if capsStr == "" {
+			if cur := p.GetCurrentCaps(); cur != nil && cur.GetSize() > 0 {
+				capsStr = cur.String()
+			}
+		}
+		done = true
+		if capsStr != "" {
+			if av1C, err := AV1CodecConfig(seq); err == nil {
+				var b bytes.Buffer
+				if _, err := mp4.Marshal(&b, av1C, mp4.Context{}); err == nil {
+					capsStr = fmt.Sprintf("%s,codec_data=(buffer)%x", capsStr, b.Bytes())
+				}
+			}
+			if updated := gst.CapsFromString(capsStr); updated != nil {
+				p.PushEvent(gst.NewEventCaps(updated))
+			}
+		}
+		return gst.PadProbeRemove
+	})
 }

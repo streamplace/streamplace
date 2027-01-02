@@ -21,6 +21,7 @@ import (
 	"stream.place/streamplace/pkg/acme"
 	"stream.place/streamplace/pkg/branding"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -56,6 +57,7 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/storage"
 	"stream.place/streamplace/pkg/stt"
+	"stream.place/streamplace/pkg/transcode"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
 	"stream.place/streamplace/pkg/vod"
@@ -657,6 +659,50 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			return fmt.Errorf("vod-storyboard: no VOD store configured")
 		}
 		return vod.GenerateStoryboard(ctx, vodStore, cid)
+	})
+	newLocalEngine := func(mode transcode.Mode) (transcode.Engine, error) {
+		signer, err := transcode.StationSigner(cli)
+		if err != nil {
+			return nil, err
+		}
+		// Livepeer only handles live muxed H.264+audio; VOD auto-selects GStreamer.
+		if cli.TranscodeBackend == "livepeer" || (mode == transcode.ModeLive && cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "") {
+			return transcode.NewLivepeerEngine(cli, signer), nil
+		}
+		return transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency), nil
+	}
+	if cli.TranscodeLive {
+		eng, err := newLocalEngine(transcode.ModeLive)
+		if err != nil {
+			log.Warn(ctx, "live transcoding enabled but engine unavailable", "error", err)
+		} else {
+			d.SetTranscodeEngine(eng)
+		}
+	}
+	var vodTranscodeMu sync.Mutex
+	var vodTranscodeEngine transcode.Engine
+	state.SetVODTranscoder(func(ctx context.Context, t statedb.VODTranscodeTask) error {
+		if vodStore == nil {
+			return fmt.Errorf("vod-transcode: no VOD store configured")
+		}
+		vodTranscodeMu.Lock()
+		eng := vodTranscodeEngine
+		if eng == nil {
+			var err error
+			eng, err = newLocalEngine(transcode.ModeVOD)
+			if err != nil {
+				vodTranscodeMu.Unlock()
+				return fmt.Errorf("vod-transcode: init engine: %w", err)
+			}
+			vodTranscodeEngine = eng
+		}
+		vodTranscodeMu.Unlock()
+		_, err := transcode.TranscodeVODTrack(ctx, cli, state, vodStore, eng, transcode.VODTranscodeInput{
+			SourceCID: t.SourceCID,
+			SourceURI: t.SourceURI,
+			SourceDID: t.SourceDID,
+		})
+		return err
 	})
 	// View-count aggregator runs the log → record pipeline for one
 	// window. Same function-pointer pattern as the VOD processor so

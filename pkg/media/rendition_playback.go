@@ -37,9 +37,9 @@ func sourceOpus(ctx context.Context, seg []byte) (uint64, map[string][]byte, boo
 		return 0, nil, false
 	}
 	// The renditions are transcoded from, and retimed onto, the source's
-	// first H.264 track.
+	// primary video track (lowest track ID, whether H.264, AV1, etc.).
 	var videoID string
-	if v, _, ok := pickVideoTrack(cat, onlyH264); ok {
+	if v, _, ok := pickVideoTrack(cat, nil); ok {
 		videoID = strconv.FormatUint(uint64(v.TrackID()), 10)
 	}
 	all := audioTracks(cat)
@@ -140,9 +140,31 @@ func (mm *MediaManager) PublishRenditionsForPlayback(ctx context.Context, did st
 		return ErrAudioSourceMissing
 	}
 	for _, p := range packets {
-		mm.bus.PublishSegment(ctx, did, p.name, &bus.Seg{PacketizedData: p.packet, Published: published})
+		mm.bus.PublishSegment(ctx, did, p.Name, &bus.Seg{PacketizedData: p.Packet, Published: published})
 	}
 	return nil
+}
+
+// RenditionPacket is one playback quality of an addendum, packetized under its
+// dimension-based playback name (e.g. "720p", "360p"). When an addendum carries
+// multiple codecs at the same dimensions (e.g. 720p AV1 + 720p H.264), their
+// video tracks are combined into a single Packet with one copy of audio.
+type RenditionPacket struct {
+	TrackID  uint32
+	TrackIDs []uint32
+	Name     string
+	Packet   *bus.PacketizedSegment
+}
+
+// PacketizeRenditionsNamed packetizes each rendition quality of an addendum this
+// node minted from source, paired with source's own Opus tracks, preserving each
+// quality's dimension-based playback name.
+func (mm *MediaManager) PacketizeRenditionsNamed(ctx context.Context, source, addendum []byte) []RenditionPacket {
+	_, opus, ok := sourceOpus(ctx, source)
+	if !ok {
+		return nil
+	}
+	return mm.renditionPackets(ctx, addendum, func(uint64) map[string][]byte { return opus })
 }
 
 // PacketizeRenditions packetizes each rendition of an addendum this node
@@ -151,28 +173,23 @@ func (mm *MediaManager) PublishRenditionsForPlayback(ctx context.Context, did st
 // track id (see RenditionTrackID); a rendition that can't be paired is
 // missing from it.
 func (mm *MediaManager) PacketizeRenditions(ctx context.Context, source, addendum []byte) map[uint32]*bus.PacketizedSegment {
-	_, opus, ok := sourceOpus(ctx, source)
-	if !ok {
+	packets := mm.PacketizeRenditionsNamed(ctx, source, addendum)
+	if len(packets) == 0 {
 		return nil
 	}
-	out := map[uint32]*bus.PacketizedSegment{}
-	for _, p := range mm.renditionPackets(ctx, addendum, func(uint64) map[string][]byte { return opus }) {
-		out[p.trackID] = p.packet
+	out := make(map[uint32]*bus.PacketizedSegment, len(packets))
+	for _, p := range packets {
+		for _, tid := range p.TrackIDs {
+			out[tid] = p.Packet
+		}
 	}
 	return out
 }
 
-// renditionPacket is one rendition track of an addendum, packetized.
-type renditionPacket struct {
-	trackID uint32
-	name    string // from its coded size, as live HLS names it
-	packet  *bus.PacketizedSegment
-}
-
-// renditionPackets packetizes each rendition track in an addendum together
-// with the source Opus tracks opusAt returns for its first decode time, in
-// track-id order.
-func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, opusAt func(tfdt uint64) map[string][]byte) []renditionPacket {
+// renditionPackets groups rendition tracks in an addendum by playback name
+// (combining multiple codecs at the same dimensions into one packet with a
+// single copy of source Opus audio) and packetizes each group concurrently.
+func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, opusAt func(tfdt uint64) map[string][]byte) []RenditionPacket {
 	if len(addendum) == 0 {
 		return nil
 	}
@@ -185,12 +202,15 @@ func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, o
 	if cat == nil || cat.Video == nil || tracks == nil {
 		return nil
 	}
-	// One Packetize per rendition, concurrently: each builds and drains its
-	// own pipeline, and a quality publishes only once all are ready.
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	var packets []renditionPacket
-	for _, v := range cat.Video.Renditions {
+
+	type qualityGroup struct {
+		name     string
+		trackIDs []uint32
+		m4s      map[string][]byte
+	}
+	groupsByName := map[string]*qualityGroup{}
+	var groups []*qualityGroup
+	for _, v := range videoTracks(cat) {
 		id := strconv.FormatUint(uint64(v.TrackID()), 10)
 		video := tracks[id]
 		if v.CodedHeight == 0 || len(video) == 0 {
@@ -206,25 +226,42 @@ func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, o
 			continue
 		}
 		name := RenditionName(v.CodedWidth, v.CodedHeight)
-		// The rendition's video plus the source's Opus tracks, in track-id
-		// order, is a bare canonical segment, which Packetize presents and
-		// selects from (the mix and the stems) like the source's own.
-		m4s := map[string][]byte{id: video}
-		for key, track := range opus {
-			m4s[key] = track
+		g := groupsByName[name]
+		if g == nil {
+			m4s := make(map[string][]byte, len(opus)+2)
+			for key, track := range opus {
+				m4s[key] = track
+			}
+			g = &qualityGroup{name: name, m4s: m4s}
+			groupsByName[name] = g
+			groups = append(groups, g)
 		}
+		g.trackIDs = append(g.trackIDs, v.TrackID())
+		g.m4s[id] = video
+	}
+
+	// One Packetize per playback name, concurrently.
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	var packets []RenditionPacket
+	for _, g := range groups {
 		wg.Go(func() {
-			packet, err := Packetize(ctx, mm.cli, &bus.Seg{Muxl: concatTracksByID(m4s)})
+			packet, err := Packetize(ctx, mm.cli, &bus.Seg{Muxl: concatTracksByID(g.m4s)})
 			if err != nil {
-				log.Warn(ctx, "rendition playback: could not packetize rendition", "rendition", name, "error", err)
+				log.Warn(ctx, "rendition playback: could not packetize rendition", "rendition", g.name, "error", err)
 				return
 			}
 			mu.Lock()
-			packets = append(packets, renditionPacket{trackID: v.TrackID(), name: name, packet: packet})
+			packets = append(packets, RenditionPacket{
+				TrackID:  g.trackIDs[0],
+				TrackIDs: g.trackIDs,
+				Name:     g.name,
+				Packet:   packet,
+			})
 			mu.Unlock()
 		})
 	}
 	wg.Wait()
-	sort.Slice(packets, func(i, j int) bool { return packets[i].trackID < packets[j].trackID })
+	sort.Slice(packets, func(i, j int) bool { return packets[i].TrackID < packets[j].TrackID })
 	return packets
 }

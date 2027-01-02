@@ -68,6 +68,9 @@ type StatefulDB struct {
 	// storyboardGenerator renders VOD seek-preview storyboards
 	// (SetStoryboardGenerator).
 	storyboardGenerator StoryboardGenerator
+	// vodTranscoder produces station-owned derived renditions for VOD blobs
+	// (SetVODTranscoder).
+	vodTranscoder VODTranscoder
 }
 
 // list tables here so we can migrate them

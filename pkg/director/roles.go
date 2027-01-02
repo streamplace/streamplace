@@ -85,7 +85,7 @@ func (ss *StreamSession) startOriginRoles(repoDID string) {
 				stop:  func() { ss.s3Close(ctx) },
 			})
 		}
-		if ss.cli.LivepeerGatewayURL != "" {
+		if ss.transcodeEngine != nil || ss.cli.LivepeerGatewayURL != "" {
 			ss.contend(ctx, repoDID, role{
 				name: roleTranscode,
 				start: func(rctx context.Context) error {

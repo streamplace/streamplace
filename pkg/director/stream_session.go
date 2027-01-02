@@ -41,6 +41,7 @@ import (
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/thumbnail"
+	"stream.place/streamplace/pkg/transcode"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -107,7 +108,10 @@ type StreamSession struct {
 	// role, nil otherwise. Transcodes run under it, so a node that loses
 	// the role drops the ones in flight rather than pay for them alongside
 	// the new holder.
-	transcoding atomic.Pointer[context.Context]
+	transcoding     atomic.Pointer[context.Context]
+	transcodeEngine transcode.Engine
+	transcodeSeq    atomic.Uint64
+	transcodeBusy   atomic.Bool
 }
 
 // bitrateMargin is the wiggle room over the configured maximum before a stream
@@ -911,6 +915,9 @@ func (ss *StreamSession) doUpdateViewCount(ctx context.Context, repoDID string) 
 }
 
 func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segment, notif *media.NewSegmentNotification, tn *turn, recMode recordingMode) error {
+	if ss.transcodeEngine != nil {
+		return ss.transcodeWithEngine(ctx, spseg, notif, tn, recMode)
+	}
 	// Released on every exit: a segment that is skipped or fails must not
 	// hold the ones behind it.
 	defer tn.release()
@@ -1059,6 +1066,91 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 		}
 		log.Debug(ctx, "publishing segment", "rendition", rs[i])
 		ss.bus.PublishSegment(ctx, spseg.Creator, rs[i].Name, seg)
+	}
+	return nil
+}
+
+// transcodeWithEngine runs one live segment through the unified transcode.Engine
+// using the runtime transcodeLadder branding key and distributes the signed
+// canonical rendition addendum to live HLS, per-track recording, syndication,
+// and WebRTC playback.
+func (ss *StreamSession) transcodeWithEngine(ctx context.Context, spseg *placestream.Segment, notif *media.NewSegmentNotification, tn *turn, recMode recordingMode) error {
+	defer tn.release()
+	if len(notif.Muxl) == 0 || len(spseg.Video) == 0 {
+		return nil
+	}
+	// Run at most one live encode pipeline per stream so slow software encoding
+	// sheds load instead of piling up concurrent pipelines and latency.
+	if !ss.transcodeBusy.CompareAndSwap(false, true) {
+		log.Debug(ctx, "transcode: skipping live segment while previous encode is still running")
+		return nil
+	}
+	defer ss.transcodeBusy.Store(false)
+
+	v := spseg.Video[0]
+	ladder := transcode.ResolveLadderForEngine(ss.statefulDB, ss.cli.BroadcasterDID(), ss.cli.TranscodeRenditions, ss.transcodeEngine)
+	targets := transcode.TargetsForSource(ladder, int(v.Width), int(v.Height), v.Codec)
+	if len(targets) == 0 {
+		return nil
+	}
+
+	spmetrics.TranscodeAttemptsTotal.Inc()
+	seq := ss.transcodeSeq.Add(1) - 1
+	spec := transcode.JobSpec{
+		JobID:     fmt.Sprintf("live-%s-%d", spseg.Creator, seq),
+		Mode:      transcode.ModeLive,
+		SourceDID: spseg.Creator,
+		Targets:   targets,
+	}
+
+	inCh := make(chan transcode.Segment, 1)
+	inCh <- transcode.Segment{TrackID: 1, Seq: seq, Data: notif.Muxl}
+	close(inCh)
+
+	outCh := make(chan transcode.Segment, len(targets))
+	errCh := make(chan error, 1)
+	go func() {
+		defer close(outCh)
+		errCh <- ss.transcodeEngine.Transcode(ctx, spec, inCh, outCh)
+	}()
+
+	var addendum []byte
+	for seg := range outCh {
+		addendum = append(addendum, seg.Data...)
+	}
+	if err := <-errCh; err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		spmetrics.TranscodeErrorsTotal.Inc()
+		return err
+	}
+	if len(addendum) == 0 {
+		return nil
+	}
+	spmetrics.TranscodeSuccessesTotal.Inc()
+
+	paired := ss.mm.PacketizeRenditionsNamed(ctx, notif.Muxl, addendum)
+	if !tn.wait(ctx) || ctx.Err() != nil {
+		log.Warn(ctx, "rendition abandoned, not published", "rendition", "all", "roleLost", ctx.Err() != nil)
+		return nil
+	}
+	ss.mm.FeedLiveRenditions(context.WithoutCancel(ctx), spseg.Creator, addendum, notif.Metadata.StartTime.Time(), notif.Metadata.Published)
+	if notif.Metadata.Published {
+		ss.s3UploadRendition(ctx, addendum, notif, recMode)
+	}
+	ss.bus.PublishSegment(ctx, spseg.Creator, media.RenditionsChannel, &bus.Seg{
+		Muxl:      addendum,
+		Published: notif.Metadata.Published,
+	})
+	for _, p := range paired {
+		if p.Name == "" || p.Packet == nil {
+			continue
+		}
+		ss.bus.PublishSegment(ctx, spseg.Creator, p.Name, &bus.Seg{
+			PacketizedData: p.Packet,
+			Published:      notif.Metadata.Published,
+		})
 	}
 	return nil
 }

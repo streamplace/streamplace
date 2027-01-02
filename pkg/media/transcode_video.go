@@ -69,6 +69,43 @@ const RenditionTrackBase = 100
 // minted under.
 func RenditionTrackID(i int) uint32 { return RenditionTrackBase + uint32(i) }
 
+// TranscodeSigner returns this node's S2PA signing certificate and key PEM for
+// signing transcoded outputs.
+func (mm *MediaManager) TranscodeSigner() (certPEM, keyPEM []byte, err error) {
+	return mm.transcodeSigner()
+}
+
+// RetimeAndSignCanonicalTrack aligns encodedMP4's video track to sourceVideo's
+// timeline, remaps its track ID to targetID, and S2PA-signs each canonical GoP
+// as a c2pa.transcoded derivative referencing sourceVideo as ingredient.
+func RetimeAndSignCanonicalTrack(ctx context.Context, sourceVideo []byte, srcTimescale uint32, encodedMP4 []byte, targetID uint32, creatorDID string, certPEM, keyPEM []byte) ([]byte, error) {
+	pieces, renTimescale, err := canonicalizeSingleTrack(ctx, encodedMP4, targetID, true)
+	if err != nil {
+		return nil, err
+	}
+	if delta, ok := retimeDelta(sourceVideo, srcTimescale, pieces[0], renTimescale); ok {
+		for j := range pieces {
+			pieces[j] = shiftTfdt(pieces[j], delta)
+		}
+	}
+	manifest := transcodeManifestFor(creatorDID, "transcoded video")
+	var out []byte
+	for _, piece := range pieces {
+		signed, err := muxl.RunMuxlSignTranscode(ctx, muxl.TranscodeInput{
+			Output:   piece,
+			Source:   sourceVideo,
+			CertPEM:  certPEM,
+			KeyPEM:   keyPEM,
+			Manifest: manifest,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("sign transcoded track %d: %w", targetID, err)
+		}
+		out = append(out, signed...)
+	}
+	return out, nil
+}
+
 // MintVideoRenditions signs the transcoded renditions of srcSeg (a bare
 // canonical segment, as distributed) into one addendum of canonical video
 // tracks. rs is in ladder order; a rendition that can't be minted is

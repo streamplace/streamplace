@@ -94,6 +94,8 @@ func TestTranscoderHTTPHandlerIsolation(t *testing.T) {
 	}, originURI))
 
 	cli.TranscodeAutonomous = true
+	// Split ServerHost vs BroadcasterHost: sync must still serve ServerRepo, not uninitialized LexiconRepo.
+	cli.BroadcasterHost = "broadcaster.example"
 	ah := NewTranscoderHTTPHandler(cli, TranscoderHTTPDeps{
 		Model:         mod,
 		StatefulDB:    state,
@@ -116,6 +118,12 @@ func TestTranscoderHTTPHandlerIsolation(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, rPlaylist.Code)
 
 	rSync := httptest.NewRecorder()
-	ah.ServeHTTP(rSync, httptest.NewRequest(http.MethodGet, "/xrpc/com.atproto.sync.getLatestCommit?did="+cli.ServerDID(), nil))
+	reqSync := httptest.NewRequest(http.MethodGet, "https://worker.example/xrpc/com.atproto.sync.getLatestCommit?did="+cli.ServerDID(), nil)
+	ah.ServeHTTP(rSync, reqSync)
 	require.Equal(t, http.StatusOK, rSync.Code)
+
+	// subscribeRepos is mounted (returns 400 WebSocket upgrade required on plain GET, not 404).
+	rSub := httptest.NewRecorder()
+	ah.ServeHTTP(rSub, httptest.NewRequest(http.MethodGet, "https://worker.example/xrpc/com.atproto.sync.subscribeRepos", nil))
+	require.NotEqual(t, http.StatusNotFound, rSub.Code)
 }

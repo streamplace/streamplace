@@ -50,8 +50,17 @@ var serverRepoSigner func(ctx context.Context, did string, sb []byte) ([]byte, e
 // behind its did:web identity — captured by MakeServerRepo. Nil until then.
 var serverRepoPriv *atcrypto.PrivateKeyK256
 
+// ServerPrivateKey returns this node's secp256k1 server-repo private key
+// matching cli.ServerDID() (published at /.well-known/did.json on ServerHost).
+func ServerPrivateKey() (*atcrypto.PrivateKeyK256, error) {
+	if serverRepoPriv == nil {
+		return nil, fmt.Errorf("server key not initialized")
+	}
+	return serverRepoPriv, nil
+}
+
 // StationPrivateKey returns the secp256k1 private key published under the
-// station's DID, used for S2PA transcode signing and service-auth JWTs.
+// station's DID, used for S2PA transcode signing.
 func StationPrivateKey(cli *config.CLI) (*atcrypto.PrivateKeyK256, error) {
 	priv := lexiconRepoPriv
 	if cli != nil && (cli.ServerHost == cli.BroadcasterHost || priv == nil) {

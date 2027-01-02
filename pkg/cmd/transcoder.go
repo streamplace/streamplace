@@ -98,13 +98,16 @@ func NewTranscoderHTTPHandler(cli *config.CLI, deps TranscoderHTTPDeps) http.Han
 	mux.HandleFunc("GET /xrpc/_health", health)
 
 	if cli.TranscodeAutonomous && deps.Model != nil {
-		// Autonomous third-party transcoders expose ONLY repo sync (so relays/peers
-		// crawl their ing.dasl.muxl.track & media.origin records) and raw blob egress
-		// for blobs they themselves originated — never HLS playlists or web UI.
+		// Autonomous third-party transcoders expose ONLY server-repo sync (so relays/peers
+		// crawl and subscribe to their ing.dasl.muxl.track & media.origin records) and raw
+		// blob egress for blobs they themselves originated — never HLS playlists or web UI.
 		e := echo.New()
 		e.HideBanner = true
 		e.HidePort = true
-		if srv, err := spxrpc.NewServer(context.Background(), cli, deps.Model, deps.StatefulDB, nil, middleware.Middleware{}, nil, nil, nil, nil, nil, deps.PlaybackStore, nil, nil); err == nil {
+		syncCLI := *cli
+		syncCLI.BroadcasterHost = cli.ServerHost
+		if srv, err := spxrpc.NewServer(context.Background(), &syncCLI, deps.Model, deps.StatefulDB, nil, middleware.Middleware{}, nil, nil, nil, nil, nil, deps.PlaybackStore, nil, nil); err == nil {
+			e.Use(srv.ContextPreservingMiddleware())
 			for _, route := range []struct {
 				path string
 				fn   echo.HandlerFunc
@@ -114,6 +117,7 @@ func NewTranscoderHTTPHandler(cli *config.CLI, deps TranscoderHTTPDeps) http.Han
 				{"/xrpc/com.atproto.sync.getRecord", srv.HandleComAtprotoSyncGetRecord},
 				{"/xrpc/com.atproto.sync.getRepo", srv.HandleComAtprotoSyncGetRepo},
 				{"/xrpc/com.atproto.sync.listRepos", srv.HandleComAtprotoSyncListRepos},
+				{"/xrpc/com.atproto.sync.subscribeRepos", srv.HandleComAtprotoSyncSubscribeRepos},
 			} {
 				e.GET(route.path, route.fn)
 				mux.Handle("GET "+route.path, e)
@@ -188,11 +192,14 @@ func runTranscoderNode(ctx context.Context, build *config.BuildFlags, cli *confi
 	if err != nil {
 		return fmt.Errorf("transcoder station signer: %w", err)
 	}
-	var engine transcode.Engine
-	if cli.TranscodeBackend == "livepeer" || (cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "") {
-		engine = transcode.NewLivepeerEngine(cli, signer)
-	} else {
-		engine = transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency)
+	gstEngine := transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency)
+	var liveEngine, vodEngine transcode.Engine = gstEngine, gstEngine
+	if cli.TranscodeBackend == "livepeer" {
+		lp := transcode.NewLivepeerEngine(cli, signer)
+		liveEngine, vodEngine = lp, lp
+	} else if cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "" {
+		// Livepeer handles live muxed H.264+audio; VOD auto-selects GStreamer.
+		liveEngine = transcode.NewLivepeerEngine(cli, signer)
 	}
 
 	var vodStore blob.Store
@@ -260,6 +267,23 @@ func runTranscoderNode(ctx context.Context, build *config.BuildFlags, cli *confi
 		})
 	}
 
+	if cli.LivepeerGateway {
+		fd, err := cli.DataFileCreate([]string{"livepeer", "gateway", "empty"}, true)
+		if err != nil {
+			return err
+		}
+		_ = fd.Close()
+		group.Go(func() error {
+			if err := GoLivepeer(ctx, config.LivepeerFlagSet); err != nil {
+				return err
+			}
+			if ctx.Err() == nil {
+				return fmt.Errorf("livepeer exited")
+			}
+			return nil
+		})
+	}
+
 	// Bidirectional MoQ transcode listener.
 	if cli.MoqAddr != "" {
 		var tlsFiles *spmoq.TLSFiles
@@ -277,7 +301,8 @@ func runTranscoderNode(ctx context.Context, build *config.BuildFlags, cli *confi
 		if err != nil {
 			return fmt.Errorf("prepare transcoder moq TLS: %w", err)
 		}
-		moqSrv := transcode.NewMoQServer(cli, engine, dir)
+		moqSrv := transcode.NewMoQServer(cli, liveEngine, dir)
+		moqSrv.VODEngine = vodEngine
 		group.Go(func() error {
 			return moqSrv.ListenAndServe(ctx, cli.MoqAddr, tlsFiles)
 		})
@@ -286,10 +311,6 @@ func runTranscoderNode(ctx context.Context, build *config.BuildFlags, cli *confi
 	// Autonomous third-party transcoding mode: watch firehose for new source video
 	// tracks and origins, pull source blobs, transcode into own station server repo.
 	if cli.TranscodeAutonomous && mod != nil && vodStore != nil {
-		vodEngine := engine
-		if cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "" {
-			vodEngine = transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency)
-		}
 		state.SetVODTranscoder(func(ctx context.Context, t statedb.VODTranscodeTask) error {
 			_, err := transcode.AutonomousTranscodeBlob(ctx, cli, mod, state, vodStore, vodEngine, nil, nil, transcode.VODTranscodeInput{
 				SourceCID: t.SourceCID,
@@ -393,7 +414,10 @@ func serveHTTPWithShutdown(ctx context.Context, addr string, handler http.Handle
 	if tlsCfg != nil {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
-	srv := &http.Server{Handler: handler}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Log(ctx, "transcoder http server starting", "addr", ln.Addr(), "tls", tlsCfg != nil)

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
@@ -37,6 +38,13 @@ func AutonomousTranscodeBlob(
 	}
 	if in.SourceCID == "" {
 		return nil, errors.New("autonomous transcode requires sourceCID")
+	}
+	if httpClient == nil {
+		// Use aqhttp's SSRF-protected transport + no-redirect policy for untrusted
+		// remote origins, without a fixed 30s timeout that would abort large VODs.
+		c := aqhttp.Client
+		c.Timeout = 0
+		httpClient = &c
 	}
 	// Pull source blob from any indexed remote origin if not already stored locally.
 	if _, err := vod.ReadMetafile(ctx, store, in.SourceCID); err != nil {

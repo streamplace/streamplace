@@ -57,6 +57,7 @@ func moqOutputTrackName(trackID uint32) string {
 type MoQServer struct {
 	CLI       *config.CLI
 	Engine    Engine
+	VODEngine Engine // optional override for ModeVOD jobs (falls back to Engine)
 	Directory identity.Directory
 	// Audiences overrides the default server/broadcaster DIDs accepted in JWT aud.
 	Audiences []string
@@ -361,10 +362,14 @@ func (s *MoQServer) runJob(ctx context.Context, consumed *official.OriginConsume
 		feedErr <- nil
 	}()
 
+	eng := s.Engine
+	if env.Spec.Mode == ModeVOD && s.VODEngine != nil {
+		eng = s.VODEngine
+	}
 	engErr := make(chan error, 1)
 	go func() {
 		defer close(outCh)
-		err := s.Engine.Transcode(jobCtx, env.Spec, inCh, outCh)
+		err := eng.Transcode(jobCtx, env.Spec, inCh, outCh)
 		if err != nil {
 			cancelJob()
 		}

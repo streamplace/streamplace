@@ -666,9 +666,9 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	})
 	newTranscodeEngine := func(mode transcode.Mode) (transcode.Engine, error) {
 		if len(cli.TranscoderURLs) > 0 {
-			priv, err := atproto.StationPrivateKey(cli)
+			priv, err := atproto.ServerPrivateKey()
 			if err != nil {
-				return nil, fmt.Errorf("station key for moq transcoder auth: %w", err)
+				return nil, fmt.Errorf("server key for moq transcoder auth: %w", err)
 			}
 			return transcode.NewMoQEngine(cli, cli.TranscoderURLs, priv), nil
 		}

@@ -200,7 +200,7 @@ func writeCommitToWS(conn *websocket.Conn, header *events.EventHeader, commit *c
 	return nil
 }
 
-func (s *Server) handleComAtprotoSyncSubscribeRepos(c echo.Context) error {
+func (s *Server) HandleComAtprotoSyncSubscribeRepos(c echo.Context) error {
 	ctx := log.WithLogValues(c.Request().Context(), "client_ip", c.RealIP(), "user_agent", c.Request().UserAgent())
 	cursor := c.QueryParam("cursor")
 

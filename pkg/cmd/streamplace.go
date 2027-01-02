@@ -197,6 +197,10 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		uint64(cli.MuxlMaxMemoryMB)*1024*1024,
 	)
 
+	if cli.Role == config.RoleTranscoder {
+		return runTranscoderNode(ctx, build, cli)
+	}
+
 	signer, err := createSigner(ctx, cli)
 	if err != nil {
 		return err
@@ -660,7 +664,14 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		}
 		return vod.GenerateStoryboard(ctx, vodStore, cid)
 	})
-	newLocalEngine := func(mode transcode.Mode) (transcode.Engine, error) {
+	newTranscodeEngine := func(mode transcode.Mode) (transcode.Engine, error) {
+		if len(cli.TranscoderURLs) > 0 {
+			priv, err := atproto.ServerPrivateKey()
+			if err != nil {
+				return nil, fmt.Errorf("server key for moq transcoder auth: %w", err)
+			}
+			return transcode.NewMoQEngine(cli, cli.TranscoderURLs, priv), nil
+		}
 		signer, err := transcode.StationSigner(cli)
 		if err != nil {
 			return nil, err
@@ -671,8 +682,8 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		}
 		return transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency), nil
 	}
-	if cli.TranscodeLive {
-		eng, err := newLocalEngine(transcode.ModeLive)
+	if cli.TranscodeLive || len(cli.TranscoderURLs) > 0 {
+		eng, err := newTranscodeEngine(transcode.ModeLive)
 		if err != nil {
 			log.Warn(ctx, "live transcoding enabled but engine unavailable", "error", err)
 		} else {
@@ -689,7 +700,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		eng := vodTranscodeEngine
 		if eng == nil {
 			var err error
-			eng, err = newLocalEngine(transcode.ModeVOD)
+			eng, err = newTranscodeEngine(transcode.ModeVOD)
 			if err != nil {
 				vodTranscodeMu.Unlock()
 				return fmt.Errorf("vod-transcode: init engine: %w", err)

@@ -29,6 +29,7 @@ import (
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	notificationpkg "stream.place/streamplace/pkg/notifications"
@@ -66,6 +67,10 @@ type ATProtoSynchronizer struct {
 	// ViewCountIndexed, if set, is called when a view count of a video
 	// arrives on the firehose.
 	ViewCountIndexed func(ctx context.Context, videoURI string)
+	// MuxlTrackIndexed and MediaOriginIndexed notify autonomous transcoders
+	// when new source tracks or blob origins arrive on the firehose.
+	MuxlTrackIndexed   func(ctx context.Context, uri, repoDID, blobCID string, rec *ingdasl.MuxlTrack)
+	MediaOriginIndexed func(ctx context.Context, blobCID, serverDID string)
 
 	// Liveness, written concurrently by every relay consumer (unix nanos).
 	// lastSeen is the last reception; lastEvent is the newest event stamp,

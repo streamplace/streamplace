@@ -1010,6 +1010,9 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return fmt.Errorf("failed to upsert muxl track: %w", err)
 		}
 		log.Debug(ctx, "indexed muxl track", "uri", aturi.String())
+		if atsync.MuxlTrackIndexed != nil && rec.Content.MuxlTrack_BdaslContent != nil {
+			atsync.MuxlTrackIndexed(ctx, aturi.String(), userDID, rec.Content.MuxlTrack_BdaslContent.Cid, rec)
+		}
 
 	case *placestream.MediaOrigin:
 		// Origin records are published by streamplace nodes (not users)
@@ -1019,6 +1022,9 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 			return fmt.Errorf("failed to upsert media origin: %w", err)
 		}
 		log.Debug(ctx, "indexed media origin", "uri", aturi.String(), "blob", rec.Blob, "server", userDID)
+		if atsync.MediaOriginIndexed != nil {
+			atsync.MediaOriginIndexed(ctx, rec.Blob, userDID)
+		}
 
 	case *placestream.BetaInvite:
 		// Invite records grant a specific account access to a named

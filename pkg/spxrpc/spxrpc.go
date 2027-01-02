@@ -176,7 +176,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	e.GET("/xrpc/_health", func(c echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"version": fmt.Sprintf("streamplace %s", cli.Build.Version)})
 	})
-	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.handleComAtprotoSyncSubscribeRepos)
+	e.GET("/xrpc/com.atproto.sync.subscribeRepos", s.HandleComAtprotoSyncSubscribeRepos)
 	e.GET("/xrpc/place.stream.live.subscribeSegments", s.handlePlaceStreamLiveSubscribeSegments)
 	e.GET("/xrpc/place.stream.media.subscribeViewCounts", s.handlePlaceStreamMediaSubscribeViewCounts)
 	e.POST("/xrpc/com.atproto.space.confirmRegistration", s.handleComAtprotoSpaceConfirmRegistration)

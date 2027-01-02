@@ -62,6 +62,11 @@ func (b BuildFlags) BuildTimeStrExpo() string {
 	return ts.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
+const (
+	RoleFull       = "full"
+	RoleTranscoder = "transcoder"
+)
+
 type CLI struct {
 	AdminAccount               string
 	Build                      *BuildFlags
@@ -128,6 +133,10 @@ type CLI struct {
 	TranscodeLive               bool
 	TranscodeVOD                bool
 	TranscodeConcurrency        int
+	Role                        string
+	TranscoderURLs              []string
+	TranscodeAllowedCallers     []string
+	TranscodeAutonomous         bool
 	LivepeerGateway             bool
 	WHIPTest                    string
 	Thumbnail                   bool
@@ -635,6 +644,32 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 				Value:       2,
 				Destination: &cli.TranscodeConcurrency,
 				Sources:     urfavecli.EnvVars("SP_TRANSCODE_CONCURRENCY"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "role",
+				Usage:       "node role: full (default) or transcoder (dedicated MoQ transcode worker; does not serve playback)",
+				Value:       RoleFull,
+				Destination: &cli.Role,
+				Sources:     urfavecli.EnvVars("SP_ROLE"),
+			},
+			&urfavecli.StringSliceFlag{
+				Name:        "transcoder-urls",
+				Usage:       "moqt:// or http(s):// URLs of transcoder-role nodes to delegate live and VOD transcoding to",
+				Destination: &cli.TranscoderURLs,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODER_URLS"),
+			},
+			&urfavecli.StringSliceFlag{
+				Name:        "transcode-allowed-callers",
+				Usage:       "DIDs authorized to submit MoQ transcode jobs via service-auth JWT",
+				Destination: &cli.TranscodeAllowedCallers,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_ALLOWED_CALLERS"),
+			},
+			&urfavecli.BoolFlag{
+				Name:        "transcode-autonomous",
+				Usage:       "on a transcoder node, watch the firehose and autonomously transcode accessible tracks into this node's own repo",
+				Value:       false,
+				Destination: &cli.TranscodeAutonomous,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_AUTONOMOUS"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "livepeer-gateway",
@@ -1719,6 +1754,11 @@ func (cli *CLI) CheckConfig() error {
 	case "", "gstreamer", "livepeer":
 	default:
 		errs = append(errs, fmt.Errorf("--transcode-backend must be empty (auto), gstreamer, or livepeer, got %q", cli.TranscodeBackend))
+	}
+	switch cli.Role {
+	case "", RoleFull, RoleTranscoder:
+	default:
+		errs = append(errs, fmt.Errorf("--role must be %q or %q, got %q", RoleFull, RoleTranscoder, cli.Role))
 	}
 	if cli.FirebaseServiceAccount != "" && cli.FirebaseServiceAccountFile != "" {
 		errs = append(errs, fmt.Errorf("defining both firebase-service-account and firebase-service-account-file doesn't make sense. do you want a base64-encoded string or a file?"))

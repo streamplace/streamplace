@@ -880,6 +880,14 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		})
 
 	case *placestream.LiveViewerCount:
+		if rec.Server != userDID {
+			log.Warn(ctx, "discarding view count with mismatched reporter", "publisher", userDID, "server", rec.Server)
+			break
+		}
+		if rec.Count < 0 {
+			log.Warn(ctx, "discarding negative view count", "publisher", userDID, "count", rec.Count)
+			break
+		}
 		log.Debug(ctx, "indexing view count", "streamer", rec.Streamer, "server", rec.Server, "count", rec.Count)
 		// Our own record loops back through our own firehose; indexing it
 		// would stack the federated copy of our local count on top of the
@@ -1031,6 +1039,10 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		log.Debug(ctx, "indexed beta request", "uri", aturi.String(), "did", userDID, "feature", rec.Feature)
 
 	case *placestream.MediaViewCount:
+		if rec.Count < 0 {
+			log.Warn(ctx, "discarding negative media view count", "publisher", userDID, "count", rec.Count)
+			break
+		}
 		// View-count records are published by streamplace nodes (in
 		// their server repos) reporting on traffic they observed.
 		// Multiple reporters publish records for the same video; the

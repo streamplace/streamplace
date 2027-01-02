@@ -36,5 +36,5 @@ func (m *DBModel) CreateLabeler(did string) (*Labeler, error) {
 }
 
 func (m *DBModel) UpdateLabelerCursor(did string, cursor int64) error {
-	return m.DB.Model(&Labeler{}).Where("did = ?", did).Update("cursor", cursor).Error
+	return m.DB.Model(&Labeler{}).Where("did = ? AND cursor < ?", did, cursor).Update("cursor", cursor).Error
 }

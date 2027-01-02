@@ -58,12 +58,18 @@ func (atsync *ATProtoSynchronizer) StartLabelerFirehose(ctx context.Context, did
 }
 
 // handleLabelEvent applies one batch before committing its cursor. A panic is
-// isolated to its label; operational errors abort the batch for replay.
+// isolated to its label; operational errors and cancellation abort for replay.
 func (atsync *ATProtoSynchronizer) handleLabelEvent(ctx context.Context, did string, pub atcrypto.PublicKey, evt *indigoatproto.LabelSubscribeLabels_Labels) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, err := atsync.indexingDID(ctx, did); err != nil {
 		return err
 	}
 	for _, labelLex := range evt.Labels {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if labelLex == nil {
 			log.Warn(ctx, "skipping null label")
 			continue
@@ -78,6 +84,9 @@ func (atsync *ATProtoSynchronizer) handleLabelEvent(ctx context.Context, did str
 		if errors.As(err, &panicErr) {
 			continue
 		}
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := atsync.Model.UpdateLabelerCursor(did, evt.Seq); err != nil {

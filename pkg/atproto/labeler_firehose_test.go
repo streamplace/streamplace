@@ -71,15 +71,20 @@ func TestHandleLabelEventSkipsNullLabel(t *testing.T) {
 
 type labelerTestModel struct {
 	model.Model
-	createLabelErr error
-	cursorErr      error
+	createLabelErr   error
+	afterCreateLabel func()
+	cursorErr        error
 }
 
 func (m *labelerTestModel) CreateLabel(label *model.Label) error {
 	if m.createLabelErr != nil {
 		return m.createLabelErr
 	}
-	return m.Model.CreateLabel(label)
+	err := m.Model.CreateLabel(label)
+	if err == nil && m.afterCreateLabel != nil {
+		m.afterCreateLabel()
+	}
+	return err
 }
 
 func (m *labelerTestModel) UpdateLabelerCursor(did string, cursor int64) error {
@@ -139,6 +144,47 @@ func TestHandleLabelEventReplaysTransientFailure(t *testing.T) {
 	labeler, err = mod.GetLabeler(testLabelerDID)
 	require.NoError(t, err)
 	require.Equal(t, int64(42), labeler.Cursor)
+}
+
+func TestHandleLabelEventCancellationDoesNotCommitCursor(t *testing.T) {
+	atsync, mod, _ := offlineSynchronizer(t)
+	wrapped := &labelerTestModel{Model: mod}
+	atsync.Model = wrapped
+	_, err := mod.CreateLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.NoError(t, mod.UpdateLabelerCursor(testLabelerDID, 7))
+	priv, pub := labelerTestKey(t)
+	evt := &indigoatproto.LabelSubscribeLabels_Labels{
+		Seq:    42,
+		Labels: []*indigoatproto.LabelDefs_Label{signedLabelerTestLabel(t, priv, "after")},
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	wrapped.afterCreateLabel = cancel
+
+	err = atsync.handleLabelEvent(ctx, testLabelerDID, pub, evt)
+	require.ErrorIs(t, err, context.Canceled)
+	labeler, err := mod.GetLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), labeler.Cursor, "cancellation before the cursor write must leave the batch eligible for replay")
+	labels, err := mod.GetActiveLabels(testLabelTargetDID)
+	require.NoError(t, err)
+	require.Len(t, labels, 1, "a completed write may be repeated safely on replay")
+
+	evt.Seq = 43
+	err = atsync.handleLabelEvent(ctx, testLabelerDID, pub, evt)
+	require.ErrorIs(t, err, context.Canceled, "a queued batch must not run after stream cancellation")
+	labeler, err = mod.GetLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), labeler.Cursor)
+
+	wrapped.afterCreateLabel = nil
+	evt.Seq = 42
+	require.NoError(t, atsync.handleLabelEvent(t.Context(), testLabelerDID, pub, evt))
+	evt.Seq = 43
+	require.NoError(t, atsync.handleLabelEvent(t.Context(), testLabelerDID, pub, evt))
+	labeler, err = mod.GetLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.Equal(t, int64(43), labeler.Cursor)
 }
 
 func TestLabelerFirehoseReconnectBackoff(t *testing.T) {

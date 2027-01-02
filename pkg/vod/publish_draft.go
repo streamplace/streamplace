@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -228,14 +229,14 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 			Tracks:        refs,
 		}, nil
 	}
-	probe, err := unmarshalProbe(upload.ProbeJSON)
+	probe, textTracks, err := unmarshalProbe(upload.ProbeJSON)
 	if err != nil {
 		return nil, err
 	}
 	if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	}
-	source, err := publishSourceTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, probe)
+	source, err := publishSourceTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, probe, textTracks)
 	if err != nil || source == nil {
 		return nil, err
 	}
@@ -250,11 +251,11 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 }
 
 // publishSourceTracks publishes one place.stream.media.track record per probed
-// A/V stream of the blob at cid; nil when the probe found none.
-func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) (*placestream.MediaDefs_SourceTracks, error) {
-	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio))
+// A/V stream and text track of the blob at cid; nil when there are none.
+func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult, text []textProbeJSON) (*placestream.MediaDefs_SourceTracks, error) {
+	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio)+len(text))
 	if probe.Video != nil {
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
+		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
@@ -262,9 +263,20 @@ func publishSourceTracks(ctx context.Context, client XRPCClient, did, cid string
 	}
 	for i := range probe.Audio {
 		audio := &probe.Audio[i]
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
+		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio, nil)
 		if err != nil {
 			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
+		}
+		tracks = append(tracks, *ref)
+	}
+	for _, text := range text {
+		id, err := strconv.ParseUint(text.TrackID, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("text track id %q: %w", text.TrackID, err)
+		}
+		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, uint32(id), "text", signingKey, nil, nil, &text)
+		if err != nil {
+			return nil, fmt.Errorf("publish text track: %w", err)
 		}
 		tracks = append(tracks, *ref)
 	}

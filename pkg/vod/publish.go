@@ -47,6 +47,7 @@ type publishParams struct {
 	mimeType   string
 	probe      media.VODResult
 	signingKey string
+	text       []textProbeJSON
 }
 
 // publishRecords does the post-processing record publish. With tracks
@@ -90,7 +91,7 @@ func publishRecords(ctx context.Context, p publishParams) error {
 
 	// Serialize the probe so publishDraft can publish the track records later
 	// without re-probing the blob.
-	probeJSON, err := json.Marshal(p.probe)
+	probeJSON, err := json.Marshal(probeJSONShape{VODResult: p.probe, Text: p.text})
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "marshal_probe")
@@ -109,16 +110,29 @@ func publishRecords(ctx context.Context, p publishParams) error {
 	return nil
 }
 
-func unmarshalProbe(s string) (media.VODResult, error) {
+// probeJSONShape is the Upload row's probe_json: the VOD probe, plus the
+// text tracks a finalized livestream's metafile carries.
+type probeJSONShape struct {
+	media.VODResult
+	Text []textProbeJSON `json:"text,omitempty"`
+}
+
+type textProbeJSON struct {
+	TrackID  string `json:"trackId"`
+	Language string `json:"language"`
+	Label    string `json:"label"`
+}
+
+func unmarshalProbe(s string) (media.VODResult, []textProbeJSON, error) {
 	if s == "" {
-		return media.VODResult{}, nil
+		return media.VODResult{}, nil, nil
 	}
 	var p struct {
-		media.VODResult
+		probeJSONShape
 		LegacyAudio *media.VODAudioTrack `json:"audio"`
 	}
 	if err := json.Unmarshal([]byte(s), &p); err != nil {
-		return media.VODResult{}, fmt.Errorf("unmarshal probe: %w", err)
+		return media.VODResult{}, nil, fmt.Errorf("unmarshal probe: %w", err)
 	}
 	// Older uploads stored one audio object and implicitly used video ID 1 and audio ID 2.
 	if p.Video != nil && p.Video.TrackID == 0 {
@@ -128,7 +142,7 @@ func unmarshalProbe(s string) (media.VODResult, error) {
 		p.LegacyAudio.TrackID = 2
 		p.Audio = []media.VODAudioTrack{*p.LegacyAudio}
 	}
-	return p.VODResult, nil
+	return p.VODResult, p.Text, nil
 }
 
 // PublishOrigin attests that this server has the blob with the given
@@ -175,7 +189,7 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 // this upload's segments — the same key signs every track of an upload.
 // Exactly one of videoMeta / audioMeta should be non-nil; the other
 // is ignored.
-func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack) (*comatproto.RepoStrongRef, error) {
+func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobSize, durationMS int64, trackID uint32, mediaType, signingKey string, videoMeta *media.VODVideoTrack, audioMeta *media.VODAudioTrack, textMeta *textProbeJSON) (*comatproto.RepoStrongRef, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.publishTrack", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("track_id", int64(trackID)),
@@ -215,6 +229,9 @@ func publishTrack(ctx context.Context, client XRPCClient, did, cid string, blobS
 			Rate:     int64(audioMeta.Rate),
 			Channels: int64(audioMeta.Channels),
 		}
+	}
+	if textMeta != nil {
+		meta.Language = &textMeta.Language
 	}
 
 	rec := &placestream.MediaTrack{

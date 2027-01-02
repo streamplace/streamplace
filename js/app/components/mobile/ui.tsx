@@ -39,6 +39,7 @@ import {
 } from "@streamplace/components/src/lib/theme/tokens";
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import Gradient from "components/ui/gradient";
+import Constants from "expo-constants";
 import { Image } from "expo-image";
 import {
   ChevronLeft,
@@ -211,6 +212,9 @@ export function MobileUi({
     clearTimeout(fadeTimeout.current);
     if (selectedRendition === "audio") return;
     if (ingest !== null) return;
+    // On an emulator Maestro takes longer than the fade to find and tap a
+    // control after revealing it, so e2e builds keep the controls up.
+    if (Constants.expoConfig?.extra?.e2e) return;
     if (
       status === PlayerStatus.PAUSE ||
       hasEnded ||
@@ -240,6 +244,16 @@ export function MobileUi({
       clearTimeout(fadeTimeout.current);
     };
   }, [resetFadeTimer]);
+
+  // Captions rise above the bottom controls while they show.
+  const bottomControls =
+    (ingest === null && (Platform.OS === "web" || mode === "live")) ||
+    mode === "vod";
+  const setShowControls = usePlayerStore((state) => state.setShowControls);
+  useEffect(() => {
+    setShowControls(bottomControls && controlsInteractive);
+    return () => setShowControls(false);
+  }, [bottomControls, controlsInteractive, setShowControls]);
 
   useEffect(() => {
     if (Platform.OS !== "web") return;
@@ -445,6 +459,7 @@ export function MobileUi({
                       ]}
                     >
                       {mode !== "vod" && <ShareSheet />}
+                      {mode !== "vod" && <PlayerUI.CaptionsButton size={20} />}
                       <PlayerUI.ContextMenu
                         onOpenChange={setSettingsOpen}
                         onOpenChat={
@@ -704,6 +719,7 @@ export function MobileUi({
             />
             <PlayerUI.VodControls>
               <View style={{ flex: 1 }} />
+              <PlayerUI.CaptionsButton size={20} />
               <RotateButton />
             </PlayerUI.VodControls>
           </Gradient>

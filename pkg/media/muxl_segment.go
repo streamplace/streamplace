@@ -100,7 +100,7 @@ func muxlSignSegmentElem(ctx context.Context, cli *config.CLI, signStream SignSe
 		return nil, nil, fmt.Errorf("failed to link mp4mux to appsink")
 	}
 
-	r, w := io.Pipe()
+	r := newIngestByteBuffer(ctx)
 	go func() {
 		<-ctx.Done()
 		r.Close()
@@ -111,13 +111,16 @@ func muxlSignSegmentElem(ctx context.Context, cli *config.CLI, signStream SignSe
 		defer close(done)
 		// Non-cancellable: cancelling ctx is the FLUSH signal, not an abort — see
 		// signSegments.
-		if err := signSegments(context.WithoutCancel(ctx), cli, signStream, r, onSegment); err != nil && ctx.Err() == nil {
-			log.Error(ctx, "error running muxl sign-segment", "error", err)
+		if err := signSegments(context.WithoutCancel(ctx), cli, signStream, r, onSegment); err != nil {
+			_ = r.CloseWithError(err)
+			if ctx.Err() == nil {
+				log.Error(ctx, "error running muxl sign-segment", "error", err)
+			}
 		}
 	}()
 
 	appsink.(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
-		NewSample: WriterNewSample(ctx, w),
+		NewSample: WriterNewSample(ctx, r),
 	})
 
 	return bin, done, nil

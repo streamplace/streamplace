@@ -14,6 +14,7 @@ import (
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 )
@@ -163,6 +164,12 @@ type Model interface {
 	DeleteMediaTrack(ctx context.Context, uri string) error
 	GetMediaTrackByURI(ctx context.Context, uri string) (*placestream.MediaTrack, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
+
+	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
+	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error
+	DeleteTamlRecord(ctx context.Context, uri string) error
+	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*TamlTranscript, error)
+	GetTamlChunks(ctx context.Context, uris []string) ([]*TamlChunk, error)
 
 	UpsertMediaOrigin(ctx context.Context, rec placestream.MediaOrigin, aturi syntax.ATURI) error
 	UpsertOwnMediaOrigin(ctx context.Context, serverDID, blobCID string, size int64, mimeType string) error
@@ -327,6 +334,8 @@ func MakeDBConns(dbURL string, conns int) (Model, error) {
 		BadgeIssuance{},
 		Video{},
 		MediaTrack{},
+		TamlTranscript{},
+		TamlChunk{},
 		MediaOrigin{},
 		MediaViewCount{},
 		BetaInvite{},

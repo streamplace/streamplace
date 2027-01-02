@@ -497,52 +497,61 @@ export const ResponsiveDropdownMenuContent = forwardRef<
 export const DropdownMenuItem = forwardRef<
   any,
   DropdownMenuPrimitive.ItemProps & { inset?: boolean; disabled?: boolean }
->(({ inset, disabled, style, children, ...props }, ref) => {
-  const { theme } = useTheme();
-  return (
-    <ButtonPrimitive.Root
-      {...props}
-      ref={ref}
-      disabled={disabled}
-      onPress={props.onPress ?? undefined}
-      style={(state) => [
-        menuRowStyle,
-        typeof style === "function" ? style(state) : style,
-      ]}
-      hoverStyle={{ backgroundColor: theme.colors.surfaceHover }}
-      pressedStyle={{ backgroundColor: theme.colors.surface3 }}
-    >
-      {({ pressed }) => (
-        <TextClassContext.Provider
-          value={objectFromObjects([
-            { color: theme.colors.popoverForeground },
-            a.fontSize.base,
-          ])}
-        >
-          <View
-            style={[
-              a.layout.flex.row,
-              a.layout.flex.alignCenter,
-              { flex: 1 },
-              a.radius.all.sm,
-              py[1],
-              pl[2],
-              pr[2],
-            ]}
+>(
+  (
+    { inset, disabled, style, children, closeOnPress, onPress, ...props },
+    ref,
+  ) => {
+    const { theme } = useTheme();
+    const { onOpenChange } = DropdownMenuPrimitive.useRootContext();
+    return (
+      <ButtonPrimitive.Root
+        {...props}
+        ref={ref}
+        disabled={disabled}
+        onPress={(event) => {
+          if (closeOnPress) onOpenChange?.(false);
+          onPress?.(event);
+        }}
+        style={(state) => [
+          menuRowStyle,
+          typeof style === "function" ? style(state) : style,
+        ]}
+        hoverStyle={{ backgroundColor: theme.colors.surfaceHover }}
+        pressedStyle={{ backgroundColor: theme.colors.surface3 }}
+      >
+        {({ pressed }) => (
+          <TextClassContext.Provider
+            value={objectFromObjects([
+              { color: theme.colors.popoverForeground },
+              a.fontSize.base,
+            ])}
           >
-            {typeof children === "function" ? (
-              children({ pressed })
-            ) : typeof children === "string" ? (
-              <Text style={[inset && gap[2]]}>{children}</Text>
-            ) : (
-              children
-            )}
-          </View>
-        </TextClassContext.Provider>
-      )}
-    </ButtonPrimitive.Root>
-  );
-});
+            <View
+              style={[
+                a.layout.flex.row,
+                a.layout.flex.alignCenter,
+                { flex: 1 },
+                a.radius.all.sm,
+                py[1],
+                pl[2],
+                pr[2],
+              ]}
+            >
+              {typeof children === "function" ? (
+                children({ pressed })
+              ) : typeof children === "string" ? (
+                <Text style={[inset && gap[2]]}>{children}</Text>
+              ) : (
+                children
+              )}
+            </View>
+          </TextClassContext.Provider>
+        )}
+      </ButtonPrimitive.Root>
+    );
+  },
+);
 
 export const DropdownMenuCheckboxItem = forwardRef<
   any,
@@ -611,9 +620,10 @@ export const DropdownMenuRadioItem = forwardRef<
     children?: React.ReactNode;
     value?: string;
   }
->(({ children, value, onPress, style, ...props }, ref) => {
+>(({ children, value, closeOnPress, onPress, style, ...props }, ref) => {
   const { theme } = useTheme();
   const radioGroupContext = useContext(RadioGroupContext);
+  const { onOpenChange } = DropdownMenuPrimitive.useRootContext();
   const isSelected = radioGroupContext?.value === value;
 
   return (
@@ -633,6 +643,7 @@ export const DropdownMenuRadioItem = forwardRef<
         if (value && radioGroupContext?.onValueChange) {
           radioGroupContext.onValueChange(value);
         }
+        if (closeOnPress) onOpenChange?.(false);
         onPress?.(e);
       }}
     >

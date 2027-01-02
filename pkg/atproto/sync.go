@@ -15,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	notificationpkg "stream.place/streamplace/pkg/notifications"
@@ -991,6 +992,18 @@ func (atsync *ATProtoSynchronizer) handleCreateUpdate(ctx context.Context, userD
 		}
 		mt := rec.Track.MediaDefs_MuxlTrack
 		log.Debug(ctx, "indexed media track", "uri", aturi.String(), "blob", mt.Blob, "mediaType", mt.MediaType)
+
+	case *ingdasl.TamlTranscript:
+		// TAML transcripts of any media, from streamers and from nodes' server
+		// repos (sidecar captions). Whose a video shows is decided at read time.
+		if err := atsync.Model.UpsertTamlTranscript(ctx, *rec, aturi); err != nil {
+			return fmt.Errorf("failed to upsert taml transcript: %w", err)
+		}
+
+	case *ingdasl.TamlChunk:
+		if err := atsync.Model.UpsertTamlChunk(ctx, *rec, aturi); err != nil {
+			return fmt.Errorf("failed to upsert taml chunk: %w", err)
+		}
 
 	case *placestream.MediaOrigin:
 		// Origin records are published by streamplace nodes (not users)

@@ -1,3 +1,4 @@
+import type { CaptionPolicy } from "@streamplace/core";
 import { StateCreator } from "zustand";
 import { getPDSServiceEndpoint, resolveDIDDocument } from "../../did";
 import { AppStore } from "../index";
@@ -16,6 +17,7 @@ export interface ContentMetadataSlice {
   lastCreatedRecord: any | null;
   // actions
   createContentMetadata: (params: {
+    captionPolicy?: CaptionPolicy;
     contentWarnings?: string[];
     distributionPolicy?: {
       deleteAfter?: number;
@@ -30,6 +32,7 @@ export interface ContentMetadataSlice {
     };
   }) => Promise<void>;
   updateContentMetadata: (params: {
+    captionPolicy?: CaptionPolicy;
     livestreamRef?: { uri: string; cid: string };
     contentWarnings?: string[];
     distributionPolicy?: {
@@ -63,6 +66,7 @@ export const createContentMetadataSlice: StateCreator<
   lastCreatedRecord: null,
 
   createContentMetadata: async ({
+    captionPolicy,
     contentWarnings = [],
     distributionPolicy = { deleteAfter: undefined },
     contentRights = {},
@@ -82,6 +86,7 @@ export const createContentMetadataSlice: StateCreator<
       const metadataRecord = {
         $type: "place.stream.metadata.configuration",
         createdAt: new Date().toISOString(),
+        ...(captionPolicy && { captionPolicy }),
         ...(contentWarnings.length > 0 && {
           contentWarnings: { warnings: contentWarnings },
         }),
@@ -132,6 +137,7 @@ export const createContentMetadataSlice: StateCreator<
   },
 
   updateContentMetadata: async ({
+    captionPolicy,
     livestreamRef,
     contentWarnings,
     distributionPolicy,
@@ -167,6 +173,7 @@ export const createContentMetadataSlice: StateCreator<
         ...existingRecord,
         $type: "place.stream.metadata.configuration",
         ...(livestreamRef && { livestreamRef }),
+        ...(captionPolicy && { captionPolicy }),
         createdAt: new Date().toISOString(),
       };
 

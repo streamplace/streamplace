@@ -12,6 +12,9 @@ import { PlayerContext } from "../src/player-store/context";
 import { PlayerStatus } from "../src/player-store/player-state";
 import { makePlayerStore } from "../src/player-store/player-store";
 
+vi.mock("../src/components/captions/use-text-track-captions", () => ({
+  useTextTrackCaptions: () => {},
+}));
 const hlsMock = vi.hoisted(() => {
   type Listener = (...args: unknown[]) => void;
   class FakeAbrController {

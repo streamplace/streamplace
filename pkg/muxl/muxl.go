@@ -8,6 +8,7 @@ package muxl
 
 import (
 	"context"
+	"encoding/binary"
 	"io"
 	"sync"
 
@@ -26,6 +27,11 @@ type (
 	MuxlAudioConfig     = upstream.AudioConfig
 	MuxlContainer       = upstream.Container
 	SignerInput         = upstream.SignerInput
+	TextRequest         = upstream.TextRequest
+	TextAttachment      = upstream.TextAttachment
+	TextTrackAttachment = upstream.TextTrackAttachment
+	TextTrack           = upstream.TextTrack
+	TextCue             = upstream.TextCue
 	TranscodeInput      = upstream.TranscodeInput
 	TrackMeta           = upstream.TrackMeta
 	SegmentEventsOption = upstream.SegmentEventsOption
@@ -255,4 +261,70 @@ func RunMuxlSignTranscode(ctx context.Context, in TranscodeInput) ([]byte, error
 		return nil, err
 	}
 	return eng.SignTranscode(ctx, in)
+}
+
+// RunMuxlTextTracks lists archival WebVTT tracks on the shared wasm engine.
+func RunMuxlTextTracks(ctx context.Context, input io.Reader) ([]TextTrack, error) {
+	eng, err := getEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.TextTracks(ctx, input)
+}
+
+// RunMuxlReadTextCues reconstructs cues across canonical GoP boundaries.
+func RunMuxlReadTextCues(ctx context.Context, input io.Reader, trackID uint32) ([]TextCue, error) {
+	eng, err := getEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.ReadTextCues(ctx, input, trackID)
+}
+
+// RunMuxlSignTextRuns mints and signs one standalone WebVTT run per track for
+// the GoP span req, as the streaming signer would for that GoP, keyed by track
+// ID. Exactly one of in.KeyPEM or in.Sign must be set.
+func RunMuxlSignTextRuns(ctx context.Context, req TextRequest, tracks []TextTrackAttachment, in SignerInput) (map[uint32][]byte, error) {
+	eng, err := getEngine()
+	if err != nil {
+		return nil, err
+	}
+	return eng.SignTextRuns(ctx, req, tracks, in)
+}
+
+// FirstTFDT returns the baseMediaDecodeTime of the first tfdt box in a chunk
+// of ISO-BMFF boxes (a track's [c2pa uuid][muxl uuid][moof][mdat] segment, or
+// just the first bytes of one: a moof cut off by the end of the data is
+// searched as far as it goes). ok is false when none is found.
+func FirstTFDT(box []byte) (tfdt uint64, ok bool) {
+	for len(box) >= 8 {
+		size := int(binary.BigEndian.Uint32(box[0:4]))
+		typ := string(box[4:8])
+		if size < 8 {
+			return 0, false
+		}
+		container := typ == "moof" || typ == "traf"
+		if size > len(box) {
+			if !container {
+				return 0, false
+			}
+			size = len(box)
+		}
+		payload := box[8:size]
+		switch typ {
+		case "moof", "traf":
+			if v, ok := FirstTFDT(payload); ok {
+				return v, true
+			}
+		case "tfdt":
+			if len(payload) >= 8 && payload[0] == 0 {
+				return uint64(binary.BigEndian.Uint32(payload[4:8])), true
+			}
+			if len(payload) >= 12 && payload[0] == 1 {
+				return binary.BigEndian.Uint64(payload[4:12]), true
+			}
+		}
+		box = box[size:]
+	}
+	return 0, false
 }

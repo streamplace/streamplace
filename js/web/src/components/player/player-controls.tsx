@@ -48,7 +48,9 @@ import {
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 import { Slider } from "../ui/slider";
+import { CaptionsButton } from "./captions-button";
 import type { QualityOption } from "./player";
+import type { PlayerCaptions } from "./use-player-captions";
 
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const FEEDBACK_DURATION_MS = 1500;
@@ -68,6 +70,7 @@ function ownsKeyboardShortcuts(container: HTMLElement | null) {
 
 export type PlayerControlsProps = {
   videoRef: RefObject<HTMLVideoElement | null>;
+  captions?: PlayerCaptions;
   /** Element to send into browser fullscreen. Defaults to the parent of the video. */
   containerRef: RefObject<HTMLElement | null>;
   /** Live streams hide the scrubber and show a "LIVE" badge in its place. */
@@ -104,6 +107,7 @@ export function shouldShowUnmutePrompt(playing: boolean, muted: boolean) {
 
 export function PlayerControls({
   videoRef,
+  captions,
   containerRef,
   isLive,
   showControls,
@@ -134,6 +138,7 @@ export function PlayerControls({
   const feedbackTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [captionsOpen, setCaptionsOpen] = useState(false);
 
   const { theatre, setTheatre } = useFullscreen();
   const { t } = useTranslation();
@@ -432,6 +437,9 @@ export function PlayerControls({
       } else if (key === "t") {
         e.preventDefault();
         onTheatreChange(!theatre);
+      } else if (key === "c") {
+        e.preventDefault();
+        captions?.toggle();
       } else if (key === "arrowup" || key === "arrowdown") {
         e.preventDefault();
         onVolumeInput(
@@ -494,11 +502,17 @@ export function PlayerControls({
     onSeekInput,
     onPlaybackRateChange,
     stepFrame,
+    captions?.toggle,
   ]);
 
   const showUnmutePrompt = shouldShowUnmutePrompt(playing, muted);
   const visible =
-    forceVisible || showControls || bigPlay || showUnmutePrompt || settingsOpen;
+    forceVisible ||
+    showControls ||
+    bigPlay ||
+    showUnmutePrompt ||
+    captionsOpen ||
+    settingsOpen;
 
   return (
     <div
@@ -651,6 +665,12 @@ export function PlayerControls({
           </div>
 
           <div className="flex-1" />
+          {captions && (
+            <CaptionsButton
+              captions={captions}
+              onOpenChange={setCaptionsOpen}
+            />
+          )}
 
           {pipSupported && (
             <button

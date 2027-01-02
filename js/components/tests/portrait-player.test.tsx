@@ -172,6 +172,10 @@ vi.mock("react-native-gesture-handler", () => {
   };
 });
 vi.mock("expo-image", () => ({ Image: View }));
+vi.mock("../src/components/captions/caption-overlay", () => ({
+  CaptionOverlay: () => null,
+}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
 vi.mock("../src/components/ui/view", () => ({ View }));
 vi.mock("../src/hooks", () => ({
   useKeyboardSlide: () => ({ slideKeyboard: 0 }),
@@ -277,6 +281,7 @@ async function bindings() {
     RotationProvider: View,
     PlayerUI: {
       ActionFeedback: () => null,
+      CaptionsButton: () => null,
       PlayerKeyboardShortcuts: () => (
         <span data-player-keyboard-shortcuts="true" />
       ),
@@ -312,6 +317,7 @@ async function bindings() {
         fullscreen: fixture.fullscreen,
         setFullscreen() {},
         setSrc() {},
+        setShowControls() {},
         mode: fixture.mode,
         status: fixture.status,
         duration: fixture.duration,

@@ -79,6 +79,12 @@ type StreamSession struct {
 	lastViewCountTime  time.Time
 	s3Mu               sync.Mutex
 	s3Uploader         *s3.S3Uploader
+	s3Prev             chan struct{} // closed when the latest S3 operation is done; see s3InOrder
+	// s3Livestream is the place.stream.livestream record the latest recorded
+	// segment was signed under, and s3LivestreamURI the URI that tags it; see
+	// recordingLivestreamURI. Dispatch goroutine only.
+	s3Livestream    *placestream.Livestream
+	s3LivestreamURI string
 	// s3Pending counts the s3Uploader's queued segment workers.
 	s3Pending sync.WaitGroup
 	// roles enters the session into the stream's jobs once; see startRoles.
@@ -112,6 +118,7 @@ func exceedsMaxBitrate(dataLen int, durationNS int64, maxBitrate int) (int, bool
 
 func (ss *StreamSession) Start(ctx context.Context, notif *media.NewSegmentNotification) error {
 	ctx, cancel := context.WithCancel(ctx)
+	defer ss.mm.EndCaptionSession(notif.Segment.RepoDID)
 	spmetrics.StreamSessions.WithLabelValues(notif.Segment.RepoDID).Inc()
 	ss.g, ctx = errgroup.WithContext(ctx)
 	sid := livepeer.RandomTrailer(8)
@@ -387,12 +394,6 @@ func (ss *StreamSession) NewSegment(ctx context.Context, notif *media.NewSegment
 			if livestreamModel == nil {
 				log.Warn(ctx, "no livestream found, skipping notification blast", "repoDID", spseg.Creator)
 				return nil
-			}
-			// Refresh the S3 uploader's livestream tag now that this stream's
-			// own record is indexed (it may not have been when the uploader
-			// started), so all objects are attributed to the right stream.
-			if u := ss.uploader(); u != nil {
-				u.SetLivestreamURI(livestreamModel.URI)
 			}
 			lsv, err := livestreamModel.ToLivestreamView()
 			if err != nil {

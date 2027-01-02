@@ -13,7 +13,7 @@ import (
 )
 
 func TestLegacyUploadProbe(t *testing.T) {
-	probe, err := unmarshalProbe(`{"durationMs":5000,"video":{"codec":"x-h264"},"audio":{"codec":"mpeg","rate":44100,"channels":2}}`)
+	probe, _, err := unmarshalProbe(`{"durationMs":5000,"video":{"codec":"x-h264"},"audio":{"codec":"mpeg","rate":44100,"channels":2}}`)
 	require.NoError(t, err)
 	require.Equal(t, uint32(1), probe.Video.TrackID)
 	require.Len(t, probe.Audio, 1)

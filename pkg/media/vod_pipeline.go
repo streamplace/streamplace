@@ -30,15 +30,16 @@ var vodPipelineTracer = otel.Tracer("vod-pipeline")
 var elementaryStreamCaps = map[string]bool{
 	"video/x-h264": true,
 	"video/x-av1":  true,
-	"video/x-h265": true, // unsupported; we want a clean ErrUnsupportedCodec, not a crash
+	"video/x-h265": true,
+	"video/x-vp9":  true,
 	"audio/mpeg":   true, // AAC (only — MP3 has no decoder linked, will fail in audioChainSpec)
 	"audio/x-opus": true,
 }
 
 // ErrUnsupportedCodec is returned by RunVODPipeline when the input
-// contains a stream we can't process. Currently: video that isn't H.264 or
-// AV1, or audio that isn't AAC or Opus. Opus is the only audio codec we
-// transcode (to AAC via fdkaacenc); AAC passes through.
+// contains a stream we can't process. Currently: video that isn't H.264,
+// AV1, HEVC, or VP9, or audio that isn't AAC or Opus. Opus is transcoded to
+// AAC via fdkaacenc, and HEVC/VP9 are transcoded to AV1 via svtav1enc.
 var ErrUnsupportedCodec = errors.New("unsupported codec")
 
 // ErrPipelineStalled is returned when the pipeline produces no output for
@@ -141,8 +142,9 @@ type VODAudioTrack struct {
 // RunVODPipeline runs the gstreamer side of VOD processing: read the
 // source media from src (size bytes total), parse it via parsebin,
 // re-mux it to fragmented MP4, and write that fMP4 to out. Audio is
-// transcoded to AAC via fdkaacenc when not already AAC; video must be
-// H.264 or AV1 — anything else returns ErrUnsupportedCodec.
+// transcoded to AAC via fdkaacenc when not already AAC; video passes
+// through for H.264/AV1 and is transcoded to AV1 for HEVC/VP9. Anything
+// else returns ErrUnsupportedCodec.
 //
 // The function blocks until the input is fully consumed or an error
 // occurs. out is written from a gstreamer streaming thread, so it must
@@ -296,6 +298,9 @@ func RunVODPipeline(ctx context.Context, src io.ReaderAt, size int64, out io.Wri
 			}
 			videoCaps = capsName
 			result.Video = extractVideoTrack(capsName, s)
+			if _, passthrough := VideoCodecForCaps(capsName); !passthrough {
+				result.Video.Codec = "x-av1"
+			}
 			result.Video.TrackID = nextTrackID
 			nextTrackID++
 			log.Debug(padCtx, "video probe",
@@ -462,20 +467,40 @@ type elemSpec struct {
 
 func wireVideoChain(ctx context.Context, pipeline gst.Pipeline, mp4mux gst.Element, pad gst.Pad, caps *gst.Structure) error {
 	codec := caps.GetName()
-	vc, ok := VideoCodecForCaps(codec)
-	if !ok {
-		return fmt.Errorf("%w: video codec %q (only h264 and av1 are supported)", ErrUnsupportedCodec, codec)
+	var specs []elemSpec
+	if vc, ok := VideoCodecForCaps(codec); ok {
+		parser := elemSpec{name: vc.Parser, props: map[string]any{"disable-passthrough": true}}
+		if vc.Name == VideoH264.Name {
+			parser.props["config-interval"] = int32(0)
+		}
+		specs = []elemSpec{{name: "queue"}, parser}
+	} else {
+		// Transcode HEVC and VP9 uploads (e.g. mobile/Bluesky videos) to high-quality AV1 on ingest.
+		var dec []elemSpec
+		switch codec {
+		case "video/x-h265":
+			dec = []elemSpec{{name: "h265parse"}, {name: "avdec_h265"}}
+		case "video/x-vp9":
+			dec = []elemSpec{{name: "vp9parse"}, {name: "avdec_vp9"}}
+		default:
+			return fmt.Errorf("%w: video codec %q (supported: h264, av1, h265, vp9)", ErrUnsupportedCodec, codec)
+		}
+		specs = append([]elemSpec{{name: "queue"}}, dec...)
+		specs = append(specs,
+			elemSpec{name: "videoconvert"},
+			elemSpec{name: "svtav1enc", props: map[string]any{"preset": uint32(8), "crf": int32(26)}},
+			elemSpec{name: "av1parse", props: map[string]any{"disable-passthrough": true}},
+		)
 	}
-	parser := elemSpec{name: vc.Parser, props: map[string]any{"disable-passthrough": true}}
-	if vc.Name == VideoH264.Name {
-		parser.props["config-interval"] = int32(0)
-	}
-	chain, err := buildChain(pipeline, "vod-video", []elemSpec{{name: "queue"}, parser})
+	chain, err := buildChain(pipeline, "vod-video", specs)
 	if err != nil {
 		return err
 	}
 	if err := linkChain(chain); err != nil {
 		return err
+	}
+	if _, passthrough := VideoCodecForCaps(codec); !passthrough {
+		AttachAV1CodecDataProbe(chain[len(chain)-1])
 	}
 	sinkPad := mp4mux.RequestPadSimple("video_%u")
 	if sinkPad == nil {

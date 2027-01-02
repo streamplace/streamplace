@@ -92,6 +92,7 @@ var Specs = []Spec{
 	{Key: "mobileAppBanner", Kind: KindEnum, Enum: []string{"on", "off"}, MaxSize: textMax, Doc: "Whether the web app suggests the Streamplace mobile app on phones: the in-page banner and the iOS Smart App Banner meta tag. Default on; off for a node that is its own product."},
 	{Key: "socialHeading", Kind: KindText, Default: "Say Hello?", MaxSize: textMax, Doc: "Heading above the social links at the bottom of the sidebar."},
 	{Key: "socialLinks", Kind: KindJSON, MaxSize: jsonMax, Doc: "Social links at the bottom of the sidebar: [{label, url, icon}], icon a built-in name (bluesky, discord, ...) or socialIcon1..4; [] hides them."},
+	{Key: "transcodeLadder", Kind: KindJSON, MaxSize: jsonMax, Doc: "Runtime transcoding ladder override: [{name, codec ('av1'|'h264'), width, height, bitrate, fpsNum, fpsDen, preset, crf}]. Unset uses the default high-quality AV1 ladder."},
 	{Key: "mainLogo", Kind: KindImage, MaxSize: imageMax, Doc: "The logo mark (SVG preferred)."},
 	{Key: "favicon", Kind: KindImage, MaxSize: 100 * 1024, Doc: "Browser tab icon."},
 	{Key: "faviconLight", Kind: KindImage, MaxSize: 100 * 1024, Doc: "Browser tab icon for the light color scheme; falls back to favicon."},
@@ -200,10 +201,62 @@ func Normalize(key string, value []byte) ([]byte, error) {
 // without further checks, so a value of the wrong shape (an object where a
 // list is documented) would crash it rather than be ignored.
 var jsonShapes = map[string]func([]byte) error{
-	"navLinks":    linkList("label", "url"),
-	"socialLinks": linkList("label", "url"),
-	"legalLinks":  linkList("text", "url"),
-	"navCta":      linkObject("label", "url"),
+	"navLinks":        linkList("label", "url"),
+	"socialLinks":     linkList("label", "url"),
+	"legalLinks":      linkList("text", "url"),
+	"navCta":          linkObject("label", "url"),
+	"transcodeLadder": validateTranscodeLadder,
+}
+
+func validateTranscodeLadder(b []byte) error {
+	var rungs []struct {
+		Name    string `json:"name"`
+		Codec   string `json:"codec"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		Bitrate int    `json:"bitrate"`
+		FPSNum  int    `json:"fpsNum"`
+		FPSDen  int    `json:"fpsDen"`
+		Preset  *int   `json:"preset"`
+		CRF     *int   `json:"crf"`
+	}
+	if err := json.Unmarshal(b, &rungs); err != nil {
+		return fmt.Errorf("must be a JSON array of transcode rungs")
+	}
+	if len(rungs) > 16 {
+		return fmt.Errorf("at most 16 transcode rungs are allowed")
+	}
+	seen := make(map[string]bool, len(rungs))
+	for i, r := range rungs {
+		if strings.TrimSpace(r.Name) == "" {
+			return fmt.Errorf("rung %d needs a name", i+1)
+		}
+		if seen[r.Name] {
+			return fmt.Errorf("duplicate rung name %q", r.Name)
+		}
+		seen[r.Name] = true
+		switch strings.ToLower(strings.TrimSpace(r.Codec)) {
+		case "av1", "h264":
+		default:
+			return fmt.Errorf("rung %q codec must be av1 or h264", r.Name)
+		}
+		if r.Width <= 0 || r.Height <= 0 || r.Width > 7680 || r.Height > 4320 {
+			return fmt.Errorf("rung %q dimensions must be positive and at most 7680x4320", r.Name)
+		}
+		if r.Bitrate < 0 || r.Bitrate > 100_000_000 {
+			return fmt.Errorf("rung %q bitrate out of range", r.Name)
+		}
+		if r.FPSNum < 0 || r.FPSDen < 0 || (r.FPSNum > 0) != (r.FPSDen > 0) {
+			return fmt.Errorf("rung %q framerate must specify both positive fpsNum and fpsDen, or omit both", r.Name)
+		}
+		if r.Preset != nil && (*r.Preset < 0 || *r.Preset > 13) {
+			return fmt.Errorf("rung %q preset must be between 0 and 13", r.Name)
+		}
+		if r.CRF != nil && (*r.CRF < 0 || *r.CRF > 63) {
+			return fmt.Errorf("rung %q crf must be between 0 and 63", r.Name)
+		}
+	}
+	return nil
 }
 
 // linkList accepts a JSON array of objects whose named fields are

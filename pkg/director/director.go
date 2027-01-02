@@ -16,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/replication"
 	"stream.place/streamplace/pkg/statedb"
+	"stream.place/streamplace/pkg/transcode"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -39,12 +40,19 @@ type Director struct {
 	atsync           *atproto.ATProtoSynchronizer
 	vodStore         blob.Store
 	recordings       *vod.Recordings
+	transcodeEngine  transcode.Engine
 }
 
 // SetRecordings gives the director somewhere to keep recordings of streams, and
 // the track records of them.
 func (d *Director) SetRecordings(r *vod.Recordings) {
 	d.recordings, d.vodStore = r, r.Store
+}
+
+// SetTranscodeEngine installs the unified live transcoding engine used by
+// sessions holding the transcode role (e.g. local GStreamer or remote MoQ).
+func (d *Director) SetTranscodeEngine(e transcode.Engine) {
+	d.transcodeEngine = e
 }
 
 func NewDirector(mm *media.MediaManager, mod model.Model, cli *config.CLI, bus *bus.Bus, op *oatproxy.OATProxy, statefulDB *statedb.StatefulDB, replicator replication.Replicator, ldb localdb.LocalDB, atsync *atproto.ATProtoSynchronizer) *Director {
@@ -131,6 +139,7 @@ func (d *Director) Start(ctx context.Context) error {
 					atsync:               d.atsync,
 					vodStore:             d.vodStore,
 					recordings:           d.recordings,
+					transcodeEngine:      d.transcodeEngine,
 				}
 				d.streamSessions[not.Segment.RepoDID] = ss
 				g.Go(func() error {

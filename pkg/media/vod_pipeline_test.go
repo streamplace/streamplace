@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 
+	"github.com/go-gst/go-gst/pkg/gst"
+	app "github.com/go-gst/go-gst/pkg/gstapp"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/gstinit"
 	"stream.place/streamplace/pkg/log"
@@ -163,4 +165,37 @@ func TestRunVODPipeline_h264AAC_TheFinals(t *testing.T) {
 	require.Greater(t, out.Len(), 1024, "expected non-trivial fMP4 output")
 	require.GreaterOrEqual(t, out.Len(), 8)
 	require.Equal(t, "ftyp", string(out.Bytes()[4:8]), "expected output to start with ftyp box")
+}
+
+// TestRunVODPipeline_h265TranscodeToAV1 verifies that an HEVC upload is
+// accepted and transcoded to AV1 on ingest instead of failing with
+// ErrUnsupportedCodec.
+func TestRunVODPipeline_h265TranscodeToAV1(t *testing.T) {
+	gstinit.InitGST()
+	ctx := log.WithLogValues(context.Background(), "test", "TestRunVODPipeline_h265TranscodeToAV1")
+
+	launched, err := gst.ParseLaunch(
+		"videotestsrc num-buffers=30 ! video/x-raw,format=I420,width=320,height=180,framerate=30/1 ! x265enc speed-preset=ultrafast ! h265parse ! mp4mux ! appsink name=sink sync=false async=false",
+	)
+	require.NoError(t, err)
+	pipe := launched.(gst.Pipeline)
+	var srcBuf bytes.Buffer
+	pipe.GetByName("sink").(app.AppSink).SetCallbacks(&app.AppSinkCallbacks{
+		NewSample: WriterNewSample(ctx, &srcBuf),
+	})
+	busErr := make(chan error, 1)
+	go func() { busErr <- HandleBusMessages(ctx, pipe) }()
+	require.NotEqual(t, gst.StateChangeFailure, pipe.SetState(gst.StatePlaying))
+	require.NoError(t, <-busErr)
+	_ = pipe.SetState(gst.StateNull)
+	require.Greater(t, srcBuf.Len(), 128)
+
+	var out bytes.Buffer
+	res, err := RunVODPipeline(ctx, bytes.NewReader(srcBuf.Bytes()), int64(srcBuf.Len()), &out)
+	require.NoError(t, err)
+	require.NotNil(t, res.Video)
+	require.Equal(t, "x-av1", res.Video.Codec)
+	require.Equal(t, 320, res.Video.Width)
+	require.Equal(t, 180, res.Video.Height)
+	require.True(t, bytes.Contains(out.Bytes(), []byte("av01")), "expected AV1 sample entry in fMP4 output")
 }

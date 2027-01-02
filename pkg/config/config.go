@@ -124,6 +124,10 @@ type CLI struct {
 	Color                       string
 	LivepeerGatewayURL          string
 	TranscodeRenditions         string
+	TranscodeBackend            string
+	TranscodeLive               bool
+	TranscodeVOD                bool
+	TranscodeConcurrency        int
 	LivepeerGateway             bool
 	WHIPTest                    string
 	Thumbnail                   bool
@@ -600,9 +604,37 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 			},
 			&urfavecli.StringFlag{
 				Name:        "transcode-renditions",
-				Usage:       "the renditions to transcode, comma-separated names from the ladder (1080p,720p,360p,240p,160p); only those smaller than the source are made. Default: the whole ladder",
+				Usage:       "the renditions to transcode, comma-separated names from the ladder (1080p,720p,360p,240p,160p); only those smaller than the source are made. Default: runtime transcodeLadder branding key or high-quality AV1 ladder",
 				Destination: &cli.TranscodeRenditions,
 				Sources:     urfavecli.EnvVars("SP_TRANSCODE_RENDITIONS"),
+			},
+			&urfavecli.StringFlag{
+				Name:        "transcode-backend",
+				Usage:       "transcoding backend: auto (empty), gstreamer, or livepeer",
+				Value:       "",
+				Destination: &cli.TranscodeBackend,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_BACKEND"),
+			},
+			&urfavecli.BoolFlag{
+				Name:        "transcode-live",
+				Usage:       "enable live stream transcoding via the unified transcode engine",
+				Value:       false,
+				Destination: &cli.TranscodeLive,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_LIVE"),
+			},
+			&urfavecli.BoolFlag{
+				Name:        "transcode-vod",
+				Usage:       "enqueue asynchronous VOD transcoding into station-owned ing.dasl.muxl.track renditions",
+				Value:       false,
+				Destination: &cli.TranscodeVOD,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_VOD"),
+			},
+			&urfavecli.IntFlag{
+				Name:        "transcode-concurrency",
+				Usage:       "maximum concurrent GoP workers per VOD transcode job",
+				Value:       2,
+				Destination: &cli.TranscodeConcurrency,
+				Sources:     urfavecli.EnvVars("SP_TRANSCODE_CONCURRENCY"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "livepeer-gateway",
@@ -1682,6 +1714,11 @@ func (cli *CLI) CheckConfig() error {
 	}
 	if _, err := renditions.Ladder(cli.TranscodeRenditions); err != nil {
 		errs = append(errs, fmt.Errorf("--transcode-renditions: %w", err))
+	}
+	switch cli.TranscodeBackend {
+	case "", "gstreamer", "livepeer":
+	default:
+		errs = append(errs, fmt.Errorf("--transcode-backend must be empty (auto), gstreamer, or livepeer, got %q", cli.TranscodeBackend))
 	}
 	if cli.FirebaseServiceAccount != "" && cli.FirebaseServiceAccountFile != "" {
 		errs = append(errs, fmt.Errorf("defining both firebase-service-account and firebase-service-account-file doesn't make sense. do you want a base64-encoded string or a file?"))

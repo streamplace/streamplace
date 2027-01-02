@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -395,4 +396,15 @@ func BuildDerivedTrackRecord(t TrackBlob, sourceCID, sourceURI, signerDID, creat
 	}
 	rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
 	return rec
+}
+
+// StoreCanonicalTracks splits a stream of bare canonical MUXL segments into
+// per-track content-addressed blobs and metafiles in store, returning the stored TrackBlobs.
+func StoreCanonicalTracks(ctx context.Context, store blob.Store, staging string, r io.Reader) ([]TrackBlob, error) {
+	return splitTracks(ctx, store, staging, r, nil)
+}
+
+// ReadMetafile loads a stored blob's playback metafile (blobs/<cid>.json).
+func ReadMetafile(ctx context.Context, store blob.Store, cid string) (*Metafile, error) {
+	return readMetafile(ctx, store, cid)
 }

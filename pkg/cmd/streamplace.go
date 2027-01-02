@@ -56,6 +56,7 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/storage"
 	"stream.place/streamplace/pkg/stt"
+	"stream.place/streamplace/pkg/transcode"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
 	"stream.place/streamplace/pkg/vod"
@@ -657,6 +658,45 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			return fmt.Errorf("vod-storyboard: no VOD store configured")
 		}
 		return vod.GenerateStoryboard(ctx, vodStore, cid)
+	})
+	var liveTranscodeEngine transcode.Engine
+	newLocalEngine := func() (transcode.Engine, error) {
+		signer, err := transcode.StationSigner(cli)
+		if err != nil {
+			return nil, err
+		}
+		if cli.TranscodeBackend == "livepeer" || (cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "") {
+			return transcode.NewLivepeerEngine(cli, signer), nil
+		}
+		return transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency), nil
+	}
+	if cli.TranscodeLive {
+		eng, err := newLocalEngine()
+		if err != nil {
+			log.Warn(ctx, "live transcoding enabled but engine unavailable", "error", err)
+		} else {
+			liveTranscodeEngine = eng
+			d.SetTranscodeEngine(liveTranscodeEngine)
+		}
+	}
+	state.SetVODTranscoder(func(ctx context.Context, t statedb.VODTranscodeTask) error {
+		if vodStore == nil {
+			return fmt.Errorf("vod-transcode: no VOD store configured")
+		}
+		eng := liveTranscodeEngine
+		if eng == nil {
+			var err error
+			eng, err = newLocalEngine()
+			if err != nil {
+				return fmt.Errorf("vod-transcode: init engine: %w", err)
+			}
+		}
+		_, err := transcode.TranscodeVODTrack(ctx, cli, state, vodStore, eng, transcode.VODTranscodeInput{
+			SourceCID: t.SourceCID,
+			SourceURI: t.SourceURI,
+			SourceDID: t.SourceDID,
+		})
+		return err
 	})
 	// View-count aggregator runs the log → record pipeline for one
 	// window. Same function-pointer pattern as the VOD processor so

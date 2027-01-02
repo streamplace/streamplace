@@ -261,7 +261,7 @@ func (atsync *ATProtoSynchronizer) StartLabelerFirehoseRetry(ctx context.Context
 		10,
 		100,
 		did,
-		rsc.EventHandler,
+		recoverEvents(ctx, rsc.EventHandler),
 	)
 
 	log.Log(ctx, "starting labeler firehose consumer", "labelerDID", did)

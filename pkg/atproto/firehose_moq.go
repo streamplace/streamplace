@@ -94,7 +94,7 @@ func (atsync *ATProtoSynchronizer) connectRelayMoq(ctx context.Context, relay, t
 	defer spmetrics.FirehoseRelaysConnected.WithLabelValues(relay, protocol).Dec()
 
 	rsc := atsync.repoStreamCallbacks(ctx, relay, cursor, cancel)
-	scheduler := parallel.NewScheduler(10, 100, relay, rsc.EventHandler)
+	scheduler := parallel.NewScheduler(10, 100, relay, recoverEvents(ctx, rsc.EventHandler))
 	defer scheduler.Shutdown()
 
 	log.Log(ctx, "connected to relay firehose (moq)", "version", sess.Version(), "track", track)

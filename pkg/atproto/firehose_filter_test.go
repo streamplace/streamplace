@@ -118,4 +118,16 @@ func TestHandleCommitEventOpsTracksFilteredCommits(t *testing.T) {
 	got, err = mod.GetRepo("did:plc:filtered")
 	require.NoError(t, err)
 	require.Equal(t, "3lprev0000001", got.Version)
+
+	// The next valid commit sees the rejected revision as a gap and schedules
+	// repair from the last revision whose ops were all applied.
+	evt = commitEvent("did:plc:filtered", "3lprev0000002", "3lprev0000004")
+	evt.Ops = []*indigoatproto.SyncSubscribeRepos_RepoOp{
+		repoOp("create", "app.bsky.feed.like/3lpabc"),
+	}
+	atsync.handleCommitEventOps(ctx, evt)
+	got, err = mod.GetRepo("did:plc:filtered")
+	require.NoError(t, err)
+	require.Empty(t, got.Version)
+	require.Equal(t, "3lprev0000001", got.RepairFrom)
 }

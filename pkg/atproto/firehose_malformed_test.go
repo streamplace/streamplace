@@ -58,12 +58,14 @@ func TestMalformedCommitOpsAreSkipped(t *testing.T) {
 		"record not in blocks": {Action: "create", Path: "place.stream.chat.message/3lmissing0000", Cid: goodOp.Cid},
 	} {
 		t.Run(name, func(t *testing.T) {
-			indexed, _, err := deliver(t, bad)
+			indexed, rev, err := deliver(t, bad)
 			require.NoError(t, err)
 			require.Zero(t, indexed, "the malformed op is not indexed")
-			indexed, _, err = deliver(t, bad, goodOp)
+			require.Equal(t, prevRev, rev, "a rejected op must not claim the commit revision")
+			indexed, rev, err = deliver(t, bad, goodOp)
 			require.NoError(t, err)
 			require.Equal(t, 1, indexed, "a valid op after it still is")
+			require.Equal(t, prevRev, rev, "a partially applied commit must not claim the revision")
 		})
 	}
 

@@ -588,6 +588,7 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 		aqt, err := aqtime.FromString(evt.Time)
 		if err != nil {
 			log.Error(ctx, "failed to parse time", "err", err)
+			complete = false
 			continue
 		}
 		opTime := aqt.Time()
@@ -595,6 +596,7 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 		r, err := atsync.Model.GetRepo(evt.Repo)
 		if err != nil {
 			log.Error(ctx, "failed to get repo", "err", err)
+			complete = false
 			continue
 		}
 		if r != nil {
@@ -610,10 +612,12 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 			rc, recCBOR, err := rr.GetRecordBytes(ctx, op.Path)
 			if err != nil {
 				log.Error(ctx, "reading record from event blocks (CAR)", "err", err)
+				complete = false
 				break
 			}
 			if op.Cid == nil || !op.Cid.Defined() || glex.Link(rc) != glex.Link(cid.Cid(*op.Cid)) {
 				log.Error(ctx, "mismatch between commit op CID and record block", "recordCID", rc, "opCID", op.Cid)
+				complete = false
 				break
 			}
 

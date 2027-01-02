@@ -1,10 +1,13 @@
 package atproto
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/identity"
 	"github.com/bluesky-social/indigo/atproto/labeling"
 	"github.com/bluesky-social/indigo/atproto/syntax"
+	"github.com/bluesky-social/indigo/events"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/model"
@@ -46,6 +50,30 @@ func signedLabelerTestLabel(t *testing.T, priv atcrypto.PrivateKey, val string) 
 	return &lex
 }
 
+func labelerTestFrame(t *testing.T, evt *indigoatproto.LabelSubscribeLabels_Labels) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	header := events.EventHeader{Op: events.EvtKindMessage, MsgType: "#labels"}
+	require.NoError(t, header.MarshalCBOR(&buf))
+	require.NoError(t, evt.MarshalCBOR(&buf))
+	return buf.Bytes()
+}
+
+func useLabelerTestIdentity(atsync *ATProtoSynchronizer, pub atcrypto.PublicKey, serverURL string) {
+	dir := identity.NewMockDirectory()
+	dir.Insert(identity.Identity{
+		DID:    syntax.DID(testLabelerDID),
+		Handle: syntax.Handle("labeler.test"),
+		Services: map[string]identity.ServiceEndpoint{
+			"atproto_labeler": {Type: "AtprotoLabeler", URL: serverURL},
+		},
+		Keys: map[string]identity.VerificationMethod{
+			"atproto_label": {Type: "Multikey", PublicKeyMultibase: pub.Multibase()},
+		},
+	})
+	atsync.PLCDirectory, atsync.CachedPLCDirectory = dir, dir
+}
+
 func TestHandleLabelEventSkipsNullLabel(t *testing.T) {
 	atsync, mod, _ := offlineSynchronizer(t)
 	_, err := mod.CreateLabeler(testLabelerDID)
@@ -71,12 +99,18 @@ func TestHandleLabelEventSkipsNullLabel(t *testing.T) {
 
 type labelerTestModel struct {
 	model.Model
-	createLabelErr   error
-	afterCreateLabel func()
-	cursorErr        error
+	beforeCreateLabel func(*model.Label) error
+	createLabelErr    error
+	afterCreateLabel  func()
+	cursorErr         error
 }
 
 func (m *labelerTestModel) CreateLabel(label *model.Label) error {
+	if m.beforeCreateLabel != nil {
+		if err := m.beforeCreateLabel(label); err != nil {
+			return err
+		}
+	}
 	if m.createLabelErr != nil {
 		return m.createLabelErr
 	}
@@ -187,6 +221,191 @@ func TestHandleLabelEventCancellationDoesNotCommitCursor(t *testing.T) {
 	require.Equal(t, int64(43), labeler.Cursor)
 }
 
+func TestLabelerFirehoseCancellationStopsQueuedBatches(t *testing.T) {
+	atsync, mod, _ := offlineSynchronizer(t)
+	wrapped := &labelerTestModel{Model: mod}
+	atsync.Model = wrapped
+	_, err := mod.CreateLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.NoError(t, mod.UpdateLabelerCursor(testLabelerDID, 7))
+	priv, pub := labelerTestKey(t)
+	frames := [][]byte{
+		labelerTestFrame(t, &indigoatproto.LabelSubscribeLabels_Labels{
+			Seq:    42,
+			Labels: []*indigoatproto.LabelDefs_Label{signedLabelerTestLabel(t, priv, "first")},
+		}),
+		labelerTestFrame(t, &indigoatproto.LabelSubscribeLabels_Labels{
+			Seq:    43,
+			Labels: []*indigoatproto.LabelDefs_Label{signedLabelerTestLabel(t, priv, "second")},
+		}),
+	}
+
+	firstWriteStarted := make(chan struct{})
+	releaseFirstWrite := make(chan struct{})
+	secondBatchQueued := make(chan struct{})
+	var writes []string
+	writeErr := errors.New("label write unavailable")
+	wrapped.beforeCreateLabel = func(label *model.Label) error {
+		writes = append(writes, label.Val)
+		if len(writes) == 1 {
+			close(firstWriteStarted)
+			<-releaseFirstWrite
+			return writeErr
+		}
+		return nil
+	}
+
+	serverErr := make(chan error, 2)
+	cursors := make(chan string, 2)
+	var connections atomic.Int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		con, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer con.Close()
+		cursors <- r.URL.Query().Get("cursor")
+		if connections.Add(1) == 2 {
+			for _, frame := range frames {
+				if err := con.WriteMessage(websocket.BinaryMessage, frame); err != nil {
+					serverErr <- err
+					return
+				}
+			}
+			return
+		}
+		if err := con.WriteMessage(websocket.BinaryMessage, frames[0]); err != nil {
+			serverErr <- err
+			return
+		}
+		select {
+		case <-firstWriteStarted:
+		case <-time.After(5 * time.Second):
+			serverErr <- errors.New("timed out waiting for the first label write")
+			return
+		}
+		if err := con.WriteMessage(websocket.BinaryMessage, frames[1]); err != nil {
+			serverErr <- err
+			return
+		}
+		pongReceived := make(chan struct{})
+		con.SetPongHandler(func(string) error {
+			close(pongReceived)
+			return nil
+		})
+		readDone := make(chan error, 1)
+		go func() {
+			_, _, err := con.NextReader()
+			readDone <- err
+		}()
+		// The pong arrives only after the client has read and queued frame two.
+		if err := con.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)); err != nil {
+			serverErr <- err
+			return
+		}
+		select {
+		case <-pongReceived:
+		case err := <-readDone:
+			serverErr <- fmt.Errorf("websocket queue barrier: %w", err)
+			return
+		case <-time.After(5 * time.Second):
+			serverErr <- errors.New("timed out waiting for the websocket queue barrier")
+			return
+		}
+		close(secondBatchQueued)
+		select {
+		case err := <-readDone:
+			if err == nil {
+				serverErr <- errors.New("labeler stream sent an unexpected data frame")
+			}
+		case <-time.After(5 * time.Second):
+			serverErr <- errors.New("timed out waiting for the labeler to disconnect")
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	defer func() {
+		select {
+		case <-releaseFirstWrite:
+		default:
+			close(releaseFirstWrite)
+		}
+	}()
+	useLabelerTestIdentity(atsync, pub, srv.URL)
+
+	startRetry := func() <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			done <- atsync.StartLabelerFirehoseRetry(ctx, testLabelerDID)
+		}()
+		return done
+	}
+	waitRetry := func(done <-chan error) error {
+		t.Helper()
+		select {
+		case err := <-done:
+			return err
+		case err := <-serverErr:
+			t.Fatalf("labeler server failed: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the labeler stream")
+		}
+		return nil
+	}
+	nextCursor := func() string {
+		t.Helper()
+		select {
+		case cursor := <-cursors:
+			return cursor
+		case err := <-serverErr:
+			t.Fatalf("labeler server failed: %v", err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the labeler cursor")
+		}
+		return ""
+	}
+
+	done := startRetry()
+	select {
+	case <-secondBatchQueued:
+	case err := <-serverErr:
+		t.Fatalf("labeler server failed: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the second batch to queue")
+	}
+	close(releaseFirstWrite)
+	require.Error(t, waitRetry(done))
+	require.Equal(t, "7", nextCursor())
+	require.Equal(t, []string{"first"}, writes, "the queued batch must not attempt a write")
+	labeler, err := mod.GetLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), labeler.Cursor)
+	labels, err := mod.GetActiveLabels(testLabelTargetDID)
+	require.NoError(t, err)
+	require.Empty(t, labels)
+
+	// Reconnect from the saved cursor and replay both batches successfully.
+	done = startRetry()
+	require.Error(t, waitRetry(done))
+	require.Equal(t, "7", nextCursor())
+	require.Equal(t, []string{"first", "first", "second"}, writes)
+	labeler, err = mod.GetLabeler(testLabelerDID)
+	require.NoError(t, err)
+	require.Equal(t, int64(43), labeler.Cursor)
+	labels, err = mod.GetActiveLabels(testLabelTargetDID)
+	require.NoError(t, err)
+	require.Len(t, labels, 2)
+	require.ElementsMatch(t, []string{"first", "second"}, []string{labels[0].Val, labels[1].Val})
+	select {
+	case err := <-serverErr:
+		t.Fatalf("labeler server failed: %v", err)
+	default:
+	}
+}
+
 func TestLabelerFirehoseReconnectBackoff(t *testing.T) {
 	atsync, _, _ := offlineSynchronizer(t)
 	_, pub := labelerTestKey(t)
@@ -202,18 +421,7 @@ func TestLabelerFirehoseReconnectBackoff(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	dir := identity.NewMockDirectory()
-	dir.Insert(identity.Identity{
-		DID:    syntax.DID(testLabelerDID),
-		Handle: syntax.Handle("labeler.test"),
-		Services: map[string]identity.ServiceEndpoint{
-			"atproto_labeler": {Type: "AtprotoLabeler", URL: srv.URL},
-		},
-		Keys: map[string]identity.VerificationMethod{
-			"atproto_label": {Type: "Multikey", PublicKeyMultibase: pub.Multibase()},
-		},
-	})
-	atsync.PLCDirectory, atsync.CachedPLCDirectory = dir, dir
+	useLabelerTestIdentity(atsync, pub, srv.URL)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

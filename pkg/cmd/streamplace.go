@@ -21,6 +21,7 @@ import (
 	"stream.place/streamplace/pkg/acme"
 	"stream.place/streamplace/pkg/branding"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -659,38 +660,43 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		}
 		return vod.GenerateStoryboard(ctx, vodStore, cid)
 	})
-	var liveTranscodeEngine transcode.Engine
-	newLocalEngine := func() (transcode.Engine, error) {
+	newLocalEngine := func(mode transcode.Mode) (transcode.Engine, error) {
 		signer, err := transcode.StationSigner(cli)
 		if err != nil {
 			return nil, err
 		}
-		if cli.TranscodeBackend == "livepeer" || (cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "") {
+		// Livepeer only handles live muxed H.264+audio; VOD auto-selects GStreamer.
+		if cli.TranscodeBackend == "livepeer" || (mode == transcode.ModeLive && cli.TranscodeBackend == "" && cli.LivepeerGatewayURL != "") {
 			return transcode.NewLivepeerEngine(cli, signer), nil
 		}
 		return transcode.NewGStreamerEngine(signer, cli.TranscodeConcurrency), nil
 	}
 	if cli.TranscodeLive {
-		eng, err := newLocalEngine()
+		eng, err := newLocalEngine(transcode.ModeLive)
 		if err != nil {
 			log.Warn(ctx, "live transcoding enabled but engine unavailable", "error", err)
 		} else {
-			liveTranscodeEngine = eng
-			d.SetTranscodeEngine(liveTranscodeEngine)
+			d.SetTranscodeEngine(eng)
 		}
 	}
+	var vodTranscodeMu sync.Mutex
+	var vodTranscodeEngine transcode.Engine
 	state.SetVODTranscoder(func(ctx context.Context, t statedb.VODTranscodeTask) error {
 		if vodStore == nil {
 			return fmt.Errorf("vod-transcode: no VOD store configured")
 		}
-		eng := liveTranscodeEngine
+		vodTranscodeMu.Lock()
+		eng := vodTranscodeEngine
 		if eng == nil {
 			var err error
-			eng, err = newLocalEngine()
+			eng, err = newLocalEngine(transcode.ModeVOD)
 			if err != nil {
+				vodTranscodeMu.Unlock()
 				return fmt.Errorf("vod-transcode: init engine: %w", err)
 			}
+			vodTranscodeEngine = eng
 		}
+		vodTranscodeMu.Unlock()
 		_, err := transcode.TranscodeVODTrack(ctx, cli, state, vodStore, eng, transcode.VODTranscodeInput{
 			SourceCID: t.SourceCID,
 			SourceURI: t.SourceURI,

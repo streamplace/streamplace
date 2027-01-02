@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto"
 	"fmt"
+	"time"
 
 	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/config"
@@ -105,9 +106,18 @@ func (s *Signer) DIDKey() (string, error) {
 	return pub.DIDKey(), nil
 }
 
+type videoTrackInfo struct {
+	Bytes      []byte
+	Codec      string
+	Timescale  uint32
+	Width      uint32
+	Height     uint32
+	DurationNS int64
+}
+
 // sourceVideoInfo extracts the primary video track's raw canonical bytes,
-// codec string, and timescale from a canonical MUXL segment.
-func sourceVideoInfo(ctx context.Context, seg []byte) (videoBytes []byte, codec string, timescale uint32, width, height uint32, err error) {
+// codec string, timescale, dimensions, and duration from a canonical MUXL segment.
+func sourceVideoInfo(ctx context.Context, seg []byte) (videoTrackInfo, error) {
 	events := make(chan *muxl.MuxlEvent, 16)
 	unwrapErr := make(chan error, 1)
 	go func() {
@@ -116,6 +126,7 @@ func sourceVideoInfo(ctx context.Context, seg []byte) (videoBytes []byte, codec 
 	}()
 	var cat *muxl.MuxlCatalog
 	tracks := map[string][]byte{}
+	durations := map[string]uint64{}
 	for ev := range events {
 		if ev.Type == "init" && ev.Catalog != nil {
 			cat = ev.Catalog
@@ -124,13 +135,16 @@ func sourceVideoInfo(ctx context.Context, seg []byte) (videoBytes []byte, codec 
 			for tid, chunk := range ev.Tracks {
 				tracks[tid] = append(tracks[tid], chunk...)
 			}
+			for tid, dur := range ev.Durations {
+				durations[tid] += dur
+			}
 		}
 	}
 	if err := <-unwrapErr; err != nil {
-		return nil, "", 0, 0, 0, fmt.Errorf("unwrap source segment: %w", err)
+		return videoTrackInfo{}, fmt.Errorf("unwrap source segment: %w", err)
 	}
 	if cat == nil || cat.Video == nil || len(cat.Video.Renditions) == 0 {
-		return nil, "", 0, 0, 0, fmt.Errorf("source segment has no video track")
+		return videoTrackInfo{}, fmt.Errorf("source segment has no video track")
 	}
 	var chosen muxl.MuxlVideoConfig
 	var chosenTID uint32
@@ -143,9 +157,24 @@ func sourceVideoInfo(ctx context.Context, seg []byte) (videoBytes []byte, codec 
 	key := fmt.Sprintf("%d", chosenTID)
 	raw := tracks[key]
 	if len(raw) == 0 {
-		return nil, "", 0, 0, 0, fmt.Errorf("source video track %d bytes missing", chosenTID)
+		return videoTrackInfo{}, fmt.Errorf("source video track %d bytes missing", chosenTID)
 	}
-	return raw, chosen.Codec, chosen.Timescale(), chosen.CodedWidth, chosen.CodedHeight, nil
+	ts := chosen.Timescale()
+	var durNS int64
+	if durations[key] > 0 && ts > 0 {
+		durNS = int64(float64(durations[key]) / float64(ts) * float64(time.Second))
+	}
+	if durNS <= 0 {
+		durNS = int64(time.Second)
+	}
+	return videoTrackInfo{
+		Bytes:      raw,
+		Codec:      chosen.Codec,
+		Timescale:  ts,
+		Width:      chosen.CodedWidth,
+		Height:     chosen.CodedHeight,
+		DurationNS: durNS,
+	}, nil
 }
 
 // WrapFMP4 wraps bare canonical MUXL bytes as a fragmented MP4 suitable for qtdemux.

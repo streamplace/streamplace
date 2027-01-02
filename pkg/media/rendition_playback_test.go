@@ -101,3 +101,21 @@ func TestPublishRenditionsForPlaybackKeepsAvailableQualities(t *testing.T) {
 	}
 	require.Empty(t, unmatched.C)
 }
+
+func TestPacketizeRenditionsNamedUsesPlaybackName(t *testing.T) {
+	ctx := context.Background()
+	src := sourceSegmentForTest(t)
+	r160 := renditionMP4(t, 160, 120)
+	cert, keyPEM := nodeSignerForTest(t)
+	mm := &MediaManager{cli: &config.CLI{BroadcasterHost: "node.test"}}
+	addendum, err := mm.mintVideoRenditions(ctx, src, []RenditionInput{{Name: "120p-h264", MP4: r160}}, cert, keyPEM)
+	require.NoError(t, err)
+
+	named := mm.PacketizeRenditionsNamed(ctx, src, addendum)
+	require.Len(t, named, 1)
+	require.Equal(t, RenditionTrackID(0), named[0].TrackID)
+	require.Equal(t, "120p", named[0].Name)
+	require.NotNil(t, named[0].Packet)
+	require.NotEmpty(t, named[0].Packet.Video)
+	require.NotEmpty(t, named[0].Packet.Audio)
+}

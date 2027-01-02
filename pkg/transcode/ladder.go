@@ -44,10 +44,34 @@ func ParseLadderJSON(data []byte) ([]Target, error) {
 	return rungs, nil
 }
 
+// DefaultH264Ladder returns Streamplace's standard H.264 ladder, used as the
+// default for H.264-only backends such as Livepeer when no runtime override is set.
+func DefaultH264Ladder() []Target {
+	out := make([]Target, 0, len(renditions.DesiredRenditions))
+	for _, r := range renditions.DesiredRenditions {
+		out = append(out, Target{
+			Name:      r.Name,
+			MediaType: "video",
+			Codec:     "h264",
+			Width:     int(r.Width),
+			Height:    int(r.Height),
+			Bitrate:   r.Bitrate,
+		})
+	}
+	return out
+}
+
 // ResolveLadder loads the active runtime transcoding ladder for broadcasterDID
 // from shared statedb's transcodeLadder branding key. When unset, it falls back
 // to legacy --transcode-renditions (if provided) or DefaultLadder (high-quality AV1).
 func ResolveLadder(state *statedb.StatefulDB, broadcasterDID, legacyRenditions string) []Target {
+	return ResolveLadderForEngine(state, broadcasterDID, legacyRenditions, nil)
+}
+
+// ResolveLadderForEngine behaves like ResolveLadder, falling back to
+// DefaultH264Ladder for H.264-only engines (e.g. Livepeer) when no explicit
+// runtime branding ladder or legacy flag is configured.
+func ResolveLadderForEngine(state *statedb.StatefulDB, broadcasterDID, legacyRenditions string, eng Engine) []Target {
 	if state != nil && broadcasterDID != "" {
 		if b, err := state.GetBrandingBlob(broadcasterDID, BrandingLadderKey); err == nil && b != nil && len(b.Data) > 0 {
 			if parsed, perr := ParseLadderJSON(b.Data); perr == nil {
@@ -70,6 +94,9 @@ func ResolveLadder(state *statedb.StatefulDB, broadcasterDID, legacyRenditions s
 			}
 			return out
 		}
+	}
+	if _, isLivepeer := eng.(*LivepeerEngine); isLivepeer {
+		return DefaultH264Ladder()
 	}
 	return DefaultLadder()
 }

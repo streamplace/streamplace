@@ -111,6 +111,7 @@ type StreamSession struct {
 	transcoding     atomic.Pointer[context.Context]
 	transcodeEngine transcode.Engine
 	transcodeSeq    atomic.Uint64
+	transcodeBusy   atomic.Bool
 }
 
 // bitrateMargin is the wiggle room over the configured maximum before a stream
@@ -1078,8 +1079,16 @@ func (ss *StreamSession) transcodeWithEngine(ctx context.Context, spseg *placest
 	if len(notif.Muxl) == 0 || len(spseg.Video) == 0 {
 		return nil
 	}
+	// Run at most one live encode pipeline per stream so slow software encoding
+	// sheds load instead of piling up concurrent pipelines and latency.
+	if !ss.transcodeBusy.CompareAndSwap(false, true) {
+		log.Debug(ctx, "transcode: skipping live segment while previous encode is still running")
+		return nil
+	}
+	defer ss.transcodeBusy.Store(false)
+
 	v := spseg.Video[0]
-	ladder := transcode.ResolveLadder(ss.statefulDB, ss.cli.BroadcasterDID(), ss.cli.TranscodeRenditions)
+	ladder := transcode.ResolveLadderForEngine(ss.statefulDB, ss.cli.BroadcasterDID(), ss.cli.TranscodeRenditions, ss.transcodeEngine)
 	targets := transcode.TargetsForSource(ladder, int(v.Width), int(v.Height), v.Codec)
 	if len(targets) == 0 {
 		return nil
@@ -1106,10 +1115,6 @@ func (ss *StreamSession) transcodeWithEngine(ctx context.Context, spseg *placest
 	}()
 
 	var addendum []byte
-	targetNames := make(map[uint32]string, len(targets))
-	for _, t := range targets {
-		targetNames[t.ID] = t.Name
-	}
 	for seg := range outCh {
 		addendum = append(addendum, seg.Data...)
 	}
@@ -1125,7 +1130,7 @@ func (ss *StreamSession) transcodeWithEngine(ctx context.Context, spseg *placest
 	}
 	spmetrics.TranscodeSuccessesTotal.Inc()
 
-	paired := ss.mm.PacketizeRenditions(ctx, notif.Muxl, addendum)
+	paired := ss.mm.PacketizeRenditionsNamed(ctx, notif.Muxl, addendum)
 	if !tn.wait(ctx) || ctx.Err() != nil {
 		log.Warn(ctx, "rendition abandoned, not published", "rendition", "all", "roleLost", ctx.Err() != nil)
 		return nil
@@ -1138,13 +1143,12 @@ func (ss *StreamSession) transcodeWithEngine(ctx context.Context, spseg *placest
 		Muxl:      addendum,
 		Published: notif.Metadata.Published,
 	})
-	for tid, packet := range paired {
-		name := targetNames[tid]
-		if name == "" || packet == nil {
+	for _, p := range paired {
+		if p.Name == "" || p.Packet == nil {
 			continue
 		}
-		ss.bus.PublishSegment(ctx, spseg.Creator, name, &bus.Seg{
-			PacketizedData: packet,
+		ss.bus.PublishSegment(ctx, spseg.Creator, p.Name, &bus.Seg{
+			PacketizedData: p.Packet,
 			Published:      notif.Metadata.Published,
 		})
 	}

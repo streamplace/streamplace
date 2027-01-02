@@ -3,7 +3,9 @@ package transcode
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -199,4 +201,95 @@ func TestTranscodeVODTrackEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, origins, 1)
 	require.Equal(t, cli.ServerDID(), origins[0].ServerDID)
+}
+
+type failingEngine struct{ err error }
+
+func (f failingEngine) Transcode(_ context.Context, _ JobSpec, _ <-chan Segment, _ chan<- Segment) error {
+	return f.err
+}
+
+func TestTranscodeVODTrackEarlyEngineErrorDoesNotDeadlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	// Build a multi-GoP canonical source blob with more segments than inCh buffer (4).
+	frag, err := test.Files.ReadFile("fixtures/h264-opus-frag.mp4")
+	require.NoError(t, err)
+	canon, err := muxl.RunMuxlCanonicalize(ctx, frag, nil)
+	require.NoError(t, err)
+	byTrack, err := media.SplitCanonicalTracks(ctx, canon)
+	require.NoError(t, err)
+	var multi bytes.Buffer
+	for range 8 {
+		multi.Write(byTrack[1])
+	}
+	srcTracks, err := vod.StoreCanonicalTracks(ctx, store, vod.StagingPrefix+"multi", bytes.NewReader(multi.Bytes()))
+	require.NoError(t, err)
+	require.Len(t, srcTracks, 1)
+
+	wantErr := errors.New("boom: encoder crashed on first frame")
+	_, err = TranscodeVODTrack(ctx, nil, nil, store, failingEngine{err: wantErr}, VODTranscodeInput{
+		SourceCID: srcTracks[0].CID,
+		SourceDID: "did:plc:creator",
+		Targets:   []Target{{ID: 100, Name: "120p-av1", MediaType: "video", Codec: "av1", Width: 160, Height: 120}},
+	})
+	require.ErrorIs(t, err, wantErr)
+}
+
+func TestLivepeerEngineDefaultsAndGuards(t *testing.T) {
+	ctx := context.Background()
+	priv, _, err := spkey.GenerateStreamKey()
+	require.NoError(t, err)
+	cs, err := spkey.KeyToSigner(priv)
+	require.NoError(t, err)
+	signer, err := SignerFromCrypto(cs)
+	require.NoError(t, err)
+
+	lp := NewLivepeerEngine(&config.CLI{LivepeerGatewayURL: "http://127.0.0.1:9"}, signer)
+
+	// ResolveLadderForEngine defaults to H.264 for Livepeer, AV1 for GStreamer.
+	lpLadder := ResolveLadderForEngine(nil, "", "", lp)
+	require.NotEmpty(t, lpLadder)
+	for _, rung := range lpLadder {
+		require.Equal(t, "h264", rung.Codec)
+	}
+	gstLadder := ResolveLadderForEngine(nil, "", "", NewGStreamerEngine(signer, 1))
+	require.NotEmpty(t, gstLadder)
+	require.Equal(t, "av1", gstLadder[0].Codec)
+
+	// Livepeer explicitly rejects ModeVOD (single-track audio-less blobs).
+	inCh := make(chan Segment)
+	close(inCh)
+	outCh := make(chan Segment, 1)
+	err = lp.Transcode(ctx, JobSpec{
+		Mode:      ModeVOD,
+		SourceDID: "did:plc:creator",
+		Targets:   []Target{{ID: 100, Name: "360p-h264", MediaType: "video", Codec: "h264", Width: 640, Height: 360}},
+	}, inCh, outCh)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "VOD")
+
+	// Livepeer explicitly rejects non-empty target lists with no H.264 targets.
+	inCh2 := make(chan Segment)
+	close(inCh2)
+	err = lp.Transcode(ctx, JobSpec{
+		Mode:      ModeLive,
+		SourceDID: "did:plc:creator",
+		Targets:   []Target{{ID: 100, Name: "360p-av1", MediaType: "video", Codec: "av1", Width: 640, Height: 360}},
+	}, inCh2, outCh)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "only supports h264")
+
+	// sourceVideoInfo extracts positive nanosecond duration for Livepeer spseg.Duration.
+	frag, err := test.Files.ReadFile("fixtures/h264-opus-frag.mp4")
+	require.NoError(t, err)
+	canon, err := muxl.RunMuxlCanonicalize(ctx, frag, nil)
+	require.NoError(t, err)
+	info, err := sourceVideoInfo(ctx, canon)
+	require.NoError(t, err)
+	require.Greater(t, info.DurationNS, int64(0))
 }

@@ -37,9 +37,9 @@ func sourceOpus(ctx context.Context, seg []byte) (uint64, map[string][]byte, boo
 		return 0, nil, false
 	}
 	// The renditions are transcoded from, and retimed onto, the source's
-	// first H.264 track.
+	// primary video track (lowest track ID, whether H.264, AV1, etc.).
 	var videoID string
-	if v, _, ok := pickVideoTrack(cat, onlyH264); ok {
+	if v, _, ok := pickVideoTrack(cat, nil); ok {
 		videoID = strconv.FormatUint(uint64(v.TrackID()), 10)
 	}
 	all := audioTracks(cat)
@@ -140,9 +140,28 @@ func (mm *MediaManager) PublishRenditionsForPlayback(ctx context.Context, did st
 		return ErrAudioSourceMissing
 	}
 	for _, p := range packets {
-		mm.bus.PublishSegment(ctx, did, p.name, &bus.Seg{PacketizedData: p.packet, Published: published})
+		mm.bus.PublishSegment(ctx, did, p.Name, &bus.Seg{PacketizedData: p.Packet, Published: published})
 	}
 	return nil
+}
+
+// RenditionPacket is one rendition track of an addendum, packetized under its
+// dimension-based playback name (e.g. "720p", "360p").
+type RenditionPacket struct {
+	TrackID uint32
+	Name    string
+	Packet  *bus.PacketizedSegment
+}
+
+// PacketizeRenditionsNamed packetizes each rendition of an addendum this node
+// minted from source, paired with source's own Opus tracks, preserving each
+// rendition's dimension-based playback name.
+func (mm *MediaManager) PacketizeRenditionsNamed(ctx context.Context, source, addendum []byte) []RenditionPacket {
+	_, opus, ok := sourceOpus(ctx, source)
+	if !ok {
+		return nil
+	}
+	return mm.renditionPackets(ctx, addendum, func(uint64) map[string][]byte { return opus })
 }
 
 // PacketizeRenditions packetizes each rendition of an addendum this node
@@ -151,28 +170,21 @@ func (mm *MediaManager) PublishRenditionsForPlayback(ctx context.Context, did st
 // track id (see RenditionTrackID); a rendition that can't be paired is
 // missing from it.
 func (mm *MediaManager) PacketizeRenditions(ctx context.Context, source, addendum []byte) map[uint32]*bus.PacketizedSegment {
-	_, opus, ok := sourceOpus(ctx, source)
-	if !ok {
+	packets := mm.PacketizeRenditionsNamed(ctx, source, addendum)
+	if len(packets) == 0 {
 		return nil
 	}
-	out := map[uint32]*bus.PacketizedSegment{}
-	for _, p := range mm.renditionPackets(ctx, addendum, func(uint64) map[string][]byte { return opus }) {
-		out[p.trackID] = p.packet
+	out := make(map[uint32]*bus.PacketizedSegment, len(packets))
+	for _, p := range packets {
+		out[p.TrackID] = p.Packet
 	}
 	return out
-}
-
-// renditionPacket is one rendition track of an addendum, packetized.
-type renditionPacket struct {
-	trackID uint32
-	name    string // from its coded size, as live HLS names it
-	packet  *bus.PacketizedSegment
 }
 
 // renditionPackets packetizes each rendition track in an addendum together
 // with the source Opus tracks opusAt returns for its first decode time, in
 // track-id order.
-func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, opusAt func(tfdt uint64) map[string][]byte) []renditionPacket {
+func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, opusAt func(tfdt uint64) map[string][]byte) []RenditionPacket {
 	if len(addendum) == 0 {
 		return nil
 	}
@@ -189,7 +201,7 @@ func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, o
 	// own pipeline, and a quality publishes only once all are ready.
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	var packets []renditionPacket
+	var packets []RenditionPacket
 	for _, v := range cat.Video.Renditions {
 		id := strconv.FormatUint(uint64(v.TrackID()), 10)
 		video := tracks[id]
@@ -220,11 +232,11 @@ func (mm *MediaManager) renditionPackets(ctx context.Context, addendum []byte, o
 				return
 			}
 			mu.Lock()
-			packets = append(packets, renditionPacket{trackID: v.TrackID(), name: name, packet: packet})
+			packets = append(packets, RenditionPacket{TrackID: v.TrackID(), Name: name, Packet: packet})
 			mu.Unlock()
 		})
 	}
 	wg.Wait()
-	sort.Slice(packets, func(i, j int) bool { return packets[i].trackID < packets[j].trackID })
+	sort.Slice(packets, func(i, j int) bool { return packets[i].TrackID < packets[j].TrackID })
 	return packets
 }

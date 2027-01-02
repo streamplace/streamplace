@@ -196,21 +196,21 @@ func (e *GStreamerEngine) transcodeVOD(ctx context.Context, spec JobSpec, target
 }
 
 func (e *GStreamerEngine) transcodeGoP(ctx context.Context, spec JobSpec, targets []Target, seg Segment) ([]Segment, error) {
-	srcVideo, srcCodec, srcTS, _, _, err := sourceVideoInfo(ctx, seg.Data)
+	info, err := sourceVideoInfo(ctx, seg.Data)
 	if err != nil {
 		return nil, err
 	}
-	fmp4, err := WrapFMP4(ctx, srcVideo)
+	fmp4, err := WrapFMP4(ctx, info.Bytes)
 	if err != nil {
 		return nil, err
 	}
-	decChain, err := videoDecoderChain(srcCodec)
+	decChain, err := videoDecoderChain(info.Codec)
 	if err != nil {
 		return nil, err
 	}
 
 	// Single decode + tee fan-out across all requested targets for this GoP.
-	encodedByTarget, err := runTranscodePipeline(ctx, fmp4, decChain, targets, spec.Mode, srcTS)
+	encodedByTarget, err := runTranscodePipeline(ctx, fmp4, decChain, targets, spec.Mode, info.Timescale)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (e *GStreamerEngine) transcodeGoP(ctx context.Context, spec JobSpec, target
 		if len(mp4) == 0 {
 			return nil, fmt.Errorf("transcode target %q (track %d) produced 0 bytes", t.Name, t.ID)
 		}
-		signed, err := RetimeAndSign(ctx, srcVideo, srcTS, mp4, t.ID, spec.SourceDID, e.Signer)
+		signed, err := RetimeAndSign(ctx, info.Bytes, info.Timescale, mp4, t.ID, spec.SourceDID, e.Signer)
 		if err != nil {
 			return nil, fmt.Errorf("retime/sign target %q: %w", t.Name, err)
 		}

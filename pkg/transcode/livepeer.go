@@ -53,6 +53,9 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 	if e.Signer == nil {
 		return errors.New("transcode signer is required")
 	}
+	if spec.Mode == ModeVOD {
+		return errors.New("livepeer backend only supports live muxed video+audio segments; use gstreamer backend for VOD transcoding")
+	}
 
 	var h264Targets []Target
 	rs := make(renditions.Renditions, 0, len(spec.Targets))
@@ -72,6 +75,9 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 		})
 	}
 	if len(h264Targets) == 0 {
+		if len(spec.Targets) > 0 {
+			return fmt.Errorf("livepeer backend only supports h264 targets; none of the %d requested targets are h264", len(spec.Targets))
+		}
 		for range in {
 		}
 		return nil
@@ -86,7 +92,7 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		srcVideo, srcCodec, srcTS, srcW, srcH, err := sourceVideoInfo(ctx, seg.Data)
+		info, err := sourceVideoInfo(ctx, seg.Data)
 		if err != nil {
 			if spec.Mode == ModeLive {
 				log.Warn(ctx, "livepeer transcode: skipping unreadable source segment", "seq", seg.Seq, "error", err)
@@ -94,11 +100,11 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 			}
 			return err
 		}
-		if normalizeCodecFamily(srcCodec) != "h264" {
+		if normalizeCodecFamily(info.Codec) != "h264" {
 			if spec.Mode == ModeLive {
 				continue
 			}
-			return fmt.Errorf("livepeer backend only accepts h264 input, got %q", srcCodec)
+			return fmt.Errorf("livepeer backend only accepts h264 input, got %q", info.Codec)
 		}
 		pres, err := media.PresentationWithOpus(ctx, seg.Data)
 		if err != nil {
@@ -107,12 +113,14 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 			}
 			return fmt.Errorf("livepeer presentation: %w", err)
 		}
+		dur := info.DurationNS
 		spseg := &placestream.Segment{
-			Creator: spec.SourceDID,
+			Creator:  spec.SourceDID,
+			Duration: &dur,
 			Video: []placestream.Segment_Video{{
 				Codec:  "h264",
-				Width:  int64(srcW),
-				Height: int64(srcH),
+				Width:  int64(info.Width),
+				Height: int64(info.Height),
 			}},
 		}
 		mp4s, err := lp.PostSegmentToGateway(ctx, pres, spseg, rs)
@@ -133,7 +141,7 @@ func (e *LivepeerEngine) Transcode(ctx context.Context, spec JobSpec, in <-chan 
 			if i >= len(h264Targets) || len(mp4) == 0 {
 				continue
 			}
-			signed, err := RetimeAndSign(ctx, srcVideo, srcTS, mp4, h264Targets[i].ID, spec.SourceDID, e.Signer)
+			signed, err := RetimeAndSign(ctx, info.Bytes, info.Timescale, mp4, h264Targets[i].ID, spec.SourceDID, e.Signer)
 			if err != nil {
 				if spec.Mode == ModeLive {
 					log.Warn(ctx, "livepeer transcode: sign failed", "target", h264Targets[i].Name, "error", err)

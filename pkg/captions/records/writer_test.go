@@ -65,6 +65,8 @@ func only(calls []publishCall, collection string) []publishCall {
 type fakeRepos struct {
 	mu    sync.Mutex
 	calls []publishCall
+	// deleted lists the records that were deleted, by URI.
+	deleted []string
 	// fail, when set, decides the error of each call by its 0-based index.
 	fail func(i int) error
 	// block, when set, holds every call until it is closed.
@@ -89,6 +91,13 @@ func (f *fakeRepos) Publish(ctx context.Context, target Target, collection, rkey
 		return "", err
 	}
 	return c.String(), nil
+}
+
+func (f *fakeRepos) Delete(_ context.Context, target Target, collection, rkey string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, recordURI(target.Repo, collection, rkey))
+	return nil
 }
 
 func (f *fakeRepos) snapshot() []publishCall {
@@ -660,6 +669,7 @@ func TestWriterNeverBlocksTheHub(t *testing.T) {
 }
 
 type fakeIndex struct {
+	Index
 	mu      sync.Mutex
 	indexed []string
 }

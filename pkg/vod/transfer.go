@@ -382,15 +382,18 @@ func regenerateSidecars(ctx context.Context, store blob.Store, contentCID string
 func dedupedInitCIDs(meta *Metafile) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(meta.Tracks))
+	add := func(cid string) {
+		if _, ok := seen[cid]; ok || cid == "" {
+			return
+		}
+		seen[cid] = struct{}{}
+		out = append(out, cid)
+	}
 	for _, tr := range meta.Tracks {
-		if tr.InitCID == "" {
-			continue
+		add(tr.InitCID)
+		for _, seg := range tr.Segments {
+			add(seg.InitCID)
 		}
-		if _, ok := seen[tr.InitCID]; ok {
-			continue
-		}
-		seen[tr.InitCID] = struct{}{}
-		out = append(out, tr.InitCID)
 	}
 	sort.Strings(out)
 	return out

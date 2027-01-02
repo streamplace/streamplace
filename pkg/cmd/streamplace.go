@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/carstore"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/livepeer/go-livepeer/cmd/livepeer/starter"
@@ -348,6 +349,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	}
 	// Every new playback session counts toward the streamer's running view
 	// total, filed under their current livestream record.
+	mm.RecordedSince = state.RecordedSince
 	mm.SetViewRecorder(func(streamer string) {
 		uri := ""
 		if ls, err := mod.GetLatestLivestreamForRepo(streamer); err == nil && ls != nil {
@@ -529,6 +531,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 
 	d := director.NewDirector(mm, mod, cli, b, op, state, replicator, ldb, atsync)
 	atsync.LivestreamEnded = d.CutoverLiveRecording
+	atsync.FlushLiveRecording = d.FlushLiveRecording
 	um, err := upload.New(ctx, cli, state)
 	if err != nil {
 		return err
@@ -537,6 +540,28 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if err != nil {
 		return fmt.Errorf("make vod store: %w", err)
 	}
+	// Everything that reads VODs can read the tracks of recordings still being
+	// made, too.
+	vodStore = vod.WithRecordedTracks(vodStore, state)
+	recordings := &vod.Recordings{
+		CLI: cli, State: state, Store: vodStore,
+		SigningKey: func(did string) string {
+			key, err := resolveLiveSigningKey(mod, did)
+			if err != nil {
+				log.Warn(ctx, "could not resolve the streamer's signing key for their track records", "did", did, "error", err)
+			}
+			return key
+		},
+		Published: func(_ context.Context, did string) {
+			if w := mm.CaptionRecords(); w != nil {
+				w.Flush(did)
+			}
+		},
+		Finished: func(ctx context.Context, did string, tracks []*statedb.RecordedTrack) {
+			finishTranscripts(ctx, mod, mm, did, tracks)
+		},
+	}
+	d.SetRecordings(recordings)
 	viewLog, err := makeViewLog(ctx, cli, vodStore, ldb)
 	if err != nil {
 		return fmt.Errorf("make view log: %w", err)
@@ -617,7 +642,14 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 		if vodStore == nil {
 			return "", "", fmt.Errorf("finalize-livestream-vod: no VOD store configured")
 		}
-		return vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, t.Publish.Record())
+		rec := t.Publish.Record()
+		uri, cid, err := vod.PublishVideo(ctx, state, vodStore, t.RepoDID, t.UploadID, rec)
+		if err == nil && mod != nil && rec != nil {
+			if aturi, perr := syntax.ParseATURI(uri); perr == nil {
+				_ = mod.UpsertVideo(ctx, *rec, aturi)
+			}
+		}
+		return uri, cid, err
 	})
 	state.SetStoryboardGenerator(func(ctx context.Context, cid string) error {
 		if vodStore == nil {
@@ -683,6 +715,7 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 	if err != nil {
 		return err
 	}
+	a.Recordings = recordings
 	if cli.ViewCountReportInterval > 0 {
 		counter := viewlog.NewLiveCounter(cli, state)
 		a.ViewCounter = counter
@@ -1594,6 +1627,30 @@ func runSync(ctx context.Context, build *config.BuildFlags, cmd *urfavecli.Comma
 	// nonzero; anything less than that heals on the next run, so it is logged
 	// and forgiven.
 	return atsync.Sweep(ctx)
+}
+
+// finishTranscripts makes the transcripts of a livestream name the last version
+// of its audio track, which some were written before.
+func finishTranscripts(ctx context.Context, mod model.Model, mm *media.MediaManager, did string, tracks []*statedb.RecordedTrack) {
+	w := mm.CaptionRecords()
+	if w == nil {
+		return
+	}
+	for _, t := range tracks {
+		if t.Type != "audio" || t.RecordCID == "" {
+			continue
+		}
+		streams, err := mod.GetLivestreamsForRepoInRange(did, time.UnixMilli(t.StartMs), time.UnixMilli(t.EndMs))
+		if err != nil {
+			log.Warn(ctx, "could not find the livestreams a finished recording is of", "did", did, "error", err)
+		}
+		audio := &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: t.URI, Cid: t.RecordCID}
+		for _, ls := range streams {
+			if _, err := w.Rewrite(ctx, did, ls.URI, audio, 0, 0, false); err != nil {
+				log.Warn(ctx, "could not finish a livestream's transcripts", "livestream", ls.URI, "error", err)
+			}
+		}
+	}
 }
 
 // resolveLiveSigningKey returns the did:key whose private half signed a

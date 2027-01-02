@@ -87,6 +87,22 @@ Record announcing a livestream is happening
 
 ---
 
+<a name="dvrwindow"></a>
+
+### `dvrWindow`
+
+**Type:** `object`
+
+How far back this node can rewind the running livestream.
+
+**Properties:**
+
+| Name    | Type     | Req'd | Description                                                                                 | Constraints        |
+| ------- | -------- | ----- | ------------------------------------------------------------------------------------------- | ------------------ |
+| `start` | `string` | ❌    | Start of the oldest footage viewers can rewind to. Absent when the stream can't be rewound. | Format: `datetime` |
+
+---
+
 <a name="teleportarrival"></a>
 
 ### `teleportArrival`
@@ -128,9 +144,9 @@ Record announcing a livestream is happening
 
 **Properties:**
 
-| Name         | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Req'd | Description | Constraints |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ----------- | ----------- |
-| `livestream` | Union of:<br/>&nbsp;&nbsp;[`#livestreamView`](#livestreamview)<br/>&nbsp;&nbsp;[`#viewerCount`](#viewercount)<br/>&nbsp;&nbsp;[`#teleportArrival`](#teleportarrival)<br/>&nbsp;&nbsp;[`#teleportCanceled`](#teleportcanceled)<br/>&nbsp;&nbsp;[`place.stream.defs#blockView`](/lex-reference/place-stream-defs#blockview)<br/>&nbsp;&nbsp;[`place.stream.defs#renditions`](/lex-reference/place-stream-defs#renditions)<br/>&nbsp;&nbsp;[`place.stream.defs#rendition`](/lex-reference/place-stream-defs#rendition)<br/>&nbsp;&nbsp;[`place.stream.chat.defs#messageView`](/lex-reference/place-stream-chat-defs#messageview)<br/>&nbsp;&nbsp;[`place.stream.chat.defs#pinnedRecordView`](/lex-reference/place-stream-chat-defs#pinnedrecordview) | ✅    |             |             |
+| Name         | Type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Req'd | Description | Constraints |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- | ----------- | ----------- |
+| `livestream` | Union of:<br/>&nbsp;&nbsp;[`#livestreamView`](#livestreamview)<br/>&nbsp;&nbsp;[`#viewerCount`](#viewercount)<br/>&nbsp;&nbsp;[`#dvrWindow`](#dvrwindow)<br/>&nbsp;&nbsp;[`#teleportArrival`](#teleportarrival)<br/>&nbsp;&nbsp;[`#teleportCanceled`](#teleportcanceled)<br/>&nbsp;&nbsp;[`place.stream.defs#blockView`](/lex-reference/place-stream-defs#blockview)<br/>&nbsp;&nbsp;[`place.stream.defs#renditions`](/lex-reference/place-stream-defs#renditions)<br/>&nbsp;&nbsp;[`place.stream.defs#rendition`](/lex-reference/place-stream-defs#rendition)<br/>&nbsp;&nbsp;[`place.stream.chat.defs#messageView`](/lex-reference/place-stream-chat-defs#messageview)<br/>&nbsp;&nbsp;[`place.stream.chat.defs#pinnedRecordView`](/lex-reference/place-stream-chat-defs#pinnedrecordview) | ✅    |             |             |
 
 ---
 
@@ -286,6 +302,17 @@ Record announcing a livestream is happening
         }
       }
     },
+    "dvrWindow": {
+      "type": "object",
+      "description": "How far back this node can rewind the running livestream.",
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Start of the oldest footage viewers can rewind to. Absent when the stream can't be rewound."
+        }
+      }
+    },
     "teleportArrival": {
       "type": "object",
       "required": ["teleportUri", "source", "viewerCount", "startsAt"],
@@ -341,6 +368,7 @@ Record announcing a livestream is happening
           "refs": [
             "#livestreamView",
             "#viewerCount",
+            "#dvrWindow",
             "#teleportArrival",
             "#teleportCanceled",
             "place.stream.defs#blockView",

@@ -271,6 +271,7 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	if meta.DistributionPolicy != nil && meta.DistributionPolicy.ClippingPolicy != nil {
 		clipPolicy = *meta.DistributionPolicy.ClippingPolicy
 	}
+	dvrEnabled, dvrWindow := meta.DistributionPolicy.DVR()
 	mm.bufferSegmentWithPolicy(vs.repoDID, meta.StartTime.Time(), meta.Published, vs.local, clipPolicy, seg)
 
 	// Fold the validated segment into the streamer's live-HLS window, off the
@@ -279,7 +280,14 @@ func (mm *MediaManager) distributeSegment(ctx context.Context, vs *validatedSegm
 	// serve its live HLS. WithoutCancel keeps the feed alive past this request.
 	// Pre-live segments are folded in too; the handlers gate them on a
 	// playback token (see feedLiveWindow).
-	go mm.feedLiveWindow(context.WithoutCancel(ctx), vs.repoDID, seg, meta.StartTime.Time(), meta.Published)
+	feedCtx := context.WithoutCancel(ctx)
+	repoDID := vs.repoDID
+	segStart := meta.StartTime.Time()
+	segPub := meta.Published
+	mm.enqueueLiveWindowFeed(repoDID, func() {
+		dvrEnabled := dvrEnabled && mm.recording(feedCtx, repoDID)
+		mm.feedLiveWindowWithDVR(feedCtx, repoDID, seg, segStart, segPub, &dvrEnabled, dvrWindow)
+	})
 	if !vs.local {
 		// A replicated stream's renditions arrive separately; keep this
 		// segment's audio to pair them with (see PublishRenditionsForPlayback).

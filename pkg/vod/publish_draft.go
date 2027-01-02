@@ -228,7 +228,11 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	}
 	var tracks []PublishedTrack
 	if len(processed.Tracks) > 0 {
-		tracks, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks)
+		var published map[string]comatproto.RepoStrongRef
+		if published, err = recordedRefs(ctx, state, did, processed.Tracks); err != nil {
+			return nil, err
+		}
+		tracks, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks, published)
 	} else if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	} else {
@@ -246,6 +250,24 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 		}
 	}
 	return source, nil
+}
+
+// recordedRefs finds the records that tracks of a finished livestream already
+// have, by CID, from when it was live.
+func recordedRefs(ctx context.Context, state *statedb.StatefulDB, did string, tracks []TrackBlob) (map[string]comatproto.RepoStrongRef, error) {
+	cids := make([]string, len(tracks))
+	for i, t := range tracks {
+		cids[i] = t.CID
+	}
+	rows, err := state.RecordedTracksByCID(ctx, did, cids)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string]comatproto.RepoStrongRef, len(rows))
+	for _, row := range rows {
+		refs[row.CID] = comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: row.URI, Cid: row.RecordCID}
+	}
+	return refs, nil
 }
 
 // publishSharedBlobTracks publishes one place.stream.media.track record per

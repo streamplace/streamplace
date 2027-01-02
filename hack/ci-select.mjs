@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 // Empirical standalone CI durations (seconds) used for LPT shard bin-packing.
 // Unlisted or newly added spec/flow files default to DEFAULT_WEB_WEIGHT / DEFAULT_MAESTRO_WEIGHT.
 const WEB_SPEC_WEIGHTS = {
+  "flows/dvr-redaction.spec.ts": 230,
   "flows/service-worker.spec.ts": 165,
   "flows/header-user-search.spec.ts": 160,
   "flows/invalid-handle.spec.ts": 125,
@@ -26,6 +27,8 @@ const WEB_SPEC_WEIGHTS = {
   "flows/player-viewport.spec.ts": 75,
   "flows/lazy-navigation.spec.ts": 70,
   "flows/prelive-playback.spec.ts": 55,
+  "flows/clipping.spec.ts": 55,
+  "flows/captions.spec.ts": 55,
   "flows/vod-start-time.spec.ts": 50,
   "flows/stream.spec.ts": 46,
   "flows/best-effort-recording.spec.ts": 45,

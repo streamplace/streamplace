@@ -106,3 +106,36 @@ func (t *MediaDefs_SourceTracks) MarshalCBOR(w io.Writer) error {
 func (t *MediaDefs_SourceTracks) UnmarshalCBOR(r io.Reader) error {
 	return glex.UnmarshalCBOR(r, t)
 }
+
+// MediaDefs_SourceTracksClip is a "sourceTracksClip" in the place.stream.media.defs schema.
+//
+// A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.
+type MediaDefs_SourceTracksClip struct {
+	LexiconTypeID string `json:"$type,omitempty"`
+	// end: End time of the clip in milliseconds from the start of the tracks.
+	End int64 `json:"end"`
+	// start: Start time of the clip in milliseconds from the start of the tracks.
+	Start int64 `json:"start"`
+	// tracks: The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't.
+	Tracks []comatproto.RepoStrongRef `json:"tracks"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *MediaDefs_SourceTracksClip) RecordTypeID() string {
+	return "place.stream.media.defs#sourceTracksClip"
+}
+
+func (t *MediaDefs_SourceTracksClip) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "place.stream.media.defs#sourceTracksClip"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *MediaDefs_SourceTracksClip) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}

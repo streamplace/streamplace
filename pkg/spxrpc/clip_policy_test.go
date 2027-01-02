@@ -133,6 +133,10 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 		err := s.HandleGetVideoPlaylist(s.e.NewContext(req, rec))
 		return rec, err
 	}
+	_, err = playlistReq(clipURI)
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, err).Code, "a clip the streamer's policy rules out isn't played, whoever wrote its record")
+	parentRec.ClippingPolicy = &everyone
+	require.NoError(t, m.UpsertVideo(ctx, parentRec, parse(fixtureURI)))
 	rec, err := playlistReq(clipURI)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -230,6 +234,15 @@ func TestClippingPolicyAndClipGatePlayback(t *testing.T) {
 	blobRec2 := httptest.NewRecorder()
 	require.NoError(t, s.HandleGetVideoBlob(s.e.NewContext(blobReq2, blobRec2)))
 	require.Equal(t, http.StatusOK, blobRec2.Code)
+
+	// Redacting the stream reaches clips of it in other people's repos.
+	touched, err := (&redaction{s: s, Redaction: &vod.Redaction{DID: streamerDID}}).videos(ctx)
+	require.NoError(t, err)
+	byURI := map[string][]string{}
+	for _, v := range touched {
+		byURI[v.uri] = v.blobs
+	}
+	require.Equal(t, []string{"bafyliveclip"}, byURI[liveClipURI])
 
 	// The tracks of a clip can be asked for by their owner, the streamer, who has no
 	// video of them, for as long as one clip of them isn't gated.
@@ -610,4 +623,26 @@ func TestExportRange(t *testing.T) {
 		_, _, err := exportRange(bad[0], bad[1])
 		require.Equal(t, http.StatusBadRequest, requireHTTPError(t, err).Code)
 	}
+}
+
+// The length of a clip is how long it plays: one can span a cut of any length.
+func TestTracksClipLimitCountsWhatPlays(t *testing.T) {
+	ctx := context.Background()
+	m := newTestModel(t)
+	s := &Server{e: echo.New(), model: m, cli: &config.CLI{ServerHost: "node.test"}}
+	const viewer, uri = "did:plc:viewer1234567890abcdefg", "at://did:plc:viewer1234567890abcdefg/place.stream.video/clip"
+	hour := vod.MaxClipDuration.Milliseconds()
+	gate := func(track vod.MetafileTrack, start, end int64) error {
+		require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceTracksClip: &placestream.MediaDefs_SourceTracksClip{
+			Tracks: []comatproto.RepoStrongRef{{Uri: "at://" + fixtureDID + "/ing.dasl.muxl.track/1", Cid: "bafy"}}, Start: start, End: end,
+		}}}, syntax.ATURI(uri)))
+		meta := &vod.Metafile{SourceDID: fixtureDID, Tracks: map[string]vod.MetafileTrack{"1": track}}
+		return s.gateClipPolicy(ctx, uri, viewer, &resolvedVideo{clipStartMS: start, clipEndMS: &end}, meta)
+	}
+	after := uint64(3 * hour)
+	cut := vod.MetafileTrack{Type: "video", Timescale: 1000, Segments: []vod.MetafileSegment{{DurationTicks: 5000}, {DurationTicks: 5000, StartTicks: &after}}}
+	require.NoError(t, gate(cut, 0, 3*hour+5000))
+	whole := vod.MetafileTrack{Type: "video", Timescale: 1000, Segments: []vod.MetafileSegment{{DurationTicks: uint64(3 * hour)}}}
+	require.NoError(t, gate(whole, 0, hour))
+	require.Equal(t, http.StatusForbidden, requireHTTPError(t, gate(whole, 0, 2*hour)).Code)
 }

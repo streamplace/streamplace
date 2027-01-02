@@ -13,5 +13,7 @@ func (a *StreamplaceAPI) recordCaptions() captions.VideoCaptions {
 	if a.StatefulDB != nil {
 		p.Recording = records.StatedbRecording{State: a.StatefulDB}
 	}
-	return &vod.VideoCaptions{Model: a.Model, Store: a.PlaybackStore, Records: p}
+	v := &vod.VideoCaptions{Model: a.Model, Store: a.PlaybackStore, Records: p}
+	p.PlayedMS = v.PlayedMS
+	return v
 }

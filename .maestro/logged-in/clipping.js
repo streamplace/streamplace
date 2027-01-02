@@ -47,11 +47,10 @@ if (!liveClip) {
 if (
   !liveClip.value.source ||
   liveClip.value.source.$type !== "place.stream.media.defs#sourceTracks" ||
-  !Array.isArray(liveClip.value.source.tracks) ||
-  liveClip.value.source.tracks.length === 0
+  liveClip.value.source.tracks.length < 2
 ) {
   throw new Error(
-    `live clip missing published sourceTracks: ${JSON.stringify(liveClip.value.source)}`,
+    `live clip expected tracks of its own, got: ${JSON.stringify(liveClip.value.source)}`,
   );
 }
 for (const track of liveClip.value.source.tracks) {

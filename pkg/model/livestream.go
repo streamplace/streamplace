@@ -90,6 +90,67 @@ func (m *DBModel) GetLatestLivestreamForRepo(repoDID string) (*Livestream, error
 	return &livestream, nil
 }
 
+// GetLivestreamsForRepoInRange returns all livestream records for repoDID whose active
+// interval [created_at, min(ended_at, next.created_at)] overlaps [from, to], ordered chronologically.
+func (m *DBModel) GetLivestreamsForRepoInRange(repoDID string, from, to time.Time) ([]Livestream, error) {
+	var rows []Livestream
+	err := m.DB.
+		Preload("Repo").
+		Preload("Post").
+		Where("repo_did = ? AND created_at <= ?", repoDID, to.Add(5*time.Second)).
+		Order("created_at DESC").
+		Limit(50).
+		Find(&rows).Error
+	if err != nil {
+		return nil, fmt.Errorf("error retrieving livestreams in range: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	// Reverse to chronological (ASC) order.
+	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
+		rows[i], rows[j] = rows[j], rows[i]
+	}
+	var out []Livestream
+	for i := range rows {
+		ls := &rows[i]
+		start := ls.CreatedAt
+		var end *time.Time
+		if i+1 < len(rows) {
+			nextStart := rows[i+1].CreatedAt
+			end = &nextStart
+		}
+		if ls.Livestream != nil {
+			var rec placestream.Livestream
+			if derr := glex.DecodeCBOR(*ls.Livestream, &rec); derr == nil {
+				if rec.CreatedAt != "" {
+					if parsed, perr := time.Parse(time.RFC3339, rec.CreatedAt); perr == nil {
+						start = parsed
+					}
+				}
+				if rec.EndedAt != nil && *rec.EndedAt != "" {
+					if parsed, perr := time.Parse(time.RFC3339, *rec.EndedAt); perr == nil {
+						if end == nil || parsed.Before(*end) {
+							end = &parsed
+						}
+					}
+				}
+			}
+		}
+		if start.After(to) {
+			continue
+		}
+		if end != nil && end.Before(from) {
+			continue
+		}
+		out = append(out, *ls)
+	}
+	if len(out) == 0 {
+		out = append(out, rows[len(rows)-1])
+	}
+	return out, nil
+}
+
 func (m *DBModel) GetLivestreamByPostURI(postURI string) (*Livestream, error) {
 	var livestream Livestream
 	err := m.DB.

@@ -44,6 +44,7 @@ function makeState(overrides: Partial<LivestreamState> = {}): LivestreamState {
     captionTracks: [],
     liveCaptions: {},
     captionClock: null,
+    dvrStartMs: null,
     ...overrides,
   } as LivestreamState;
 }
@@ -661,4 +662,16 @@ describe("handleWebSocketMessages ingest problems", () => {
     expect(result.problems).toEqual([]);
     expect(result.ingestProblems).toEqual([]);
   });
+});
+
+it("follows how far back the node can rewind, and clears it", () => {
+  const dvrWindow = { $type: "place.stream.livestream#dvrWindow" };
+  const start = "2026-12-29T18:00:00.000Z";
+  const rewindable = handleWebSocketMessages(makeState(), [
+    { ...dvrWindow, start },
+  ]);
+  expect(rewindable.dvrStartMs).toBe(Date.parse(start));
+  expect(handleWebSocketMessages(rewindable, [dvrWindow]).dvrStartMs).toBe(
+    null,
+  );
 });

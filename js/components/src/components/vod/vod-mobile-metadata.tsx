@@ -1,5 +1,6 @@
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import {
+  Eraser,
   Scissors,
   Share2,
   SlidersHorizontal,
@@ -95,6 +96,9 @@ export function VodMobileMetadata() {
   );
   const canDeleteClip = canGateClip || isClipAuthor;
   const canManageVodPolicy = Boolean(!isClip && modPerms.canManageLivestream);
+  const canRedactVod = Boolean(
+    !isClip && (modPerms.isOwner || modPerms.canClip),
+  );
 
   const currentPolicy =
     (video?.clippingPolicy as "everyone" | "mods" | "off" | undefined) ??
@@ -303,6 +307,19 @@ export function VodMobileMetadata() {
             color={theme.colors.foreground}
           />
           <Text size="sm">Clip settings</Text>
+        </Button>
+      )}
+      {!embedded && canRedactVod && (
+        <Button
+          testID="vod-redact-button"
+          accessibilityLabel="Redact video"
+          variant="secondary"
+          size="sm"
+          width="min"
+          onPress={() => playerStore?.getState().setRedactModalOpen?.(true)}
+        >
+          <Eraser size={spacing[4]} color={theme.colors.foreground} />
+          <Text size="sm">Redact</Text>
         </Button>
       )}
       {!embedded && canDeleteClip && (

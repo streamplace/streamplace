@@ -196,6 +196,9 @@ export const handleWebSocketMessages = (
           ...state,
           renditions: message.renditions,
         };
+      } else if (place.stream.livestream.dvrWindow.isTypeOf(message)) {
+        const { start } = message as place.stream.livestream.DvrWindow;
+        state = { ...state, dvrStartMs: start ? Date.parse(start) : null };
       } else if (AppBskyActorDefs.isProfileViewBasic(message)) {
         state = {
           ...state,

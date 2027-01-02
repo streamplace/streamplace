@@ -23,6 +23,8 @@ Distribution and rebroadcast policy.
 | `allowedBroadcasters` | Array of `string` | ❌    | List of did:webs of the broadcasters you want to allow to distribute your content. "*" allows anyone. Starting a line with a "!" bans that broadcaster.                                                                                                                                                                                       |                                 |
 | `allowGenAiTraining`  | `boolean`         | ❌    | Whether this content may be used as training data for generative AI models. Absent means undeclared; Streamplace treats undeclared as false and stamps an explicit value into every minted segment. Covers generative AI only — non-generative machine learning (e.g. moderation, accessibility, speech models) is not governed by this flag. |                                 |
 | `clippingPolicy`      | `string`          | ❌    | Who may create clips from this content: 'everyone' (any signed-in user; default when undeclared), 'mods' (only the creator and moderators holding the 'clip' permission), or 'off' (clipping disabled). Stamped into every minted segment's S2PA manifest.                                                                                    | Enum: `everyone`, `mods`, `off` |
+| `dvrEnabled`          | `boolean`         | ❌    | Whether viewers may rewind this livestream (DVR). Streamplace then keeps ing.dasl.muxl.track and ing.dasl.taml.transcript records of the whole stream up to date in the streamer's repository while it is live. Absent means undeclared; Streamplace treats undeclared as false and stamps an explicit value into every minted segment.       |                                 |
+| `dvrWindowSeconds`    | `integer`         | ❌    | Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted.                                                                      |                                 |
 
 ---
 
@@ -56,6 +58,14 @@ Distribution and rebroadcast policy.
           "type": "string",
           "enum": ["everyone", "mods", "off"],
           "description": "Who may create clips from this content: 'everyone' (any signed-in user; default when undeclared), 'mods' (only the creator and moderators holding the 'clip' permission), or 'off' (clipping disabled). Stamped into every minted segment's S2PA manifest."
+        },
+        "dvrEnabled": {
+          "type": "boolean",
+          "description": "Whether viewers may rewind this livestream (DVR). Streamplace then keeps ing.dasl.muxl.track and ing.dasl.taml.transcript records of the whole stream up to date in the streamer's repository while it is live. Absent means undeclared; Streamplace treats undeclared as false and stamps an explicit value into every minted segment."
+        },
+        "dvrWindowSeconds": {
+          "type": "integer",
+          "description": "Maximum DVR rewind window in seconds for livestreams (e.g. 300 for 5 minutes). 0 or -1 sets no limit; nodes may still cap it (Streamplace at 24 hours). With a limit, no records of the stream are published, since they would name content that is about to be deleted."
         }
       }
     }

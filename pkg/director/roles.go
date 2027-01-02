@@ -78,7 +78,7 @@ func (ss *StreamSession) startRoles(repoDID string) {
 func (ss *StreamSession) startOriginRoles(repoDID string) {
 	ss.originRoles.Do(func() {
 		ctx := ss.ctx
-		if ss.cli.S3Configured() {
+		if ss.cli.S3Configured() || ss.vodStore != nil {
 			ss.contend(ctx, repoDID, role{
 				name:  roleRecord,
 				start: func(context.Context) error { return ss.startS3Upload(ctx, repoDID) },

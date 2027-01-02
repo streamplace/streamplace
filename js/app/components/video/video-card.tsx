@@ -49,11 +49,7 @@ export default function VideoCard({
   const duration = formatDuration(record.durationMs);
   const viewCount = video.viewCounts?.count ?? 0;
   const likeCount = video.likeCount ?? 0;
-  const isClip = Boolean(
-    record.source &&
-    "$type" in record.source &&
-    record.source.$type === "place.stream.media.defs#sourceClip",
-  );
+  const isClip = Boolean(record.isClip);
 
   return (
     <AQLink to={{ screen: "Video", params: { user, tid } }} style={{ flex: 1 }}>

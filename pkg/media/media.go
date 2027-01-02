@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,7 +62,9 @@ type MediaManager struct {
 	liveWindowLatest map[string]time.Time
 	// prelivePlayback is, per streamer, the one playback that may play their
 	// pre-live stream; guarded by liveWindowsMut.
-	prelivePlayback map[string]prelivePlay
+	prelivePlayback      map[string]prelivePlay
+	liveWindowQueues     map[string]*liveWindowFeedQueue
+	liveWindowRedactions map[string][]liveWindowRedaction
 	// segBuffers holds each stream's recent canonical segments in memory: the
 	// part of a stream this node can clip that no recording holds yet. Keyed
 	// by repoDID. See segment_buffer.go.
@@ -87,6 +91,9 @@ type MediaManager struct {
 	// viewRecorder, when set, is told about every new playback session
 	// (see SetViewRecorder).
 	viewRecorder func(streamer string)
+	// RecordedSince, set before any segment arrives, reports whether a recording
+	// this node can read has an object of the streamer's started since then.
+	RecordedSince func(ctx context.Context, streamer string, since time.Time) (bool, error)
 
 	// Node S2PA transcode signer (cert + PKCS#8 key PEM), built once from the
 	// server-repo key. Used to sign transcode-completed audio tracks under the
@@ -504,6 +511,8 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 
 	policy := &localdb.DistributionPolicy{
 		AllowGenAiTraining: metadataConfig.DistributionPolicy.AllowGenAiTraining,
+		DVREnabled:         metadataConfig.DistributionPolicy.DvrEnabled,
+		DVRWindowSeconds:   metadataConfig.DistributionPolicy.DvrWindowSeconds,
 	}
 	if cp := metadataConfig.DistributionPolicy.ClippingPolicy; cp != nil && IsValidClippingPolicy(*cp) {
 		v := *cp
@@ -516,7 +525,7 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		policy.DeleteAfterSeconds = &deleteAfterSeconds
 	}
 
-	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil {
+	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil && policy.DVREnabled == nil && policy.DVRWindowSeconds == nil {
 		return nil
 	}
 
@@ -550,6 +559,114 @@ func ExtractSegmentClippingPolicy(ctx context.Context, buf []byte) string {
 		}
 	}
 	return ""
+}
+
+// ExtractSegmentMetadataConfiguration returns the raw place.stream.metadata.configuration
+// assertion payload from a signed MUXL segment, if present.
+func ExtractSegmentMetadataConfiguration(ctx context.Context, buf []byte) any {
+	segs, err := verifySegments(ctx, buf)
+	if err != nil {
+		return nil
+	}
+	for i := range segs {
+		if ass := findAssertion(&segs[i].Manifest, "place.stream.metadata.configuration"); ass != nil && ass.Data != nil {
+			return ass.Data
+		}
+	}
+	return nil
+}
+
+// ExtractTrackChunk unwraps a bare canonical MUXL segment and returns the concatenated
+// per-track chunk bytes for trackID.
+func ExtractTrackChunk(ctx context.Context, rawSeg []byte, trackID string) ([]byte, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	for _, ev := range events {
+		if (ev.Type == "segment" || ev.Type == "signed-segment") && len(ev.Tracks[trackID]) > 0 {
+			out = append(out, ev.Tracks[trackID]...)
+		}
+	}
+	return out, nil
+}
+
+// ExtractTrackInits unwraps a bare canonical MUXL segment and returns a copy of its
+// per-track init (ftyp+moov) bytes keyed by trackID.
+func ExtractTrackInits(ctx context.Context, rawSeg []byte) (map[string][]byte, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string][]byte
+	for _, ev := range events {
+		if ev.Type != "init" || len(ev.TrackInits) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]byte, len(ev.TrackInits))
+		}
+		for tid, initBytes := range ev.TrackInits {
+			if len(initBytes) > 0 {
+				out[tid] = append([]byte(nil), initBytes...)
+			}
+		}
+	}
+	return out, nil
+}
+
+// SegmentDurationMs unwraps a bare canonical MUXL segment and returns its media
+// duration in milliseconds (preferring video tracks when present).
+func SegmentDurationMs(ctx context.Context, rawSeg []byte) (int64, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return 0, err
+	}
+	videoTS := map[string]uint32{}
+	audioTS := map[string]uint32{}
+	for _, ev := range events {
+		if ev.Catalog == nil {
+			continue
+		}
+		if ev.Catalog.Video != nil {
+			for _, vc := range ev.Catalog.Video.Renditions {
+				videoTS[strconv.FormatUint(uint64(vc.TrackID()), 10)] = vc.Timescale()
+			}
+		}
+		if ev.Catalog.Audio != nil {
+			for _, ac := range ev.Catalog.Audio.Renditions {
+				audioTS[strconv.FormatUint(uint64(ac.TrackID()), 10)] = ac.Timescale()
+			}
+		}
+	}
+	ticks := map[string]uint64{}
+	for _, ev := range events {
+		if ev.Type != "segment" && ev.Type != "signed-segment" {
+			continue
+		}
+		for tid, d := range ev.Durations {
+			ticks[tid] += d
+		}
+	}
+	var bestVideo, bestAudio int64
+	for tid, d := range ticks {
+		if ts := videoTS[tid]; ts > 0 {
+			ms := int64(math.Round(float64(d) * 1e3 / float64(ts)))
+			if ms > bestVideo {
+				bestVideo = ms
+			}
+		} else if ts := audioTS[tid]; ts > 0 {
+			ms := int64(math.Round(float64(d) * 1e3 / float64(ts)))
+			if ms > bestAudio {
+				bestAudio = ms
+			}
+		}
+	}
+	if bestVideo > 0 {
+		return bestVideo, nil
+	}
+	return bestAudio, nil
 }
 
 // extractMetadataConfiguration extracts the place.stream.metadata.configuration from the C2PA manifest

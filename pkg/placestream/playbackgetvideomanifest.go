@@ -68,6 +68,35 @@ func PlaybackGetVideoManifest(ctx context.Context, c glex.LexClient, end *int64,
 	return &out, nil
 }
 
+// PlaybackGetVideoManifest_Init is a "init" in the place.stream.playback.getVideoManifest schema.
+type PlaybackGetVideoManifest_Init struct {
+	LexiconTypeID string `json:"$type,omitempty"`
+	// from: Index in the track's segments of the first one that needs it.
+	From int64 `json:"from"`
+	// init: Base64 initialization segment.
+	Init string `json:"init"`
+}
+
+// RecordTypeID implements glex.Record.
+func (t *PlaybackGetVideoManifest_Init) RecordTypeID() string {
+	return "place.stream.playback.getVideoManifest#init"
+}
+
+func (t *PlaybackGetVideoManifest_Init) MarshalCBOR(w io.Writer) error {
+	if t == nil {
+		_, err := w.Write(cbg.CborNull)
+		return err
+	}
+	// stamp $type on a copy so marshal never mutates the record
+	cp := *t
+	cp.LexiconTypeID = "place.stream.playback.getVideoManifest#init"
+	return glex.MarshalCBOR(w, &cp)
+}
+
+func (t *PlaybackGetVideoManifest_Init) UnmarshalCBOR(r io.Reader) error {
+	return glex.UnmarshalCBOR(r, t)
+}
+
 // PlaybackGetVideoManifest_Source is a "source" in the place.stream.playback.getVideoManifest schema.
 type PlaybackGetVideoManifest_Source struct {
 	LexiconTypeID string  `json:"$type,omitempty"`
@@ -110,14 +139,16 @@ type PlaybackGetVideoManifest_Track struct {
 	Height    *int64 `json:"height,omitempty"`
 	Id        string `json:"id"`
 	// init: Base64 initialization segment.
-	Init       string  `json:"init"`
-	Offsets    []int64 `json:"offsets"`
-	SampleRate *int64  `json:"sampleRate,omitempty"`
-	Sizes      []int64 `json:"sizes"`
-	Timescale  int64   `json:"timescale"`
-	Type       string  `json:"type"`
-	Url        string  `json:"url"`
-	Width      *int64  `json:"width,omitempty"`
+	Init string `json:"init"`
+	// inits: Initialization segments that replace `init` partway through the track, in order.
+	Inits      []PlaybackGetVideoManifest_Init `json:"inits,omitempty"`
+	Offsets    []int64                         `json:"offsets"`
+	SampleRate *int64                          `json:"sampleRate,omitempty"`
+	Sizes      []int64                         `json:"sizes"`
+	Timescale  int64                           `json:"timescale"`
+	Type       string                          `json:"type"`
+	Url        string                          `json:"url"`
+	Width      *int64                          `json:"width,omitempty"`
 }
 
 // RecordTypeID implements glex.Record.

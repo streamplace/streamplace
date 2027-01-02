@@ -60,6 +60,9 @@ type ATProtoSynchronizer struct {
 	// streamer's livestream record end (see the livestream case in
 	// handleCreateUpdate).
 	LivestreamEnded func(ctx context.Context, streamerDID string)
+	// FlushLiveRecording, if set, completes the open recording of a streamer's
+	// stream and publishes its tracks, when this node is making it.
+	FlushLiveRecording func(ctx context.Context, streamerDID string) error
 	// ViewCountIndexed, if set, is called when a view count of a video
 	// arrives on the firehose.
 	ViewCountIndexed func(ctx context.Context, videoURI string)
@@ -784,6 +787,12 @@ func (atsync *ATProtoSynchronizer) handleIndexedOps(ctx context.Context, evt *in
 
 			if collection.String() == constants.PLACE_STREAM_MEDIA_TRACK || collection.String() == constants.MUXL_TRACK {
 				log.Debug(ctx, "deleting media track", "uri", uri)
+				if atsync.StatefulDB != nil {
+					// If it was ours, a recording still being made starts another.
+					if err := atsync.StatefulDB.DeleteRecordedTrack(ctx, uri); err != nil {
+						log.Error(ctx, "failed to forget recorded track", "err", err)
+					}
+				}
 				if err := atsync.Model.DeleteMediaTrack(ctx, uri); err != nil {
 					log.Error(ctx, "failed to delete media track", "err", err)
 				}

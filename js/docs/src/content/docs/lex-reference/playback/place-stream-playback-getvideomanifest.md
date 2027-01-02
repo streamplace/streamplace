@@ -49,24 +49,40 @@ Get a session-bound VOD manifest with embedded track initialization segments and
 
 **Properties:**
 
-| Name         | Type               | Req'd | Description                                   | Constraints                    |
-| ------------ | ------------------ | ----- | --------------------------------------------- | ------------------------------ |
-| `id`         | `string`           | ✅    |                                               |                                |
-| `type`       | `string`           | ✅    |                                               | Known Values: `video`, `audio` |
-| `codec`      | `string`           | ✅    |                                               |                                |
-| `width`      | `integer`          | ❌    |                                               |                                |
-| `height`     | `integer`          | ❌    |                                               |                                |
-| `frameRate`  | `integer`          | ❌    | Approximate frames per second (video tracks). |                                |
-| `channels`   | `integer`          | ❌    |                                               |                                |
-| `sampleRate` | `integer`          | ❌    |                                               |                                |
-| `bandwidth`  | `integer`          | ✅    |                                               |                                |
-| `timescale`  | `integer`          | ✅    |                                               |                                |
-| `init`       | `string`           | ✅    | Base64 initialization segment.                |                                |
-| `url`        | `string`           | ✅    |                                               |                                |
-| `first`      | `integer`          | ✅    |                                               | Min: 0                         |
-| `offsets`    | Array of `integer` | ✅    |                                               |                                |
-| `sizes`      | Array of `integer` | ✅    |                                               |                                |
-| `durations`  | Array of `integer` | ✅    |                                               |                                |
+| Name         | Type                      | Req'd | Description                                                                      | Constraints                    |
+| ------------ | ------------------------- | ----- | -------------------------------------------------------------------------------- | ------------------------------ |
+| `id`         | `string`                  | ✅    |                                                                                  |                                |
+| `type`       | `string`                  | ✅    |                                                                                  | Known Values: `video`, `audio` |
+| `codec`      | `string`                  | ✅    |                                                                                  |                                |
+| `width`      | `integer`                 | ❌    |                                                                                  |                                |
+| `height`     | `integer`                 | ❌    |                                                                                  |                                |
+| `frameRate`  | `integer`                 | ❌    | Approximate frames per second (video tracks).                                    |                                |
+| `channels`   | `integer`                 | ❌    |                                                                                  |                                |
+| `sampleRate` | `integer`                 | ❌    |                                                                                  |                                |
+| `bandwidth`  | `integer`                 | ✅    |                                                                                  |                                |
+| `timescale`  | `integer`                 | ✅    |                                                                                  |                                |
+| `init`       | `string`                  | ✅    | Base64 initialization segment.                                                   |                                |
+| `inits`      | Array of [`#init`](#init) | ❌    | Initialization segments that replace `init` partway through the track, in order. |                                |
+| `url`        | `string`                  | ✅    |                                                                                  |                                |
+| `first`      | `integer`                 | ✅    |                                                                                  | Min: 0                         |
+| `offsets`    | Array of `integer`        | ✅    |                                                                                  |                                |
+| `sizes`      | Array of `integer`        | ✅    |                                                                                  |                                |
+| `durations`  | Array of `integer`        | ✅    |                                                                                  |                                |
+
+---
+
+<a name="init"></a>
+
+### `init`
+
+**Type:** `object`
+
+**Properties:**
+
+| Name   | Type      | Req'd | Description                                                   | Constraints |
+| ------ | --------- | ----- | ------------------------------------------------------------- | ----------- |
+| `from` | `integer` | ✅    | Index in the track's segments of the first one that needs it. | Min: 0      |
+| `init` | `string`  | ✅    | Base64 initialization segment.                                |             |
 
 ---
 
@@ -205,6 +221,14 @@ Get a session-bound VOD manifest with embedded track initialization segments and
           "type": "string",
           "description": "Base64 initialization segment."
         },
+        "inits": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "#init"
+          },
+          "description": "Initialization segments that replace `init` partway through the track, in order."
+        },
         "url": {
           "type": "string"
         },
@@ -229,6 +253,21 @@ Get a session-bound VOD manifest with embedded track initialization segments and
           "items": {
             "type": "integer"
           }
+        }
+      }
+    },
+    "init": {
+      "type": "object",
+      "required": ["from", "init"],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Index in the track's segments of the first one that needs it."
+        },
+        "init": {
+          "type": "string",
+          "description": "Base64 initialization segment."
         }
       }
     },

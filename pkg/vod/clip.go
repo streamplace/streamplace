@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync"
 	"time"
 
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
+	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -306,6 +308,146 @@ func (c *Clip) WriteMP4(ctx context.Context, w io.Writer) error {
 		return err
 	}
 	return c.WriteSegments(ctx, w)
+}
+
+// ClipSegment is when a segment of a clip was streamed, and how long it plays.
+type ClipSegment struct {
+	StartMs, DurationMs int64
+}
+
+// Segments lists the clip's segments in playback order.
+func (c *Clip) Segments(ctx context.Context) ([]ClipSegment, error) {
+	r, closeParts, err := c.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer closeParts()
+	mb := newMetafileBuilder(ctx, nil)
+	mb.wallStart = recordedAt(c.recorded())
+	if err := unwrapEach(ctx, r, func(ev *muxl.MuxlEvent) error { return mb.Observe(ev, sortedTrackIDs(ev)) }); err != nil {
+		return nil, err
+	}
+	var out []ClipSegment
+	for _, s := range gopSpans(mb.Finalize("", c.BodySize())) {
+		out = append(out, ClipSegment{StartMs: s.seg.WallStartMs, DurationMs: s.endMS - s.startMS})
+	}
+	return out, nil
+}
+
+// recorded is the clip's segments as a recording object of just them would
+// index them.
+func (c *Clip) recorded() []s3.RecordedSegment {
+	out := make([]s3.RecordedSegment, len(c.parts))
+	for i, p := range c.parts {
+		out[i] = s3.RecordedSegment{StartMs: p.startMs, Size: p.size}
+	}
+	return out
+}
+
+// Len is the number of segments in the clip.
+func (c *Clip) Len() int { return len(c.parts) }
+
+// clipBlobReader opens a recording when it is first read from: a long stream has
+// hundreds, and a range of it needs one or two.
+type clipBlobReader struct {
+	ctx   context.Context
+	store blob.Store
+	parts []clipReaderSpan
+	size  int64
+
+	mu     sync.Mutex
+	opened map[string]blob.Reader
+}
+
+type clipReaderSpan struct {
+	clipPart
+	vOff int64
+}
+
+func (r *clipBlobReader) Size() int64 { return r.size }
+
+func (r *clipBlobReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, o := range r.opened {
+		o.Close()
+	}
+	r.opened = nil
+	return nil
+}
+
+func (r *clipBlobReader) recording(key string) (blob.Reader, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if o := r.opened[key]; o != nil {
+		return o, nil
+	}
+	o, err := r.store.Open(r.ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("open recording %s: %w", key, err)
+	}
+	if r.opened == nil {
+		r.opened = map[string]blob.Reader{}
+	}
+	r.opened[key] = o
+	return o, nil
+}
+
+func (r *clipBlobReader) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= r.size {
+		return 0, io.EOF
+	}
+	idx := sort.Search(len(r.parts), func(i int) bool {
+		return r.parts[i].vOff+r.parts[i].size > off
+	})
+	var total int
+	curOff := off
+	for idx < len(r.parts) && len(p) > 0 {
+		sp := r.parts[idx]
+		localOff := curOff - sp.vOff
+		avail := sp.size - localOff
+		toRead := int64(len(p))
+		if toRead > avail {
+			toRead = avail
+		}
+		if sp.key != "" {
+			rec, err := r.recording(sp.key)
+			if err != nil {
+				return total, err
+			}
+			n, err := rec.ReadAt(p[:toRead], sp.off+localOff)
+			total += n
+			p = p[n:]
+			curOff += int64(n)
+			if err != nil && !errors.Is(err, io.EOF) {
+				return total, err
+			}
+			if int64(n) < toRead {
+				return total, io.EOF
+			}
+		} else {
+			copy(p[:toRead], sp.data[localOff:localOff+toRead])
+			total += int(toRead)
+			p = p[toRead:]
+			curOff += toRead
+		}
+		idx++
+	}
+	if len(p) > 0 {
+		return total, io.EOF
+	}
+	return total, nil
+}
+
+// OpenReader exposes the clip's concatenated bare canonical segments as a random-access blob.Reader.
+func (c *Clip) OpenReader(ctx context.Context) (blob.Reader, error) {
+	spans := make([]clipReaderSpan, len(c.parts))
+	var size int64
+	for i, p := range c.parts {
+		spans[i] = clipReaderSpan{clipPart: p, vOff: size}
+		size += p.size
+	}
+	return &clipBlobReader{ctx: ctx, store: c.store, parts: spans, size: size}, nil
 }
 
 // open returns a reader over the clip's segment bytes, in order, and a func

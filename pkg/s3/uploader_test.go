@@ -258,8 +258,8 @@ func TestS3UploaderRecoversFromCompleteFailure(t *testing.T) {
 	seg := make([]byte, 1024)
 
 	require.NoError(t, u.AddSegment(ctx, seg, time.Now(), ""))
-	waitForStarts(t, rec, 1)           // object 1
-	require.NoError(t, u.Cutover(ctx)) // complete fails -> object 1 abandoned+aborted
+	waitForStarts(t, rec, 1)         // object 1
+	require.Error(t, u.Cutover(ctx)) // complete fails -> object 1 abandoned+aborted
 
 	require.NoError(t, u.AddSegment(ctx, seg, time.Now(), ""))
 	waitForStarts(t, rec, 2) // loop survived: object 2 started

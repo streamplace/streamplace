@@ -1,0 +1,11 @@
+appId: ${APP_ID}
+---
+# Brings the player's controls back if they are hidden. Tapping one can hide
+# them, since the tap can count as one on the video too.
+- runFlow:
+    when:
+      notVisible:
+        text: "Live DVR position"
+    commands:
+      - tapOn:
+          point: 50%,20%

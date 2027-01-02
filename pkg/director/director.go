@@ -7,6 +7,7 @@ import (
 	"github.com/streamplace/oatproxy/pkg/oatproxy"
 	"golang.org/x/sync/errgroup"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/localdb"
@@ -15,6 +16,7 @@ import (
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/replication"
 	"stream.place/streamplace/pkg/statedb"
+	"stream.place/streamplace/pkg/vod"
 )
 
 // director is responsible for managing the lifecycle of a stream, making business
@@ -35,6 +37,14 @@ type Director struct {
 	replicator       replication.Replicator
 	localDB          localdb.LocalDB
 	atsync           *atproto.ATProtoSynchronizer
+	vodStore         blob.Store
+	recordings       *vod.Recordings
+}
+
+// SetRecordings gives the director somewhere to keep recordings of streams, and
+// the track records of them.
+func (d *Director) SetRecordings(r *vod.Recordings) {
+	d.recordings, d.vodStore = r, r.Store
 }
 
 func NewDirector(mm *media.MediaManager, mod model.Model, cli *config.CLI, bus *bus.Bus, op *oatproxy.OATProxy, statefulDB *statedb.StatefulDB, replicator replication.Replicator, ldb localdb.LocalDB, atsync *atproto.ATProtoSynchronizer) *Director {
@@ -68,11 +78,26 @@ func (d *Director) CutoverLiveRecording(ctx context.Context, streamer string) {
 	}
 }
 
+// FlushLiveRecording completes the current object of streamer's recording, if
+// this node is making it, and publishes the tracks it extends.
+func (d *Director) FlushLiveRecording(ctx context.Context, streamer string) error {
+	d.streamSessionsMu.Lock()
+	ss := d.streamSessions[streamer]
+	d.streamSessionsMu.Unlock()
+	if ss == nil {
+		return nil
+	}
+	return ss.flushRecording(ctx)
+}
+
 func (d *Director) Start(ctx context.Context) error {
 	newSeg := d.mm.NewSegment()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	g, ctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		return d.sweepRecordingsLoop(ctx)
+	})
 	for {
 		select {
 		case <-ctx.Done():
@@ -104,6 +129,8 @@ func (d *Director) Start(ctx context.Context) error {
 					viewCountUpdateChan:  make(chan struct{}, 1),
 					localDB:              d.localDB,
 					atsync:               d.atsync,
+					vodStore:             d.vodStore,
+					recordings:           d.recordings,
 				}
 				d.streamSessions[not.Segment.RepoDID] = ss
 				g.Go(func() error {

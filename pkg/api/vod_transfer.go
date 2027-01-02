@@ -133,7 +133,7 @@ func (a *StreamplaceAPI) indexOwnMediaOrigin(ctx context.Context, contentCID str
 // one).
 //
 // Mirrors the playback resolver (pkg/spxrpc resolveVideoBlobs): a
-// sourceTracks record resolves to its tracks' blobs; a sourceClip resolves
+// sourceTracks or sourceTracksClip resolves to its tracks' blobs; a sourceClip resolves
 // through to its parent video (one level only), whose blobs are the ones
 // actually backing the clip.
 func (a *StreamplaceAPI) resolveVideoContentBlobs(ctx context.Context, rawURI string) (cids []string, did string, err error) {
@@ -157,6 +157,14 @@ func (a *StreamplaceAPI) resolveVideoContentBlobs(ctx context.Context, rawURI st
 			return nil, "", err
 		}
 		return cids, aturi.Authority().String(), nil
+
+	case rec.Source.MediaDefs_SourceTracksClip != nil:
+		tracks := rec.Source.MediaDefs_SourceTracksClip.Tracks
+		cids, err = a.trackBlobs(ctx, tracks)
+		if err != nil {
+			return nil, "", err
+		}
+		return cids, syntax.ATURI(tracks[0].Uri).Authority().String(), nil
 
 	case rec.Source.MediaDefs_SourceClip != nil:
 		clip := rec.Source.MediaDefs_SourceClip

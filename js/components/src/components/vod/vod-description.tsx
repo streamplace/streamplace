@@ -88,10 +88,14 @@ export function VodDescription() {
     record.source.$type === "place.stream.media.defs#sourceClip"
       ? (record.source as { video: string; start: number; end: number })
       : null;
+  // A clip of a livestream plays the streamer's tracks, not another video.
+  const clippedStreamer = sourceClip ? undefined : video.sourceStreamerDid;
 
   const parentVideoPath = sourceClip?.video
     ? buildParentVideoPath(sourceClip.video, sourceClip.start)
-    : null;
+    : clippedStreamer && VALID_AUTHORITY_RE.test(clippedStreamer)
+      ? `/${encodeURIComponent(clippedStreamer)}`
+      : null;
 
   const meta = [views != null ? formatViews(views) : null, posted]
     .filter(Boolean)
@@ -109,11 +113,13 @@ export function VodDescription() {
 
   const body = (
     <>
-      {parentVideoPath && sourceClip ? (
+      {parentVideoPath ? (
         <Pressable
           testID="clip-source-link"
           accessibilityRole="link"
-          accessibilityLabel="Watch original video"
+          accessibilityLabel={
+            sourceClip ? "Watch original video" : "Open streamer channel"
+          }
           onPress={() => {
             if (Platform.OS === "web" && typeof window !== "undefined") {
               const target = new URL(parentVideoPath, window.location.origin);
@@ -138,12 +144,26 @@ export function VodDescription() {
           }}
         >
           <Scissors size={spacing[3]} color={theme.colors.text2} />
-          <Text size="xs" weight="medium" style={{ color: theme.colors.text2 }}>
-            Clipped from video ·{" "}
-            <Text size="xs" weight="medium" style={tabularNums}>
-              {formatTime(sourceClip.start / 1000)}
+          {sourceClip ? (
+            <Text
+              size="xs"
+              weight="medium"
+              style={{ color: theme.colors.text2 }}
+            >
+              Clipped from video ·{" "}
+              <Text size="xs" weight="medium" style={tabularNums}>
+                {formatTime(sourceClip.start / 1000)}
+              </Text>
             </Text>
-          </Text>
+          ) : (
+            <Text
+              size="xs"
+              weight="medium"
+              style={{ color: theme.colors.text2 }}
+            >
+              Clipped from livestream
+            </Text>
+          )}
           <ArrowUpRight size={spacing[3]} color={theme.colors.text3} />
         </Pressable>
       ) : null}

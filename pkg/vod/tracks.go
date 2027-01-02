@@ -128,16 +128,20 @@ func (s *trackSplitter) Finish(ctx context.Context) ([]TrackBlob, error) {
 		}); err != nil {
 			return nil, fmt.Errorf("write metafile of track %s: %w", id, err)
 		}
-		tracks = append(tracks, TrackBlob{
-			ID: uint32(n), CID: cid, Size: t.size, DurationMS: metafileTrackDurationMS(m), Type: m.Type, Codec: m.Codec,
-			Width: m.Width, Height: m.Height, SampleRate: m.SampleRate, Channels: m.Channels, Group: m.Group, Language: m.Language,
-		})
+		tracks = append(tracks, trackBlob(uint32(n), cid, t.size, m))
 	}
 	if len(tracks) == 0 {
 		return nil, errors.New("no media tracks")
 	}
 	slices.SortFunc(tracks, func(a, b TrackBlob) int { return cmp.Compare(a.ID, b.ID) })
 	return tracks, nil
+}
+
+func trackBlob(id uint32, cid string, size int64, m MetafileTrack) TrackBlob {
+	return TrackBlob{
+		ID: id, CID: cid, Size: size, DurationMS: metafileTrackDurationMS(m), Type: m.Type, Codec: m.Codec,
+		Width: m.Width, Height: m.Height, SampleRate: m.SampleRate, Channels: m.Channels, Group: m.Group, Language: m.Language,
+	}
 }
 
 // Close discards whatever Finish did not move. Safe to call after it.
@@ -202,6 +206,20 @@ type PublishedTrack struct {
 	Blob   TrackBlob // unset for a track that shares its blob
 }
 
+// errTrackScope means a session predates the ing.dasl.muxl.track scope.
+var errTrackScope = errors.New("the account has to sign in again to publish tracks")
+
+// publishTracks publishes a record per track: ing.dasl.muxl.track, or
+// place.stream.media.track for a session that can't write those.
+func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef) ([]PublishedTrack, error) {
+	out, err := publishMuxlTracks(ctx, client, did, signingKey, tracks, published)
+	if errors.Is(err, errTrackScope) {
+		log.Warn(ctx, "publishing place.stream.media.track records", "did", did, "error", err)
+		return publishPlaceStreamTracks(ctx, client, did, signingKey, byKind(tracks))
+	}
+	return out, err
+}
+
 // byKind orders tracks so that sources come before the tracks made from them:
 // video first, then audio, the main mix before any stems, then text.
 func byKind(tracks []TrackBlob) []TrackBlob {
@@ -213,26 +231,28 @@ func byKind(tracks []TrackBlob) []TrackBlob {
 	return ordered
 }
 
-// publishTracks publishes one ing.dasl.muxl.track record per track, in the order
-// of byKind.
-func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) ([]PublishedTrack, error) {
-	ordered := byKind(tracks)
+// publishMuxlTracks publishes one ing.dasl.muxl.track record per track. A track
+// whose content already has a record in published, by CID, keeps that one.
+func publishMuxlTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob, published map[string]comatproto.RepoStrongRef) ([]PublishedTrack, error) {
 	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	out := make([]PublishedTrack, 0, len(ordered))
+	out := make([]PublishedTrack, 0, len(tracks))
 	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}
-	for _, t := range ordered {
+	for _, t := range byKind(tracks) {
 		rec := trackRecord(t, signingKey, createdAt)
 		if src := sources[t.Source]; src != nil {
 			rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: src}}
 			// Renditions the node made are signed with its key, not the streamer's.
 			rec.Signers = nil
 		}
+		if ref, ok := published[t.CID]; ok {
+			sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
+			out = append(out, PublishedTrack{Ref: ref, Record: rec, Blob: t})
+			continue
+		}
 		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)
 		var xerr *xrpc.Error
 		if len(out) == 0 && errors.As(err, &xerr) && xerr.StatusCode == http.StatusForbidden {
-			// The session predates the ing.dasl.muxl.track scope.
-			log.Warn(ctx, "session can't write ing.dasl.muxl.track records, publishing place.stream.media.track until the user signs in again", "did", did, "error", err)
-			return publishPlaceStreamTracks(ctx, client, did, signingKey, ordered)
+			return nil, fmt.Errorf("%w: %w", errTrackScope, err)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("putRecord %s track %d: %w", t.Type, t.ID, err)

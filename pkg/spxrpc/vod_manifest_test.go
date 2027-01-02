@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -26,7 +27,7 @@ func TestVideoManifest(t *testing.T) {
 	stem.Group = 2
 	meta.Tracks["3"] = stem
 	playback := &videoPlayback{uri: fixtureURI, did: fixtureDID, session: playbackSession{SID: fixtureSID}, meta: meta}
-	inits := map[string]string{"9": "aW5pdA=="}
+	inits := map[string]string{low.InitCID: "aW5pdA==", "black": "YmxhY2s="}
 	manifest := buildVideoManifest(playback, inits, vodCDN{}, "moqt://example.com:443?certhash=deadbeef")
 	require.Equal(t, int64(2000), manifest.DurationMs)
 	var ids []string
@@ -34,7 +35,8 @@ func TestVideoManifest(t *testing.T) {
 		ids = append(ids, track.Id)
 	}
 	require.Equal(t, []string{"9", "1", "2", "0"}, ids)
-	require.Equal(t, inits["9"], manifest.Tracks[0].Init)
+	require.Equal(t, inits[low.InitCID], manifest.Tracks[0].Init)
+	require.Empty(t, manifest.Tracks[0].Inits)
 	require.Equal(t, []int64{223, 2223}, manifest.Tracks[0].Offsets)
 	require.Equal(t, []int64{1000, 900}, manifest.Tracks[0].Sizes)
 	require.Equal(t, []int64{6000, 6000}, manifest.Tracks[0].Durations)
@@ -58,6 +60,12 @@ func TestVideoManifest(t *testing.T) {
 	require.Nil(t, clipped.Sources[1].Fingerprint)
 	require.True(t, strings.HasPrefix(clipped.Tracks[0].Url, "https://cdn.example/"))
 	require.Equal(t, "http", manifestSources("", "", "", "", false)[0].Type)
+
+	// A segment that needs another init says so, also when it is the first.
+	low.Segments[1].InitCID = "black"
+	require.Equal(t, inits["black"], buildVideoManifest(playback, inits, vodCDN{}, "").Tracks[0].Init)
+	playback.start, playback.end = nil, nil
+	require.Equal(t, []placestream.PlaybackGetVideoManifest_Init{{From: 1, Init: inits["black"]}}, buildVideoManifest(playback, inits, vodCDN{}, "").Tracks[0].Inits)
 }
 
 func TestMasterPlaylistBandwidthOrder(t *testing.T) {

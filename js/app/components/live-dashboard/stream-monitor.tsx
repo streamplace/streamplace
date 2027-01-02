@@ -267,6 +267,7 @@ export default function StreamMonitor({
                 src={userProfile.did}
                 name={userProfile.handle}
                 muted={true}
+                disableDvr={true}
               >
                 <DesktopUi />
                 <PlayerUI.ViewerLoadingOverlay />

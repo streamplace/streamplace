@@ -46,6 +46,7 @@ import (
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/ingdasl"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/spid"
 )
 
@@ -77,12 +78,22 @@ type Target struct {
 // what makes retries safe.
 type Publisher interface {
 	Publish(ctx context.Context, target Target, collection, rkey string, rec Record) (cid string, err error)
+	Delete(ctx context.Context, target Target, collection, rkey string) error
 }
 
 // Indexer takes written records into the index. model.Model satisfies it.
 type Indexer interface {
 	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
 	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error
+}
+
+// Index is where a Writer keeps, and finds again, the records it has written.
+// model.Model satisfies it.
+type Index interface {
+	Indexer
+	GetTamlTranscriptsByMedia(ctx context.Context, mediaURI string) ([]*model.TamlTranscript, error)
+	GetTamlChunks(ctx context.Context, uris []string) ([]*model.TamlChunk, error)
+	DeleteTamlRecord(ctx context.Context, uri string) error
 }
 
 // SubjectResolver returns the strongRef of the livestream record that
@@ -98,9 +109,12 @@ type Config struct {
 	NodeDID   string
 	Subject   SubjectResolver
 	Publisher Publisher
+	// Audio, when set, returns the record of the audio track the streamer's
+	// session is being transcribed from, if it has one yet.
+	Audio func(ctx context.Context, streamer string) *comatproto.RepoStrongRef
 	// Index, when set, takes every record that was written so it is
 	// searchable at once, without waiting for the firehose to bring it back.
-	Index Indexer
+	Index Index
 
 	// FlushInterval defaults to DefaultFlushInterval and StopTimeout to
 	// DefaultStopTimeout.
@@ -202,6 +216,7 @@ func (w *Writer) StartSessionWithOrigin(ctx context.Context, streamer string, me
 		tracks:     map[string]*trackBuf{},
 		done:       make(chan struct{}),
 		origin:     origin,
+		nudge:      make(chan struct{}, 1),
 	}
 	ctx = log.WithLogValues(ctx, "system", "caption-records", "streamer", streamer)
 	ctx, s.cancel = context.WithCancel(ctx)
@@ -247,6 +262,23 @@ func (w *Writer) FinishSession(streamer string) <-chan struct{} {
 	return s.done
 }
 
+// Flush writes the streamer's records without waiting for the next interval,
+// because their audio track has a new record.
+func (w *Writer) Flush(streamer string) {
+	if s := w.session(streamer); s != nil {
+		select {
+		case s.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (w *Writer) session(streamer string) *session {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sessions[streamer]
+}
+
 // Stop ends every session, waiting for each to flush.
 func (w *Writer) Stop() {
 	w.mu.Lock()
@@ -270,9 +302,12 @@ type session struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 	origin     bool
+	nudge      chan struct{} // asks for a flush before the next is due
+	flushing   sync.Mutex    // held while records are encoded and written
 
-	mu     sync.Mutex // guards tracks, which the collector and the flusher share
+	mu     sync.Mutex // guards tracks, which the collector and the flusher share, and cuts
 	tracks map[string]*trackBuf
+	cuts   [][2]time.Time // times redacted, whose cues can still be on their way
 
 	retryAt     time.Time // flusher only
 	backoff     time.Duration
@@ -288,6 +323,7 @@ type trackBuf struct {
 	words             []transcript.Word // taken in, not yet part of a record
 	queue             []*queued         // encoded records, oldest first, waiting to be written
 	chain             *chain
+	stale             bool // the records need writing again, new words or not
 }
 
 // chain is a track's transcript of one livestream record. Flusher only.
@@ -299,6 +335,7 @@ type chain struct {
 	created  string
 	chunks   []comatproto.RepoStrongRef // finished chunks
 	open     []transcript.Word          // the words of the chunk still growing
+	openN    int                        // and its number
 }
 
 type queued struct {
@@ -334,6 +371,9 @@ func (s *session) take(ev captions.Event) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if slices.ContainsFunc(s.cuts, func(c [2]time.Time) bool { return ev.Cue.Start.Before(c[1]) && ev.Cue.End.After(c[0]) }) {
+		return
+	}
 	tb, ok := s.tracks[ev.Track.ID]
 	if !ok {
 		tb = &trackBuf{seen: map[string]time.Time{}, pending: map[string]captions.Cue{}}
@@ -382,15 +422,24 @@ func (s *session) run(ctx context.Context, events <-chan captions.Event) {
 	}()
 
 	tick := s.w.cfg.Tick
+	var ticker *time.Ticker
 	if tick == nil {
-		t := time.NewTicker(s.w.cfg.FlushInterval)
-		defer t.Stop()
-		tick = t.C
+		ticker = time.NewTicker(s.w.cfg.FlushInterval)
+		defer ticker.Stop()
+		tick = ticker.C
 	}
 	for {
 		select {
 		case <-tick:
 			s.flush(ctx, false)
+			continue
+		case <-s.nudge:
+			s.flush(ctx, false)
+			if ticker != nil {
+				// Whoever nudges does so at about this rate; only step in if
+				// they stop.
+				ticker.Reset(2 * s.w.cfg.FlushInterval)
+			}
 			continue
 		case <-ctx.Done():
 		}
@@ -410,6 +459,8 @@ func (s *session) run(ctx context.Context, events <-chan captions.Event) {
 // queued records. Unless final, a backoff in progress skips the writes; a final
 // flush retries a few times before giving up.
 func (s *session) flush(ctx context.Context, final bool) {
+	s.flushing.Lock()
+	defer s.flushing.Unlock()
 	s.backfill()
 	s.mu.Lock()
 	ids := make([]string, 0, len(s.tracks))
@@ -492,7 +543,7 @@ func (s *session) encode(ctx context.Context, trackID string, final bool) {
 		delete(tb.pending, id)
 	}
 	track := tb.track
-	if len(tb.words) == 0 {
+	if len(tb.words) == 0 && !tb.stale {
 		s.mu.Unlock()
 		return
 	}
@@ -518,9 +569,10 @@ func (s *session) encode(ctx context.Context, trackID string, final bool) {
 	// A new livestream record (a chapter) starts a new transcript.
 	c := tb.chain
 	if c == nil || c.media != subject.Uri {
-		c = &chain{target: target, media: subject.Uri, originMs: s.mediaStart.UnixMilli(), rkey: spid.TIDClock.Next().String(), created: created}
+		c = &chain{target: target, media: subject.Uri, originMs: s.mediaStart.UnixMilli(), rkey: spid.TIDClock.Next().String(), created: created, openN: 1}
 		tb.chain = c
 	}
+	tb.stale = false
 	c.open = append(c.open, words...)
 	sort.SliceStable(c.open, func(i, j int) bool { return c.open[i].StartMs < c.open[j].StartMs })
 	if err := s.write(tb, track, created); err != nil {
@@ -534,20 +586,28 @@ func (s *session) write(tb *trackBuf, track captions.Track, created string) erro
 	c := tb.chain
 	chunks := transcript.Chunk(c.open, s.w.cfg.Chunking)
 	listed := c.chunks
+	first := c.openN
 	for i, compact := range chunks {
-		rkey := fmt.Sprintf("%s-%d", c.rkey, len(listed)+1)
+		rkey := fmt.Sprintf("%s-%d", c.rkey, first+i)
 		ref, err := s.enqueue(tb, c.target, constants.TAML_CHUNK, rkey, chunkRecord(recordURI(c.target.Repo, constants.TAML_TRANSCRIPT, c.rkey), compact, created))
 		if err != nil {
 			return err
 		}
 		listed = append(listed, ref)
 		if i == len(chunks)-1 {
-			c.chunks, c.open = listed[:len(listed)-1], transcript.Decode(compact)
+			c.chunks, c.open, c.openN = listed[:len(listed)-1], transcript.Decode(compact), first+i
 		}
+	}
+	if len(listed) == 0 {
+		return nil
+	}
+	var audio *comatproto.RepoStrongRef
+	if s.w.cfg.Audio != nil {
+		audio = s.w.cfg.Audio(s.ctx, s.streamer)
 	}
 	_, err := s.enqueue(tb, c.target, constants.TAML_TRANSCRIPT, c.rkey, &ingdasl.TamlTranscript{
 		LexiconTypeID: constants.TAML_TRANSCRIPT,
-		Media:         hostedMedia(c.media, nil),
+		Media:         hostedMedia(c.media, audio),
 		OriginMs:      &c.originMs,
 		Language:      languageOf(track),
 		Provenance:    provenance(track, s.w.cfg.NodeDID, true),

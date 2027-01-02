@@ -31,7 +31,16 @@ token encoding in `pkg/captions/transcript`, records in
   rewritten as it grows and is followed by another after about 5 minutes. A new
   livestream record (a chapter) starts a new transcript. `media.record` is the
   livestream; `originMs` is the wall-clock start of the session's first
-  segment in Unix milliseconds.
+  segment in Unix milliseconds. The streamer's repo only gets one when the
+  stream's tracks have records too (see "Livestreams" in
+  [muxl-tracks.md](muxl-tracks.md#livestreams)). Without them, a VOD made of the stream has the
+  captions in its recording's caption track, and no transcript.
+- **Clips.** A clip with tracks of its own has a transcript of its own, with the
+  words spoken in it. A clip that refers to the stream's own tracks shows the
+  caption track among them; captions a node added by itself don't show on it.
+- **Redaction.** Cutting audio removes the words spoken in the range from every
+  transcript of it, in place. Keeping the old version, as §6 asks of
+  corrections, would keep what was taken out.
 - **Audio (§5).** `media.audio` is a `com.atproto.repo.strongRef` to the audio
   track's record: an `ing.dasl.muxl.track` (see [muxl-tracks.md](muxl-tracks.md)),
   or a `place.stream.media.track` for older videos. It names the track's bytes by CID, so its own CID

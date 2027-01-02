@@ -4,12 +4,30 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"time"
 
 	"stream.place/streamplace/pkg/access"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/s3"
+	"stream.place/streamplace/pkg/vod"
 )
+
+// liveRecorder writes a stream's canonical segments into recording objects.
+type liveRecorder interface {
+	AddSegment(ctx context.Context, data []byte, start time.Time, livestreamURI string) error
+	Cutover(ctx context.Context) error
+	Close(ctx context.Context) error
+}
+
+// recordingMode is why a stretch of a stream is recorded. An object has one.
+type recordingMode struct {
+	vod bool // for a VOD of the livestream
+	dvr bool // for viewers to rewind to
+	// publish keeps ing.dasl.muxl.track records of the recording up to date in
+	// the streamer's repo.
+	publish bool
+}
 
 // liveRecPrefix namespaces in-progress livestream recordings in the S3 bucket
 // (keys are liveRecPrefix + <did>/ + <timestamp>.m4s).
@@ -40,23 +58,25 @@ func (ss *StreamSession) shouldRecordLivestream(ctx context.Context, repoDID str
 
 // startS3Upload takes up recording the stream: the record role's start. It
 // installs the uploader last, so on an error there is nothing to put down.
+// Whether a segment is recorded depends on the policy it carries (see
+// recordingMode), which can change while the stream runs.
 func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) error {
-	record, err := ss.shouldRecordLivestream(ctx, repoDID)
-	if err != nil {
-		return err
-	}
-	if !record {
+	if !ss.cli.Allowed(ctx, repoDID, access.RoleVOD) {
 		// Info, not Debug: this fires once per stream session, and it's the
 		// answer to "why does this streamer have no recording?" — a question
 		// that once cost a production debugging session at Debug level.
-		log.Log(ctx, "live recording disabled for streamer (not in VOD beta, or recording turned off in settings)", "repoDID", repoDID)
+		log.Log(ctx, "live recording disabled for streamer (not in VOD beta)", "repoDID", repoDID)
 		return errRoleDeclined
 	}
-	cfg := ss.cli.S3Config()
 	// live-rec/ namespaces the in-progress livestream recordings away from the
 	// finalized VOD blobs (blobs/) and anything else in the bucket.
 	keyPrefix := liveRecPrefix + repoDID + "/"
-	u := s3.NewS3Uploader(cfg, repoDID, keyPrefix, s3.DefaultCutoverEvery, ss.statefulDB)
+	var u liveRecorder
+	if ss.cli.S3Configured() {
+		u = s3.NewS3Uploader(ss.cli.S3Config(), repoDID, keyPrefix, s3.DefaultCutoverEvery, sessionRecorder{ss})
+	} else {
+		u = newStoreRecorder(ss.vodStore, repoDID, keyPrefix, sessionRecorder{ss})
+	}
 	// The object being uploaded can't be read back until it completes, so
 	// hold the stream's segments in memory that long for clips to draw on.
 	ss.mm.RetainSegments(repoDID, s3.MaxOpenObjectAge)
@@ -67,18 +87,18 @@ func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) erro
 	return nil
 }
 
-// s3InOrder applies op to the live recording, if there is one, after every
+// s3InOrder applies op to the live recording and returns true, or returns false
+// if there is none. Op runs after every
 // earlier S3 operation of the session. prepare runs right away, so archive
 // copies waiting on their captions overlap instead of adding up. Nothing is
 // skipped: op runs even after the session is cancelled, and s3Close lets it
-// finish before it closes that recording. NewSegment, the only caller, runs
-// on the director's dispatch goroutine, which orders s3Prev.
-func (ss *StreamSession) s3InOrder(ctx context.Context, prepare func(context.Context) []byte, op func(context.Context, *s3.S3Uploader, []byte) error) {
+// finish before it closes that recording.
+func (ss *StreamSession) s3InOrder(ctx context.Context, prepare func(context.Context) []byte, op func(context.Context, liveRecorder, []byte) error) bool {
 	ss.s3Mu.Lock()
 	u := ss.s3Uploader
 	if u == nil {
 		ss.s3Mu.Unlock()
-		return
+		return false
 	}
 	ss.s3Pending.Add(1)
 	prev, done := ss.s3Prev, make(chan struct{})
@@ -96,6 +116,7 @@ func (ss *StreamSession) s3InOrder(ctx context.Context, prepare func(context.Con
 		}
 		return op(context.WithoutCancel(ctx), u, data)
 	})
+	return true
 }
 
 func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNotification) {
@@ -104,9 +125,148 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 	// directly (the S3 uploader synthesizes one init and prepends it per object).
 	uri := ss.recordingLivestreamURI(ctx, notif)
 	start := notif.Segment.StartTime
-	ss.s3InOrder(ctx, notif.ArchiveCopy, func(ctx context.Context, u *s3.S3Uploader, seg []byte) error {
-		return u.AddSegment(ctx, seg, start, uri)
+	mode := ss.recordingMode(ctx, notif)
+	if mode == (recordingMode{}) {
+		ss.s3Cutover(ctx)
+		return
+	}
+	ss.s3InOrder(ctx, notif.ArchiveCopy, func(ctx context.Context, u liveRecorder, seg []byte) error {
+		ss.setRecordingMode(ctx, u, mode)
+		if err := u.AddSegment(ctx, seg, start, uri); err != nil {
+			return err
+		}
+		if mode.dvr && time.Since(ss.recordingCut) >= dvrCutoverEvery {
+			ss.recordingCut = time.Now()
+			return u.Cutover(ctx)
+		}
+		return nil
 	})
+}
+
+// recordingMode reads what to record a segment for from its own policy, and
+// from the streamer's settings on this node.
+func (ss *StreamSession) recordingMode(ctx context.Context, notif *media.NewSegmentNotification) recordingMode {
+	if time.Since(ss.vodChecked) >= 5*time.Second {
+		if vod, err := ss.shouldRecordLivestream(ctx, notif.Segment.RepoDID); err != nil {
+			log.Warn(ctx, "live recording: can't tell whether to record, going on as before", "error", err)
+		} else {
+			// Without S3, recordings are only kept for streamers who ask for DVR.
+			ss.recordVOD = vod && ss.cli.S3Configured()
+		}
+		ss.vodChecked = time.Now()
+	}
+	dvr, _ := notif.Segment.DistributionPolicy.DVR()
+	return recordingMode{vod: ss.recordVOD, dvr: dvr, publish: notif.Segment.DistributionPolicy.KeepsRecords()}
+}
+
+// setRecordingMode closes the current object when the next segment is recorded
+// for something else. Runs in s3InOrder.
+func (ss *StreamSession) setRecordingMode(ctx context.Context, u liveRecorder, mode recordingMode) {
+	was := ss.recording.Load()
+	if was != nil && was.recordingMode == mode {
+		return
+	}
+	if was != nil {
+		if err := u.Cutover(ctx); err != nil {
+			log.Error(ctx, "live recording: lost the object before a change of policy", "error", err)
+		}
+	}
+	now := &sessionRecording{recordingMode: mode}
+	if mode.publish {
+		if was != nil && was.tracks != nil {
+			now.tracks = was.tracks
+		} else {
+			now.tracks = ss.recordings.NewLiveTracks(ss.repoDID)
+		}
+	}
+	ss.recording.Store(now)
+	ss.recordingCut = time.Now()
+}
+
+// sessionRecording is what the current recording object is for, and the track
+// records it goes into.
+type sessionRecording struct {
+	recordingMode
+	tracks *vod.LiveTracks
+}
+
+// sessionRecorder indexes recording objects, and hands completed ones to the
+// tracks they extend.
+type sessionRecorder struct{ ss *StreamSession }
+
+func (r sessionRecorder) RecordStart(ctx context.Context, userDID, bucket, key, livestreamURI string, started time.Time) (string, error) {
+	rec := r.ss.recording.Load()
+	return r.ss.statefulDB.RecordStartWithMode(ctx, userDID, bucket, key, livestreamURI, started, rec != nil && !rec.vod)
+}
+
+func (r sessionRecorder) RecordComplete(ctx context.Context, id string, parts int32, size int64, segments []s3.RecordedSegment) error {
+	if err := r.ss.statefulDB.RecordComplete(ctx, id, parts, size, segments); err != nil {
+		return err
+	}
+	if rec := r.ss.recording.Load(); rec != nil && rec.tracks != nil {
+		r.ss.extendTracks(ctx, rec.tracks, id)
+	}
+	return nil
+}
+
+func (r sessionRecorder) RecordAbort(ctx context.Context, id string) error {
+	return r.ss.statefulDB.RecordAbort(ctx, id)
+}
+
+// extendTracks publishes the longer tracks a completed object makes, after
+// those of every earlier object, without holding the recorder up.
+func (ss *StreamSession) extendTracks(ctx context.Context, tracks *vod.LiveTracks, objectID string) {
+	ss.s3Mu.Lock()
+	defer ss.s3Mu.Unlock()
+	prev, done := ss.tracksPrev, make(chan struct{})
+	ss.tracksPrev = done
+	go func() {
+		defer close(done)
+		if prev != nil {
+			<-prev
+		}
+		if err := tracks.Add(ctx, objectID); err != nil {
+			log.Error(ctx, "failed to publish the live recording's tracks; they go with the next object", "streamer", ss.repoDID, "error", err)
+		}
+	}()
+}
+
+// flushRecording completes the current object and publishes the tracks it
+// extends, so what was streamed up to now can be read back.
+func (ss *StreamSession) flushRecording(ctx context.Context) error {
+	cut := make(chan error, 1)
+	if !ss.s3InOrder(ctx, nil, func(ctx context.Context, u liveRecorder, _ []byte) error {
+		ss.recordingCut = time.Now()
+		err := u.Cutover(ctx)
+		cut <- err
+		return err
+	}) {
+		return nil
+	}
+	select {
+	case err := <-cut:
+		if err != nil {
+			return err
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return ss.waitTracks(ctx)
+}
+
+func (ss *StreamSession) waitTracks(ctx context.Context) error {
+	ss.s3Mu.Lock()
+	last := ss.tracksPrev
+	ss.s3Mu.Unlock()
+	if last == nil {
+		return nil
+	}
+	select {
+	case <-last:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // recordingLivestreamURI returns the URI of the place.stream.livestream record
@@ -135,8 +295,11 @@ func (ss *StreamSession) recordingLivestreamURI(ctx context.Context, notif *medi
 // the recording is closed out promptly rather than lingering un-completed until
 // stream teardown.
 func (ss *StreamSession) s3Cutover(ctx context.Context) {
-	ss.s3InOrder(ctx, nil, func(ctx context.Context, u *s3.S3Uploader, _ []byte) error {
-		return u.Cutover(ctx)
+	ss.s3InOrder(ctx, nil, func(ctx context.Context, u liveRecorder, _ []byte) error {
+		err := u.Cutover(ctx)
+		// What comes next is another recording.
+		ss.recording.Store(nil)
+		return err
 	})
 }
 
@@ -156,6 +319,9 @@ func (ss *StreamSession) s3Close(ctx context.Context) {
 	// the session context may already be canceled, so we need a new one
 	err := u.Close(context.Background())
 	if err != nil {
-		log.Error(ctx, "error closing S3 upload", "error", err)
+		log.Error(ctx, "error closing live recording", "error", err)
+	}
+	if err := ss.waitTracks(context.Background()); err != nil {
+		log.Error(ctx, "error publishing the live recording's last tracks", "error", err)
 	}
 }

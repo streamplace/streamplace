@@ -29,6 +29,7 @@ var ActionPermissions = map[string]string{
 	"createClip":       PermissionClip,
 	"createClipGate":   PermissionClip,
 	"deleteClipGate":   PermissionClip,
+	"redactMedia":      PermissionClip,
 	"createGate":       PermissionHide,
 	"deleteGate":       PermissionHide,
 	"createVodGate":    PermissionVodCommentHide,

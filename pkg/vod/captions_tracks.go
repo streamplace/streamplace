@@ -46,6 +46,36 @@ func mergeCatalog(dst, src *muxl.MuxlCatalog) *muxl.MuxlCatalog {
 // Keeping the association here avoids guessing it from byte ordering later.
 // A text track alone in its blob is its own clock: its segments span their
 // GoPs, so this only misplaces captions that started after the video did.
+// catalogTimescale is a track's timescale, or 0 when the catalog hasn't got it.
+func catalogTimescale(cat *muxl.MuxlCatalog, tid string) uint32 {
+	n, err := parseTrackID(tid)
+	if cat == nil || err != nil {
+		return 0
+	}
+	if cat.Video != nil {
+		for _, c := range cat.Video.Renditions {
+			if c.TrackID() == n {
+				return c.Timescale()
+			}
+		}
+	}
+	if cat.Audio != nil {
+		for _, c := range cat.Audio.Renditions {
+			if c.TrackID() == n {
+				return c.Timescale()
+			}
+		}
+	}
+	if cat.Text != nil {
+		for _, c := range cat.Text.Renditions {
+			if c.TrackID() == n {
+				return c.Timescale()
+			}
+		}
+	}
+	return 0
+}
+
 func catalogCaptionReference(cat *muxl.MuxlCatalog, tracks map[string][]byte) (string, uint32) {
 	if cat == nil {
 		return "", 0

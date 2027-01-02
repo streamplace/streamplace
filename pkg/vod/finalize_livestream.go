@@ -13,7 +13,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
-	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/statedb"
 )
 
@@ -67,13 +67,15 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 		return "", err
 	}
 	keys := make([]string, len(segs))
+	var recorded []s3.RecordedSegment
 	for i, s := range segs {
 		keys[i] = s.Key
+		recorded = append(recorded, s.Segments...)
 	}
 	span.SetAttributes(attribute.Int("object_count", len(keys)))
 	log.Log(ctx, "finalizing livestream VOD", "objects", len(keys))
 
-	tracks, err := splitRecordings(ctx, store, StagingPrefix+in.UploadID, keys)
+	tracks, err := splitRecordings(ctx, store, StagingPrefix+in.UploadID, keys, recorded)
 	if err != nil {
 		recordErr(span, "split_tracks", err)
 		return "", err
@@ -101,44 +103,23 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 
 // splitRecordings copies each track of the recorded objects, in order, into a
 // blob of its own.
-func splitRecordings(ctx context.Context, store blob.Store, staging string, keys []string) ([]TrackBlob, error) {
+func splitRecordings(ctx context.Context, store blob.Store, staging string, keys []string, recorded []s3.RecordedSegment) ([]TrackBlob, error) {
 	readers, closers, err := openFragmentReaders(ctx, store, keys)
 	if err != nil {
 		return nil, err
 	}
 	defer closeAll(closers)
-	return splitTracks(ctx, store, staging, io.MultiReader(readers...))
+	return splitTracks(ctx, store, staging, io.MultiReader(readers...), recorded)
 }
 
 // splitTracks copies each track of a stream of canonical segments into a blob
-// of its own.
-func splitTracks(ctx context.Context, store blob.Store, staging string, r io.Reader) ([]TrackBlob, error) {
-	unwrapCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
+// of its own. recorded says when each segment was streamed.
+func splitTracks(ctx context.Context, store blob.Store, staging string, r io.Reader, recorded []s3.RecordedSegment) ([]TrackBlob, error) {
 	split := newTrackSplitter(ctx, store, staging)
 	defer split.Close()
-	events := make(chan *muxl.MuxlEvent, 16)
-	unwrapped := make(chan error, 1)
-	go func() {
-		unwrapped <- muxl.RunMuxlUnwrapEvents(unwrapCtx, r, events)
-		close(events)
-	}()
-	var splitErr error
-	for ev := range events {
-		if splitErr != nil {
-			continue
-		}
-		if splitErr = split.Observe(ev); splitErr != nil {
-			cancel()
-		}
-	}
-	err := <-unwrapped
-	if splitErr != nil {
-		return nil, splitErr
-	}
-	if err != nil {
-		return nil, fmt.Errorf("muxl unwrap: %w", err)
+	split.meta.wallStart = recordedAt(recorded)
+	if err := unwrapEach(ctx, r, split.Observe); err != nil {
+		return nil, err
 	}
 	tracks, err := split.Finish(ctx)
 	if err != nil {

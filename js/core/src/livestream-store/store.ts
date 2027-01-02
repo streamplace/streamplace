@@ -19,6 +19,7 @@ export const makeLivestreamStore = (): StoreApi<LivestreamState> => {
     pendingHides: [],
     segment: null,
     renditions: [],
+    dvrStartMs: null,
     replyToMessage: null,
     chatDraft: "",
     badgeSlots: null,

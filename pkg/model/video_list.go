@@ -247,6 +247,8 @@ func (m *DBModel) videoContentBlobs(ctx context.Context, rec *placestream.Video)
 	switch {
 	case rec.Source.MediaDefs_SourceTracks != nil:
 		return m.TrackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
+	case rec.Source.MediaDefs_SourceTracksClip != nil:
+		return m.TrackBlobs(ctx, rec.Source.MediaDefs_SourceTracksClip.Tracks)
 	case rec.Source.MediaDefs_SourceClip != nil:
 		clip := rec.Source.MediaDefs_SourceClip
 		if clip.Video == "" {

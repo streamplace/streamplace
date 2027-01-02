@@ -65,7 +65,7 @@ func (mm *MediaManager) captionState() *captionDistribution {
 // sessions and the node server repo, before any media arrives.
 func (mm *MediaManager) ConfigureCaptionRecords(ctx context.Context, state *statedb.StatefulDB) error {
 	d := mm.captionState()
-	w, err := records.NewNodeWriter(mm.cli, mm.bus.Captions, mm.model, records.SessionClients(state))
+	w, err := records.NewNodeWriter(mm.cli, mm.bus.Captions, mm.model, state)
 	if err != nil {
 		return err
 	}
@@ -76,6 +76,9 @@ func (mm *MediaManager) ConfigureCaptionRecords(ctx context.Context, state *stat
 	}()
 	return nil
 }
+
+// CaptionRecords is the writer of this node's transcripts, or nil.
+func (mm *MediaManager) CaptionRecords() *records.Writer { return mm.captionState().writer }
 
 // PublishClipTranscripts publishes transcripts of a clip of a live stream from
 // the captions this node has of it; see records.Writer.PublishClip.
@@ -124,7 +127,12 @@ func (mm *MediaManager) distributeCaptions(ctx context.Context, vs *validatedSeg
 	}
 	s.policy = captions.PolicyFromMetadata(vs.meta.MetadataConfiguration)
 	s.published = vs.meta.Published
-	if vs.meta.Published && !s.recording && d.writer != nil {
+	keep := vs.meta.Published && vs.meta.DistributionPolicy.KeepsRecords()
+	if s.recording && !keep {
+		d.writer.FinishSession(vs.repoDID)
+		s.recording = false
+	}
+	if keep && !s.recording && d.writer != nil {
 		d.writer.StartSessionWithOrigin(context.WithoutCancel(d.ctx), vs.repoDID, vs.meta.StartTime.Time(), vs.local)
 		s.recording = true
 	}

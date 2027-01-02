@@ -33,6 +33,7 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
+	"stream.place/streamplace/pkg/vod"
 )
 
 type Server struct {
@@ -79,6 +80,8 @@ type Server struct {
 	// MoqURL reports the node's Media over QUIC URL for getBroadcaster;
 	// nil when the node has no listener.
 	MoqURL func() string
+	// Recordings keeps the track records of livestreams and their clips.
+	Recordings *vod.Recordings
 	// ViewCounter counts VOD views as playback starts; nil when live
 	// counting is off.
 	ViewCounter *viewlog.LiveCounter

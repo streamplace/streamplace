@@ -37,6 +37,31 @@
         }
       }
     },
+    "sourceTracksClip": {
+      "type": "object",
+      "description": "A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.",
+      "required": ["tracks", "start", "end"],
+      "properties": {
+        "tracks": {
+          "type": "array",
+          "description": "The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't.",
+          "items": {
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef"
+          }
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Start time of the clip in milliseconds from the start of the tracks."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "End time of the clip in milliseconds from the start of the tracks."
+        }
+      }
+    },
     "muxlTrack": {
       "type": "object",
       "description": "A track backed by a MUXL container",

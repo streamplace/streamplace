@@ -10,6 +10,7 @@ export type Track = {
   bandwidth: number;
   timescale: number;
   init: string;
+  inits?: { from: number; init: string }[]; // replace `init` from a segment on
   url: string;
   first: number;
   offsets: number[];
@@ -79,6 +80,10 @@ export async function openMediaSource(
 }
 
 export const mime = (t: Track) => `${t.type}/mp4; codecs="${t.codec}"`;
+
+// The init segment that segment i of a track decodes with.
+export const initFor = (t: Track, i: number) =>
+  t.inits?.findLast((x) => x.from <= i)?.init ?? t.init;
 
 export const bytes = (b64: string) =>
   Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));

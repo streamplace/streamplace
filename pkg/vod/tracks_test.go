@@ -124,9 +124,27 @@ var recordedTracks = []TrackBlob{
 type fakePDS struct {
 	refuse  string
 	records []map[string]any
+	writes  []map[string]any // of applyWrites
+	deleted []string
 }
 
-func (f *fakePDS) Do(_ context.Context, _, _, _ string, _ map[string]any, body, out any) error {
+func (f *fakePDS) Do(_ context.Context, _, _, path string, _ map[string]any, body, out any) error {
+	switch path {
+	case "com.atproto.repo.applyWrites":
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		var in struct{ Writes []map[string]any }
+		if err := json.Unmarshal(data, &in); err != nil {
+			return err
+		}
+		f.writes = append(f.writes, in.Writes...)
+		return nil
+	case "com.atproto.repo.deleteRecord":
+		f.deleted = append(f.deleted, body.(comatproto.RepoDeleteRecord_Input).Rkey)
+		return nil
+	}
 	if _, ok := out.(*comatproto.RepoUploadBlob_Output); ok {
 		return nil
 	}
@@ -151,7 +169,7 @@ func TestPublishTracks(t *testing.T) {
 	pds := &fakePDS{}
 	tracks := slices.Clone(recordedTracks)
 	markRenditions(tracks)
-	source, err := publishTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", tracks)
+	source, err := publishTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", tracks, nil)
 	require.NoError(t, err)
 	require.Len(t, source, 6)
 
@@ -196,7 +214,7 @@ func TestMarkRenditionsStemFirst(t *testing.T) {
 func TestPublishTracksWithoutScope(t *testing.T) {
 	ctx := context.Background()
 	pds := &fakePDS{refuse: constants.MUXL_TRACK}
-	source, err := publishTracks(ctx, pds, "did:plc:alice", "did:key:z1", recordedTracks[:2])
+	source, err := publishTracks(ctx, pds, "did:plc:alice", "did:key:z1", recordedTracks[:2], nil)
 	require.NoError(t, err)
 	require.Len(t, source, 2)
 

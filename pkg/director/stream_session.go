@@ -24,6 +24,7 @@ import (
 	"stream.place/streamplace/pkg/aqhttp"
 	"stream.place/streamplace/pkg/aqtime"
 	"stream.place/streamplace/pkg/atproto"
+	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/bus"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
@@ -36,11 +37,11 @@ import (
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/renditions"
 	"stream.place/streamplace/pkg/replication"
-	"stream.place/streamplace/pkg/s3"
 	"stream.place/streamplace/pkg/spaces"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/thumbnail"
+	"stream.place/streamplace/pkg/vod"
 )
 
 type StreamSession struct {
@@ -74,11 +75,12 @@ type StreamSession struct {
 	statefulDB *statedb.StatefulDB
 	replicator replication.Replicator
 	atsync     *atproto.ATProtoSynchronizer
+	vodStore   blob.Store
 
 	lastLivestreamTime time.Time
 	lastViewCountTime  time.Time
 	s3Mu               sync.Mutex
-	s3Uploader         *s3.S3Uploader
+	s3Uploader         liveRecorder
 	s3Prev             chan struct{} // closed when the latest S3 operation is done; see s3InOrder
 	// s3Livestream is the place.stream.livestream record the latest recorded
 	// segment was signed under, and s3LivestreamURI the URI that tags it; see
@@ -87,6 +89,16 @@ type StreamSession struct {
 	s3LivestreamURI string
 	// s3Pending counts the s3Uploader's queued segment workers.
 	s3Pending sync.WaitGroup
+	// recordVOD is whether the streamer wants a VOD, as of vodChecked. Dispatch
+	// goroutine only.
+	recordVOD  bool
+	vodChecked time.Time
+	// recording is what the current recording object is for, and recordingCut
+	// when it was last cut over. Written in s3InOrder.
+	recording    atomic.Pointer[sessionRecording]
+	recordingCut time.Time
+	recordings   *vod.Recordings
+	tracksPrev   chan struct{} // closed when the latest extendTracks is done
 	// roles enters the session into the stream's jobs once; see startRoles.
 	// originRoles is separate: it starts on the first segment that makes
 	// this node an origin for the stream (see startOriginRoles).

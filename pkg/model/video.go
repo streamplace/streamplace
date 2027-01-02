@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 	"stream.place/streamplace/pkg/appbsky"
 	"stream.place/streamplace/pkg/aqtime"
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
 )
@@ -53,6 +54,11 @@ func (m *DBModel) deriveClipSourceStreamerDID(rec placestream.Video, repoDID str
 			if repo, rerr := m.GetRepoByHandleOrDID(parentURI.Authority().String()); rerr == nil && repo != nil {
 				return repo.DID
 			}
+		}
+	}
+	if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil && len(clip.Tracks) > 0 {
+		if track, err := syntax.ParseATURI(clip.Tracks[0].Uri); err == nil {
+			return track.Authority().String()
 		}
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil {
@@ -158,6 +164,17 @@ func (m *DBModel) GetVideoByURI(ctx context.Context, uri string) (*placestream.V
 	return &rec, nil
 }
 
+// sourceTrackRefs lists the tracks a video plays, or a range of which it plays.
+func sourceTrackRefs(rec *placestream.Video) []comatproto.RepoStrongRef {
+	switch {
+	case rec.Source.MediaDefs_SourceTracks != nil:
+		return rec.Source.MediaDefs_SourceTracks.Tracks
+	case rec.Source.MediaDefs_SourceTracksClip != nil:
+		return rec.Source.MediaDefs_SourceTracksClip.Tracks
+	}
+	return nil
+}
+
 // GetVideoView is the hydrated read path for place.stream.media.getVideo:
 // the video record, its author (DID + handle), and a summary of every
 // indexed place.stream.media.viewCount record for the video. Returns
@@ -197,40 +214,38 @@ func (m *DBModel) GetVideoView(ctx context.Context, uri string) (*placestream.Me
 	}
 
 	tracks := []placestream.MediaTrack_TrackView{}
-	sourceTracks := rec.Source.MediaDefs_SourceTracks
-	if sourceTracks == nil && rec.Source.MediaDefs_SourceClip != nil {
-		if parentRec, err := m.GetVideoByURI(ctx, rec.Source.MediaDefs_SourceClip.Video); err == nil && parentRec != nil {
-			sourceTracks = parentRec.Source.MediaDefs_SourceTracks
+	refs := sourceTrackRefs(&rec)
+	if clip := rec.Source.MediaDefs_SourceClip; clip != nil {
+		if parent, err := m.GetVideoByURI(ctx, clip.Video); err == nil && parent != nil {
+			refs = sourceTrackRefs(parent)
 		}
 	}
-	if sourceTracks != nil {
-		for _, track := range sourceTracks.Tracks {
-			t, err := m.GetMediaTrackByURI(ctx, track.Uri)
-			if err != nil {
-				return nil, fmt.Errorf("get media track by uri: %w", err)
-			}
-			if t == nil {
-				continue
-			}
-			trackRec, err := t.JSON()
-			if err != nil {
-				return nil, err
-			}
-			// A clip's tracks are in the streamer's repo, not its author's.
-			trackAuthor := author
-			if t.RepoDID != author.Did {
-				trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: t.RepoDID}
-				if r, rerr := m.GetRepo(t.RepoDID); rerr == nil && r != nil {
-					trackAuthor.Handle = r.Handle
-				}
-			}
-			tracks = append(tracks, placestream.MediaTrack_TrackView{
-				Record: &glex.LexiconTypeDecoder{Val: trackRec},
-				Uri:    t.URI,
-				Cid:    t.CID,
-				Author: trackAuthor,
-			})
+	for _, track := range refs {
+		t, err := m.GetMediaTrackByURI(ctx, track.Uri)
+		if err != nil {
+			return nil, fmt.Errorf("get media track by uri: %w", err)
 		}
+		if t == nil {
+			continue
+		}
+		trackRec, err := t.JSON()
+		if err != nil {
+			return nil, err
+		}
+		// A clip's tracks are in the streamer's repo, not its author's.
+		trackAuthor := author
+		if t.RepoDID != author.Did {
+			trackAuthor = appbsky.ActorDefs_ProfileViewBasic{Did: t.RepoDID}
+			if r, rerr := m.GetRepo(t.RepoDID); rerr == nil && r != nil {
+				trackAuthor.Handle = r.Handle
+			}
+		}
+		tracks = append(tracks, placestream.MediaTrack_TrackView{
+			Record: &glex.LexiconTypeDecoder{Val: trackRec},
+			Uri:    t.URI,
+			Cid:    t.CID,
+			Author: trackAuthor,
+		})
 	}
 
 	sourceStreamer := row.SourceStreamerDID

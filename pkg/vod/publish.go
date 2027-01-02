@@ -147,6 +147,12 @@ func unmarshalProcessed(s string) (processedUpload, error) {
 // means this package can run as a standalone microservice without
 // dragging the indexer along.
 func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64, mimeType string) error {
+	return publishOriginAt(ctx, cli, cid, cid, size, mimeType)
+}
+
+// publishOriginAt is PublishOrigin with another record key: that of a record
+// which follows a track as its content changes.
+func publishOriginAt(ctx context.Context, cli *config.CLI, rkey, cid string, size int64, mimeType string) error {
 	ctx, span := vodTracer.Start(ctx, "vod.publishOrigin", trace.WithAttributes(
 		attribute.String("cid", cid),
 		attribute.Int64("size", size),
@@ -159,13 +165,14 @@ func PublishOrigin(ctx context.Context, cli *config.CLI, cid string, size int64,
 		Size:          size,
 		MimeType:      mimeType,
 	}
-	if err := atproto.CommitServerRepoRecord(ctx, cli, constants.PLACE_STREAM_MEDIA_ORIGIN, cid, rec); err != nil {
+	if err := atproto.CommitServerRepoRecord(ctx, cli, constants.PLACE_STREAM_MEDIA_ORIGIN, rkey, rec); err != nil {
 		span.RecordError(err)
 		return err
 	}
 	log.Log(ctx, "published media.origin",
 		"collection", constants.PLACE_STREAM_MEDIA_ORIGIN,
-		"rkey", cid,
+		"rkey", rkey,
+		"cid", cid,
 		"size", size,
 	)
 	return nil

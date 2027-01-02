@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v4"
 
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/moderation"
 	"stream.place/streamplace/pkg/vod"
 )
 
@@ -60,17 +62,29 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 	case err != nil:
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
-	filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
-		return s.checkClipAllowed(ctx, caller.DID, did, policy)
-	})
-	if ferr != nil {
-		var he *echo.HTTPError
-		if errors.As(ferr, &he) {
-			return he
+	isRedactPreview := false
+	if c.QueryParam("redact") == "1" && caller.DID != "" {
+		if caller.DID == did {
+			isRedactPreview = true
+		} else if s.model != nil {
+			if moderation.NewPermissionChecker(s.model).CheckPermission(ctx, caller.DID, did, "redactMedia") == nil {
+				isRedactPreview = true
+			}
 		}
-		return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
 	}
-	clip = filtered
+	if !isRedactPreview {
+		filtered, ferr := clip.FilterTrailingAllowedParts(ctx, func(policy string) error {
+			return s.checkClipAllowed(ctx, caller.DID, did, policy)
+		})
+		if ferr != nil {
+			var he *echo.HTTPError
+			if errors.As(ferr, &he) {
+				return he
+			}
+			return echo.NewHTTPError(http.StatusInternalServerError, ferr.Error())
+		}
+		clip = filtered
+	}
 	// Hold the stream's buffer long enough for a viewer trimming in the clip editor to publish.
 	if s.mm != nil {
 		s.mm.RetainSegments(did, 10*time.Minute)
@@ -80,12 +94,24 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
+	var segments []vod.ClipSegment
+	if clip.Len() <= 256 {
+		if segments, err = clip.Segments(ctx); err != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+	}
+
 	h := c.Response().Header()
 	h.Set("Content-Type", "video/mp4")
 	h.Set("Content-Length", strconv.FormatInt(int64(len(header))+clip.BodySize(), 10))
 	h.Set("X-Clip-Start", clip.Start().Format(time.RFC3339Nano))
 	h.Set("X-Clip-End", clip.LastStart().Format(time.RFC3339Nano))
-	h.Set("Access-Control-Expose-Headers", "X-Clip-Start, X-Clip-End")
+	expose := "X-Clip-Start, X-Clip-End"
+	if len(segments) > 0 {
+		h.Set("X-Clip-Segments", formatClipSegmentsHeader(segments))
+		expose += ", X-Clip-Segments"
+	}
+	h.Set("Access-Control-Expose-Headers", expose)
 	c.Response().WriteHeader(http.StatusOK)
 	if _, err := c.Response().Write(header); err != nil {
 		return nil
@@ -95,4 +121,18 @@ func (s *Server) HandleGetClip(c echo.Context) error {
 		log.Warn(ctx, "getClip: writing clip body failed", "streamer", did, "error", err)
 	}
 	return nil
+}
+
+func formatClipSegmentsHeader(spans []vod.ClipSegment) string {
+	var b strings.Builder
+	b.Grow(len(spans) * 20)
+	for i, sp := range spans {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(strconv.FormatInt(sp.StartMs, 10))
+		b.WriteByte(':')
+		b.WriteString(strconv.FormatInt(sp.DurationMs, 10))
+	}
+	return b.String()
 }

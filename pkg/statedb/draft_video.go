@@ -242,6 +242,11 @@ func (state *StatefulDB) SetDraftReady(ctx context.Context, originUploadID strin
 // those call SetUploadProcessed internally and return only a cid — the
 // processor's results land on the Upload row, which we re-read here. A missing
 // draft is a no-op.
+// SyncDraftFromUpload updates any draft tied to uploadID with the upload's current duration and CID.
+func (state *StatefulDB) SyncDraftFromUpload(ctx context.Context, uploadID string) error {
+	return state.markDraftReadyFromUpload(ctx, uploadID)
+}
+
 func (state *StatefulDB) markDraftReadyFromUpload(ctx context.Context, uploadID string) error {
 	upload, err := state.GetUpload(ctx, uploadID)
 	if err != nil {

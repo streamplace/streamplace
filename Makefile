@@ -75,6 +75,7 @@ install:
 # on a fresh checkout would run beside install's, and both fail.
 .PHONY: app
 app: install
+	$(MAKE) js-lexicons
 	$(MAKE) whisper-wasm
 	pnpm run build
 

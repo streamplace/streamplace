@@ -76,8 +76,23 @@ func (m *DBModel) UpsertMediaOrigin(ctx context.Context, rec placestream.MediaOr
 // to reconcile it afterward. Callers that publish an origin should index it here
 // too; both paths are idempotent, so whichever lands second is a no-op.
 func (m *DBModel) UpsertOwnMediaOrigin(ctx context.Context, serverDID, blobCID string, size int64, mimeType string) error {
+	return m.UpsertOwnMediaOriginAt(ctx, serverDID, blobCID, blobCID, size, mimeType)
+}
+
+// OwnMediaOriginURI is a server's origin record of a blob, or "".
+func (m *DBModel) OwnMediaOriginURI(ctx context.Context, serverDID, blobCID string) (string, error) {
+	var uris []string
+	err := m.DB.WithContext(ctx).Model(&MediaOrigin{}).Where("server_did = ? AND blob = ?", serverDID, blobCID).Limit(1).Pluck("uri", &uris).Error
+	if err != nil || len(uris) == 0 {
+		return "", err
+	}
+	return uris[0], nil
+}
+
+// UpsertOwnMediaOriginAt is UpsertOwnMediaOrigin for a record with another key.
+func (m *DBModel) UpsertOwnMediaOriginAt(ctx context.Context, serverDID, rkey, blobCID string, size int64, mimeType string) error {
 	aturi, err := syntax.ParseATURI(fmt.Sprintf(
-		"at://%s/%s/%s", serverDID, constants.PLACE_STREAM_MEDIA_ORIGIN, blobCID,
+		"at://%s/%s/%s", serverDID, constants.PLACE_STREAM_MEDIA_ORIGIN, rkey,
 	))
 	if err != nil {
 		return fmt.Errorf("build media origin uri: %w", err)

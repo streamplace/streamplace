@@ -62,7 +62,7 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 			totalTicks += segment.DurationTicks
 		}
 		expires := cdn.tokenExpiry(ticksToDuration(totalTicks, track.Timescale))
-		t := placestream.PlaybackGetVideoManifest_Track{Id: id, Type: track.Type, Codec: track.Codec, Bandwidth: int64(bandwidth), Timescale: int64(track.Timescale), Init: inits[id], Url: blobURL(cdn, playback.did, track.BlobCID, playback.session.SID, expires), Offsets: make([]int64, 0, len(segments)), Sizes: make([]int64, 0, len(segments)), Durations: make([]int64, 0, len(segments))}
+		t := placestream.PlaybackGetVideoManifest_Track{Id: id, Type: track.Type, Codec: track.Codec, Bandwidth: int64(bandwidth), Timescale: int64(track.Timescale), Url: blobURL(cdn, playback.did, track.BlobCID, playback.session.SID, expires), Offsets: make([]int64, 0, len(segments)), Sizes: make([]int64, 0, len(segments)), Durations: make([]int64, 0, len(segments))}
 		if track.Type == "video" {
 			width, height := int64(track.Width), int64(track.Height)
 			t.Width, t.Height = &width, &height
@@ -82,7 +82,13 @@ func buildVideoManifest(playback *videoPlayback, inits map[string]string, cdn vo
 			}
 		}
 		var ticks uint64
-		for _, segment := range segments {
+		for i, segment := range segments {
+			init := track.Init(segment)
+			if i == 0 {
+				t.Init = inits[init]
+			} else if init != track.Init(segments[i-1]) {
+				t.Inits = append(t.Inits, placestream.PlaybackGetVideoManifest_Init{From: int64(i), Init: inits[init]})
+			}
 			t.Offsets = append(t.Offsets, meta.FlatHeaderSize+segment.Offset)
 			t.Sizes = append(t.Sizes, segment.Size)
 			t.Durations = append(t.Durations, int64(segment.DurationTicks))
@@ -115,7 +121,7 @@ func (s *Server) videoManifest(c echo.Context) (*videoPlayback, *vodParts, *plac
 	if s.cli != nil && s.cli.VODMoQ && s.MoqURL != nil {
 		advertised = s.MoqURL()
 	}
-	manifest := buildVideoManifest(playback, parts.inits, s.vodCDN(), advertised)
+	manifest := buildVideoManifest(playback, parts.inits, s.cdnFor(parts.meta), advertised)
 	return playback, parts, manifest, nil
 }
 

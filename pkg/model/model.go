@@ -80,6 +80,7 @@ type Model interface {
 	CreateLivestream(ctx context.Context, ls *Livestream) error
 	GetLivestream(uri string) (*Livestream, error)
 	GetLatestLivestreamForRepo(repoDID string) (*Livestream, error)
+	GetLivestreamsForRepoInRange(repoDID string, from, to time.Time) ([]Livestream, error)
 	GetLivestreamByPostURI(postURI string) (*Livestream, error)
 	GetLatestLivestreams(limit int, before *time.Time, dids []string) ([]Livestream, error)
 	ListAnnouncedLivestreams(ctx context.Context, q AnnouncedLivestreamsQuery) ([]Livestream, error)
@@ -191,6 +192,8 @@ type Model interface {
 	GetTamlChunks(ctx context.Context, uris []string) ([]*TamlChunk, error)
 
 	UpsertMediaOrigin(ctx context.Context, rec placestream.MediaOrigin, aturi syntax.ATURI) error
+	UpsertOwnMediaOriginAt(ctx context.Context, serverDID, rkey, blobCID string, size int64, mimeType string) error
+	OwnMediaOriginURI(ctx context.Context, serverDID, blobCID string) (string, error)
 	UpsertOwnMediaOrigin(ctx context.Context, serverDID, blobCID string, size int64, mimeType string) error
 	DeleteMediaOrigin(ctx context.Context, uri string) error
 	GetMediaOriginByURI(ctx context.Context, uri string) (placestream.MediaOrigin, error)

@@ -15,6 +15,7 @@ import (
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/model"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spid"
@@ -81,6 +82,18 @@ func (p *RepoPublisher) Publish(ctx context.Context, target Target, collection, 
 	return putRecord(ctx, client, target.Repo, collection, rkey, rec)
 }
 
+func (p *RepoPublisher) Delete(ctx context.Context, target Target, collection, rkey string) error {
+	if target.Node {
+		return atproto.DeleteServerRepoRecord(ctx, p.CLI, collection, rkey)
+	}
+	client, err := p.Clients(ctx, target.Repo)
+	if err != nil {
+		return err
+	}
+	in := comatproto.RepoDeleteRecord_Input{Collection: collection, Repo: target.Repo, Rkey: rkey}
+	return client.Do(ctx, xrpc.Procedure, "application/json", "com.atproto.repo.deleteRecord", nil, in, &comatproto.RepoDeleteRecord_Output{})
+}
+
 // putRecord writes a record under a chosen rkey, so a repeat of the same
 // write replaces the record instead of adding another, and returns its CID.
 func putRecord(ctx context.Context, client XRPCClient, repo, collection, rkey string, rec Record) (string, error) {
@@ -130,8 +143,22 @@ func LatestLivestream(m interface {
 	}
 }
 
+// liveAudio finds the audio track of the recording being made of a stream.
+func liveAudio(state *statedb.StatefulDB) func(context.Context, string) *comatproto.RepoStrongRef {
+	return func(ctx context.Context, streamer string) *comatproto.RepoStrongRef {
+		track, err := state.LiveAudioTrack(ctx, streamer)
+		if err != nil {
+			log.Warn(ctx, "failed to look up the stream's audio track", "streamer", streamer, "error", err)
+		}
+		if track == nil {
+			return nil
+		}
+		return &comatproto.RepoStrongRef{LexiconTypeID: "com.atproto.repo.strongRef", Uri: track.URI, Cid: track.RecordCID}
+	}
+}
+
 // NewNodeWriter returns the Writer a node runs for its live sessions: records
-// are written through the streamers' sessions (clients) and the node's server
+// are written through the streamers' sessions and the node's server
 // repo, transcribe the streamer's latest indexed livestream, and are indexed
 // locally as soon as they are written. Wire it into the stream session with
 //
@@ -139,12 +166,13 @@ func LatestLivestream(m interface {
 //
 // on the first segment of a session this node produces captions for; the
 // session ends, with its last records flushed, when sessionCtx does.
-func NewNodeWriter(cli *config.CLI, hub *captions.Hub, m model.Model, clients ClientFunc) (*Writer, error) {
+func NewNodeWriter(cli *config.CLI, hub *captions.Hub, m model.Model, state *statedb.StatefulDB) (*Writer, error) {
 	return NewWriter(Config{
 		Hub:       hub,
 		NodeDID:   cli.ServerDID(),
 		Subject:   LatestLivestream(m),
-		Publisher: &RepoPublisher{CLI: cli, Clients: clients},
+		Publisher: &RepoPublisher{CLI: cli, Clients: SessionClients(state)},
+		Audio:     liveAudio(state),
 		Index:     m,
 	})
 }

@@ -2,6 +2,7 @@ package captions
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,7 +31,13 @@ type Hub struct {
 type streamCaptions struct {
 	tracks map[string]*trackCaptions
 	subs   map[chan Event]struct{}
+	// cut lists the times whose cues were redacted, and stay out.
+	cut []timeRange
 }
+
+type timeRange struct{ from, to time.Time }
+
+func (r timeRange) overlaps(c Cue) bool { return c.Start.Before(r.to) && c.End.After(r.from) }
 
 type trackCaptions struct {
 	track    Track
@@ -73,6 +80,9 @@ func (h *Hub) publish(streamer string, track Track, cue Cue, continuation bool) 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	s := h.stream(streamer)
+	if slices.ContainsFunc(s.cut, func(r timeRange) bool { return r.overlaps(cue) }) {
+		return
+	}
 	t, ok := s.tracks[track.ID]
 	if !ok {
 		if len(s.tracks) >= maxTracksPerStream {
@@ -151,6 +161,19 @@ func (h *Hub) prune(t *trackCaptions) {
 	}
 }
 
+// Redact drops a streamer's cues that overlap [from, to), including any that
+// are still to come.
+func (h *Hub) Redact(streamer string, from, to time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.stream(streamer)
+	r := timeRange{from, to}
+	s.cut = append(s.cut, r)
+	for _, t := range s.tracks {
+		t.final = slices.DeleteFunc(t.final, r.overlaps)
+	}
+}
+
 // Subscribe returns cue events for a streamer's tracks until ctx is done, when
 // the channel is closed.
 func (h *Hub) Subscribe(ctx context.Context, streamer string) <-chan Event {
@@ -221,7 +244,7 @@ func (h *Hub) EndSession(streamer string) {
 	defer h.mu.Unlock()
 	if s, ok := h.streams[streamer]; ok {
 		s.tracks = map[string]*trackCaptions{}
-		if len(s.subs) == 0 {
+		if len(s.subs) == 0 && len(s.cut) == 0 {
 			delete(h.streams, streamer)
 		}
 	}

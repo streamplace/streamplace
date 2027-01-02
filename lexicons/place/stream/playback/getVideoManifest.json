@@ -75,11 +75,31 @@
           "type": "string",
           "description": "Base64 initialization segment."
         },
+        "inits": {
+          "type": "array",
+          "items": { "type": "ref", "ref": "#init" },
+          "description": "Initialization segments that replace `init` partway through the track, in order."
+        },
         "url": { "type": "string" },
         "first": { "type": "integer", "minimum": 0 },
         "offsets": { "type": "array", "items": { "type": "integer" } },
         "sizes": { "type": "array", "items": { "type": "integer" } },
         "durations": { "type": "array", "items": { "type": "integer" } }
+      }
+    },
+    "init": {
+      "type": "object",
+      "required": ["from", "init"],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Index in the track's segments of the first one that needs it."
+        },
+        "init": {
+          "type": "string",
+          "description": "Base64 initialization segment."
+        }
       }
     },
     "source": {

@@ -56,6 +56,7 @@ import (
 	"stream.place/streamplace/pkg/statedb"
 	"stream.place/streamplace/pkg/upload"
 	"stream.place/streamplace/pkg/viewlog"
+	"stream.place/streamplace/pkg/vod"
 
 	metrics "github.com/slok/go-http-metrics/metrics/prometheus"
 	"github.com/slok/go-http-metrics/middleware"
@@ -79,6 +80,7 @@ type StreamplaceAPI struct {
 	PlaybackStore blob.Store
 	ViewLog       *viewlog.Writer
 	ViewCounter   *viewlog.LiveCounter
+	Recordings    *vod.Recordings
 	XRPCServer    *spxrpc.Server
 	// ACME, when set, supplies TLS certificates for every TLS listener and
 	// answers HTTP-01 challenges on the redirect listener.
@@ -196,6 +198,7 @@ func (a *StreamplaceAPI) Handler(ctx context.Context) (http.Handler, error) {
 	a.XRPCServer.VideoCaptions = a.recordCaptions()
 	a.XRPCServer.MoqURL = a.MoqURL
 	a.XRPCServer.ViewCounter = a.ViewCounter
+	a.XRPCServer.Recordings = a.Recordings
 	if a.CLI.RateLimitWebsocket > 0 {
 		a.XRPCServer.WebsocketLimiter = a.connTracker
 	}

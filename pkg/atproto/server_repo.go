@@ -361,6 +361,18 @@ func (ev *ServerCommitEvent) ToCommitEvent() (*comatproto.SyncSubscribeRepos_Com
 
 // CommitServerRepoRecord puts or updates a record in the server repo and stores the commit event.
 func CommitServerRepoRecord(ctx context.Context, cli *config.CLI, collection string, rkey string, value cbg.CBORMarshaler) error {
+	return commitServerRepo(ctx, cli, collection, rkey, value)
+}
+
+// DeleteServerRepoRecord deletes a record from the server repo, if it is there,
+// and stores the commit event.
+func DeleteServerRepoRecord(ctx context.Context, cli *config.CLI, collection string, rkey string) error {
+	return commitServerRepo(ctx, cli, collection, rkey, nil)
+}
+
+// commitServerRepo puts value at a record's path, or with a nil value deletes
+// what is there.
+func commitServerRepo(ctx context.Context, cli *config.CLI, collection string, rkey string, value cbg.CBORMarshaler) error {
 	serverRepoLock.Lock()
 	defer serverRepoLock.Unlock()
 
@@ -383,7 +395,15 @@ func CommitServerRepoRecord(ctx context.Context, cli *config.CLI, collection str
 	var recordCid cid.Cid
 	var action string
 	_, _, err = r.GetRecordBytes(ctx, rpath)
-	if err != nil {
+	if value == nil {
+		if err != nil {
+			return nil
+		}
+		if err := r.DeleteRecord(ctx, rpath); err != nil {
+			return fmt.Errorf("CommitServerRepoRecord: failed to delete record: %w", err)
+		}
+		action = ActionDelete
+	} else if err != nil {
 		// Record doesn't exist, create it
 		recordCid, err = r.PutRecord(ctx, rpath, value)
 		if err != nil {
@@ -411,7 +431,10 @@ func CommitServerRepoRecord(ctx context.Context, cli *config.CLI, collection str
 
 	ServerRepo = r
 
-	cidLink := glex.Link(recordCid)
+	var cidLink glex.Link
+	if value != nil {
+		cidLink = glex.Link(recordCid)
+	}
 	signed := r.SignedCommit()
 	commit := &comatproto.SyncSubscribeRepos_Commit{
 		Repo:   cli.ServerDID(),

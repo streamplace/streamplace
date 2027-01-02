@@ -235,7 +235,7 @@ test.describe("clipping", () => {
     await expect(page.getByTestId("clip-published-view")).toBeVisible({
       timeout: 60_000,
     });
-    // The clip's own tracks, which cover just the clip, are the streamer's.
+    // DVR is off, so the clip gets tracks of its own, in the streamer's repo.
     const listed = await request.get(
       `${process.env.PDS_HTTP_URL}/xrpc/com.atproto.repo.listRecords`,
       {
@@ -251,6 +251,9 @@ test.describe("clipping", () => {
       (r: { value: { title: string } }) => r.value.title === liveClipTitle,
     );
     expect(clip.value.isClip).toBe(true);
+    expect(clip.value.source.$type).toBe(
+      "place.stream.media.defs#sourceTracks",
+    );
     expect(clip.value.source.tracks.length).toBeGreaterThan(1);
     for (const { uri } of clip.value.source.tracks) {
       expect(uri).toContain(`${process.env.ACCOUNT_DID}/ing.dasl.muxl.track/`);

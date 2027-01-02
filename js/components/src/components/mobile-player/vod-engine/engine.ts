@@ -9,6 +9,7 @@ import {
   appendAt,
   type BootState,
   bytes,
+  initFor,
   type Manifest,
   mediaSourceClass,
   mime,
@@ -37,7 +38,8 @@ type Lane = {
   sb: SourceBuffer;
   tracks: Track[]; // the renditions it can switch between
   track: Track; // the track `next` indexes
-  init: Track; // the track whose init segment `sb` last took
+  init: string; // the init segment `sb` last took
+  codec: string; // and the codec it is for
   next: number; // the next segment to append
   abort: AbortController; // the in-flight fetch, cancelled by a seek
 };
@@ -130,7 +132,8 @@ export class VodEngine extends EventTarget {
       sb,
       tracks,
       track: tracks[0],
-      init: tracks[0],
+      init: tracks[0].init,
+      codec: tracks[0].codec,
       next: Math.max(
         s.appended[tracks[0].id] ?? 0,
         this.segmentAt(tracks[0], startTime),
@@ -380,10 +383,12 @@ export class VodEngine extends EventTarget {
     data: Uint8Array<ArrayBuffer>,
   ) {
     const { sb } = lane;
-    if (lane.init !== track) {
-      if (lane.init.codec !== track.codec) sb.changeType(mime(track));
-      await update(sb, () => sb.appendBuffer(bytes(track.init)));
-      lane.init = track;
+    const init = initFor(track, i);
+    if (lane.init !== init || lane.codec !== track.codec) {
+      if (lane.codec !== track.codec) sb.changeType(mime(track));
+      await update(sb, () => sb.appendBuffer(bytes(init)));
+      lane.init = init;
+      lane.codec = track.codec;
     }
     for (let tries = 0; ; tries++) {
       const t = this.video.currentTime;

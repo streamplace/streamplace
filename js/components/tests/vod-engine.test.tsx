@@ -114,13 +114,13 @@ const track = (id: string, type: Track["type"], height?: number): Track => ({
   durations: Array(40).fill(2000),
 });
 
-function setup() {
+function setup(inits?: Track["inits"]) {
   const manifest: Manifest = {
     uri: "at://did:plc:a/place.stream.video/r",
     sid: "s",
     durationMs: 80_000,
     tracks: [
-      track("v0", "video", 240),
+      { ...track("v0", "video", 240), inits },
       track("v1", "video", 720),
       track("a", "audio"),
     ],
@@ -177,6 +177,25 @@ it("appends segments at their manifest start, 30 s ahead, after the boot's", asy
   );
   s.sb.video.appends.forEach((a, i) => expect(a.at).toBeCloseTo((i + 1) * 2));
   s.sb.audio.appends.forEach((a, i) => expect(a.at).toBeCloseTo(i * 2));
+});
+
+it("switches init segments where the track does", async () => {
+  const s = setup([
+    { from: 3, init: btoa("init black") },
+    { from: 5, init: btoa("init v0") },
+  ]);
+  engine = s.engine;
+  await until(() => s.sb.video.appends.length >= 8);
+  expect(s.sb.video.appends.slice(0, 8).map((a) => a.label)).toEqual([
+    "v0:1",
+    "v0:2",
+    "init black",
+    "v0:3",
+    "v0:4",
+    "init v0",
+    "v0:5",
+    "v0:6",
+  ]);
 });
 
 it("reports a view once, when playback starts", async () => {

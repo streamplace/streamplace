@@ -252,8 +252,9 @@ func (t *Video_Connections_Elem) UnmarshalCBOR(b []byte) error {
 
 // What is the source of this video?
 type Video_Source struct {
-	MediaDefs_SourceClip   *MediaDefs_SourceClip
-	MediaDefs_SourceTracks *MediaDefs_SourceTracks
+	MediaDefs_SourceClip       *MediaDefs_SourceClip
+	MediaDefs_SourceTracks     *MediaDefs_SourceTracks
+	MediaDefs_SourceTracksClip *MediaDefs_SourceTracksClip
 	// Raw preserves a variant whose $type is not in this union's generated
 	// set, so unrecognized variants still round-trip losslessly through
 	// decode/re-encode. Nil when a known variant is set.
@@ -272,6 +273,11 @@ func (t Video_Source) MarshalJSON() ([]byte, error) {
 	if t.MediaDefs_SourceTracks != nil {
 		cp := *t.MediaDefs_SourceTracks
 		cp.LexiconTypeID = "place.stream.media.defs#sourceTracks"
+		return json.Marshal(&cp)
+	}
+	if t.MediaDefs_SourceTracksClip != nil {
+		cp := *t.MediaDefs_SourceTracksClip
+		cp.LexiconTypeID = "place.stream.media.defs#sourceTracksClip"
 		return json.Marshal(&cp)
 	}
 	if t.Raw != nil {
@@ -296,6 +302,9 @@ func (t *Video_Source) UnmarshalJSON(b []byte) error {
 	case "place.stream.media.defs#sourceTracks":
 		t.MediaDefs_SourceTracks = new(MediaDefs_SourceTracks)
 		return json.Unmarshal(b, t.MediaDefs_SourceTracks)
+	case "place.stream.media.defs#sourceTracksClip":
+		t.MediaDefs_SourceTracksClip = new(MediaDefs_SourceTracksClip)
+		return json.Unmarshal(b, t.MediaDefs_SourceTracksClip)
 	default:
 		t.Raw = &glex.RawRecord{Type: typ, Encoding: "json", Bytes: append([]byte(nil), b...)}
 		return nil
@@ -315,6 +324,11 @@ func (t Video_Source) MarshalCBOR() ([]byte, error) {
 	if t.MediaDefs_SourceTracks != nil {
 		cp := *t.MediaDefs_SourceTracks
 		cp.LexiconTypeID = "place.stream.media.defs#sourceTracks"
+		return glex.MarshalCBORBytes(&cp)
+	}
+	if t.MediaDefs_SourceTracksClip != nil {
+		cp := *t.MediaDefs_SourceTracksClip
+		cp.LexiconTypeID = "place.stream.media.defs#sourceTracksClip"
 		return glex.MarshalCBORBytes(&cp)
 	}
 	if t.Raw != nil {
@@ -339,6 +353,9 @@ func (t *Video_Source) UnmarshalCBOR(b []byte) error {
 	case "place.stream.media.defs#sourceTracks":
 		t.MediaDefs_SourceTracks = new(MediaDefs_SourceTracks)
 		return glex.UnmarshalCBORBytes(b, t.MediaDefs_SourceTracks)
+	case "place.stream.media.defs#sourceTracksClip":
+		t.MediaDefs_SourceTracksClip = new(MediaDefs_SourceTracksClip)
+		return glex.UnmarshalCBORBytes(b, t.MediaDefs_SourceTracksClip)
 	default:
 		t.Raw = &glex.RawRecord{Type: typ, Encoding: "cbor", Bytes: append([]byte(nil), b...)}
 		return nil

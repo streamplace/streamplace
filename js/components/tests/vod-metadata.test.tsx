@@ -44,6 +44,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("lucide-react-native", () => ({
   ArrowUpRight: () => null,
+  Eraser: () => null,
   Scissors: () => null,
   Share2: () => null,
   SlidersHorizontal: () => null,
@@ -251,4 +252,36 @@ it("hides the clip button when clipping is disallowed and lets clip mods gate a 
   await act(async () => confirmBtn!.click());
   expect(fixture.callMock).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain("Clip deleted");
+});
+
+it("shows vod-redact-button to the streamer and clip moderators on root VODs, and labels livestream clips", async () => {
+  await act(async () => root.render(<VodMobileMetadata />));
+  expect(
+    container.querySelector('[data-testid="vod-redact-button"]'),
+  ).toBeNull();
+
+  fixture.canModClip = true;
+  await act(async () => root.render(<VodMobileMetadata />));
+  expect(
+    container.querySelector('[data-testid="vod-redact-button"]'),
+  ).not.toBeNull();
+
+  // Clips of a livestream show the Clipped from livestream pill and do not offer direct redaction.
+  fixture.record = {
+    isClip: true,
+    source: {
+      $type: "place.stream.media.defs#sourceTracksClip",
+      tracks: [],
+      start: 1000,
+      end: 16000,
+    },
+  };
+  fixture.sourceStreamerDid = "did:plc:creator";
+  await act(async () => root.render(<VodMobileMetadata />));
+  expect(
+    container.querySelector('[data-testid="vod-redact-button"]'),
+  ).toBeNull();
+
+  await act(async () => root.render(<VodDescription />));
+  expect(container.textContent).toContain("Clipped from livestream");
 });

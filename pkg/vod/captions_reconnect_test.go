@@ -13,11 +13,27 @@ import (
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/captions"
+	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
+	"stream.place/streamplace/pkg/placestream"
 )
 
 // reconnectCaptionFixture reads back the captions of a recording whose streamer
 // reconnected before the last GoP, split into a blob per track.
 func reconnectCaptionFixture(t *testing.T, changeLanguage bool) (*videoCaptionView, time.Duration) {
+	t.Helper()
+	store, tracks, gops := captionedRecording(t, changeLanguage, false)
+	out := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
+	for _, track := range tracks {
+		require.NoError(t, (&VideoCaptions{Store: store}).addArchived(context.Background(), track.CID, "did:plc:alice", out))
+	}
+	return out, gops[0] + gops[1] + 100*time.Millisecond
+}
+
+// captionedRecording is a recording of three GoPs, with a reconnect before the
+// last, and a caption 100 ms into each: or, when late, into all but the first. It
+// also returns how long the first two are.
+func captionedRecording(t *testing.T, changeLanguage, late bool) (blob.Store, []TrackBlob, [2]time.Duration) {
 	t.Helper()
 	ctx := context.Background()
 	eng, err := upstream.NewWASM(ctx)
@@ -63,8 +79,10 @@ func reconnectCaptionFixture(t *testing.T, changeLanguage bool) (*videoCaptionVi
 				lang, label, text = "es", "human", "Habla española"
 			}
 		}
-		part, err = eng.AddTextTrack(ctx, part, upstream.TextTrack{TrackID: 100, Language: lang, Label: label}, []upstream.TextCue{{ID: id, Text: text, Start: uint64(start), End: uint64(start + 300)}})
-		require.NoError(t, err)
+		if i > 0 || !late {
+			part, err = eng.AddTextTrack(ctx, part, upstream.TextTrack{TrackID: 100, Language: lang, Label: label}, []upstream.TextCue{{ID: id, Text: text, Start: uint64(start), End: uint64(start + 300)}})
+			require.NoError(t, err)
+		}
 		events := make(chan *upstream.Event, 8)
 		go func() { errs <- eng.UnwrapEvents(ctx, bytes.NewReader(part), events); close(events) }()
 		for event := range events {
@@ -90,14 +108,69 @@ func reconnectCaptionFixture(t *testing.T, changeLanguage bool) (*videoCaptionVi
 	require.NoError(t, err)
 	const sourceKey = "reconnect-source.m4s"
 	require.NoError(t, writeBlob(ctx, store, sourceKey, joined))
-	tracks, err := splitRecordings(ctx, store, StagingPrefix+"reconnect", []string{sourceKey})
+	tracks, err := splitRecordings(ctx, store, StagingPrefix+"reconnect", []string{sourceKey}, nil)
 	require.NoError(t, err)
 	require.Len(t, tracks, 3)
-	out := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
-	for _, track := range tracks {
-		require.NoError(t, (&VideoCaptions{Store: store}).addArchived(ctx, track.CID, "did:plc:alice", out))
+	return store, tracks, [2]time.Duration{captionTicks(source[0].Durations["1"], scale), captionTicks(source[1].Durations["1"], scale)}
+}
+
+// blobsByURI stands in for the index: a track's URI is its blob's CID.
+type blobsByURI struct{}
+
+func (blobsByURI) GetVideoByURI(context.Context, string) (*placestream.Video, error) { return nil, nil }
+func (blobsByURI) TrackBlobs(_ context.Context, refs []comatproto.RepoStrongRef) ([]string, error) {
+	var out []string
+	for _, ref := range refs {
+		out = append(out, ref.Uri)
 	}
-	return out, captionTicks(source[0].Durations["1"]+source[1].Durations["1"], scale) + 100*time.Millisecond
+	return out, nil
+}
+
+// Captions that begin partway through a recording are redacted with the GoP they
+// are in, and what is after the cut moves only if the picture does.
+func TestRedactLateCaptions(t *testing.T) {
+	ctx := context.Background()
+	for mode, shift := range map[string]bool{constants.RedactModeAudio: false, constants.RedactModeBoth: true} {
+		t.Run(mode, func(t *testing.T) {
+			store, tracks, gops := captionedRecording(t, false, true)
+			cues := func(tracks []TrackBlob) []captions.TimedCue {
+				var refs []comatproto.RepoStrongRef
+				for _, track := range tracks {
+					refs = append(refs, comatproto.RepoStrongRef{Uri: track.CID})
+				}
+				out := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
+				require.NoError(t, (&VideoCaptions{Model: blobsByURI{}, Store: store}).readTracks(ctx, refs, "at://did:plc:alice/x/y", out))
+				return out.cues["canonical-auto-en"]
+			}
+			before := cues(tracks)
+			require.Len(t, before, 2)
+			require.InDelta(t, (gops[0] + 100*time.Millisecond).Milliseconds(), before[0].Start.Milliseconds(), 1)
+
+			mid := (gops[0] + gops[1]/2).Milliseconds()
+			rd := &Redaction{
+				Recordings: &Recordings{Store: store}, DID: "did:plc:alice", Mode: mode,
+				Hit: func(_ MetafileSegment, startMS, endMS int64) bool { return startMS < mid+10 && endMS > mid-10 },
+			}
+			var after []TrackBlob
+			for _, track := range tracks {
+				meta, err := readMetafile(ctx, store, track.CID)
+				require.NoError(t, err)
+				meta.SourceDID = rd.DID
+				require.NoError(t, writeMetafile(ctx, store, track.CID, meta))
+				now, err := rd.Blob(ctx, nil, track.CID)
+				require.NoError(t, err)
+				after = append(after, now...)
+			}
+			got := cues(after)
+			require.Len(t, got, 1)
+			require.Equal(t, "reconnected", got[0].ID)
+			want := before[1].Start
+			if shift {
+				want -= gops[1]
+			}
+			require.InDelta(t, want.Milliseconds(), got[0].Start.Milliseconds(), 2)
+		})
+	}
 }
 
 func TestVideoCaptionsReconnectKeepsConfigurationEpochs(t *testing.T) {

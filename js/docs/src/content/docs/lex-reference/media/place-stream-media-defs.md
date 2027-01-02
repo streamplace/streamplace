@@ -41,6 +41,24 @@ An object representing that this video's source is a clip from another video.
 
 ---
 
+<a name="sourcetracksclip"></a>
+
+### `sourceTracksClip`
+
+**Type:** `object`
+
+A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.
+
+**Properties:**
+
+| Name     | Type                                                                                                                                            | Req'd | Description                                                                                                                 | Constraints |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `tracks` | Array of [`com.atproto.repo.strongRef`](https://github.com/bluesky-social/atproto/tree/main/lexicons/com/atproto/repo/strongref.json#undefined) | ✅    | The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't. |             |
+| `start`  | `integer`                                                                                                                                       | ✅    | Start time of the clip in milliseconds from the start of the tracks.                                                        | Min: 0      |
+| `end`    | `integer`                                                                                                                                       | ✅    | End time of the clip in milliseconds from the start of the tracks.                                                          | Min: 1      |
+
+---
+
 <a name="muxltrack"></a>
 
 ### `muxlTrack`
@@ -101,6 +119,31 @@ A track backed by a MUXL container
         "end": {
           "type": "integer",
           "description": "End time of the clip in milliseconds."
+        }
+      }
+    },
+    "sourceTracksClip": {
+      "type": "object",
+      "description": "A time range of a set of tracks, such as those of a livestream that is still running. Whether the clip is played is up to the policy of the tracks' streamer.",
+      "required": ["tracks", "start", "end"],
+      "properties": {
+        "tracks": {
+          "type": "array",
+          "description": "The tracks being clipped, on one timeline. The record of a track that is still growing has changed since; its start hasn't.",
+          "items": {
+            "type": "ref",
+            "ref": "com.atproto.repo.strongRef"
+          }
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Start time of the clip in milliseconds from the start of the tracks."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "End time of the clip in milliseconds from the start of the tracks."
         }
       }
     },

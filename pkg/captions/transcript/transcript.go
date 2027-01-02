@@ -54,6 +54,10 @@ func Encode(words []Word) Compact {
 	return encodeTokens(tokenize(words))
 }
 
+// EncodeAuthored is Encode for words that keep the whitespace after them (see
+// WordsFromCues).
+func EncodeAuthored(words []Word) Compact { return encodeTokens(words) }
+
 // encodeTokens writes tokens back to back. Tokens that end in whitespace (see
 // WordsFromCues) keep it, and the chunk then needs tokenLengths unless every
 // separator is a single space.

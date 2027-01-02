@@ -118,6 +118,16 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 		}
 	}
 
+	// A clip of the tracks has the captions of its part.
+	const clip = "at://did:plc:bob/place.stream.video/clip"
+	from := wantStart.Milliseconds() + 100
+	require.NoError(t, m.UpsertVideo(ctx, placestream.Video{Source: placestream.Video_Source{MediaDefs_SourceTracksClip: &placestream.MediaDefs_SourceTracksClip{
+		Tracks: []comatproto.RepoStrongRef{{Uri: trackURI, Cid: "bafy"}}, Start: from, End: from + 5000,
+	}}}, syntax.ATURI(clip)))
+	got, err = p.Cues(ctx, clip, "canonical-auto-en")
+	require.NoError(t, err)
+	require.Equal(t, []captions.TimedCue{{ID: "archived", Text: "The mastered text", End: wantEnd - wantStart - 100*time.Millisecond}}, got)
+
 	// Without the media, there are still its transcripts.
 	remote, err := blob.NewFileStore(t.TempDir())
 	require.NoError(t, err)

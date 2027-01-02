@@ -44,6 +44,22 @@ const maxArchived = 256
 type videoCaptionView struct {
 	tracks []captions.Track
 	cues   map[string][]captions.TimedCue
+	// clock is the track the cues are timed against, once one was read.
+	clock *MetafileTrack
+}
+
+// clip cuts the cues to a range of the original timeline of the video.
+func (v *videoCaptionView) clip(cues []captions.TimedCue, startMS, endMS int64) []captions.TimedCue {
+	if v.clock != nil {
+		startMS, endMS = v.clock.PlayedMS(startMS), v.clock.PlayedMS(endMS)
+	}
+	return clipCaptionCues(cues, time.Duration(startMS)*time.Millisecond, time.Duration(endMS)*time.Millisecond)
+}
+
+func (v *videoCaptionView) setClock(t *MetafileTrack) {
+	if t != nil && (v.clock == nil || (v.clock.Type != "video" && t.Type == "video")) {
+		v.clock = t
+	}
 }
 
 func (p *VideoCaptions) Tracks(ctx context.Context, video string) ([]captions.Track, error) {
@@ -87,17 +103,18 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 					continue
 				}
 				out.tracks = append(out.tracks, track)
-				out.cues[track.ID] = clipCaptionCues(parent.cues[track.ID], time.Duration(clip.Start)*time.Millisecond, time.Duration(clip.End)*time.Millisecond)
+				out.cues[track.ID] = parent.clip(parent.cues[track.ID], clip.Start, clip.End)
 			}
 		} else if src := rec.Source.MediaDefs_SourceTracks; src != nil {
-			blobs, err := p.Model.TrackBlobs(ctx, src.Tracks)
-			if err != nil {
+			if err := p.readTracks(ctx, src.Tracks, uri, out); err != nil {
 				return nil, err
 			}
-			for _, cid := range blobs {
-				if err := p.addArchived(ctx, cid, videoAuthor(uri), out); err != nil {
-					return nil, err
-				}
+		} else if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil && len(clip.Tracks) > 0 {
+			if err := p.readTracks(ctx, clip.Tracks, clip.Tracks[0].Uri, out); err != nil {
+				return nil, err
+			}
+			for id, cues := range out.cues {
+				out.cues[id] = out.clip(cues, clip.Start, clip.End)
 			}
 		}
 	}
@@ -129,6 +146,35 @@ func (p *VideoCaptions) view(ctx context.Context, uri string, depth int) (*video
 	return out, nil
 }
 
+func (p *VideoCaptions) readTracks(ctx context.Context, tracks []comatproto.RepoStrongRef, uri string, out *videoCaptionView) error {
+	blobs, err := p.Model.TrackBlobs(ctx, tracks)
+	if err != nil {
+		return err
+	}
+	for _, cid := range blobs {
+		if err := p.addArchived(ctx, cid, videoAuthor(uri), out); err != nil {
+			return err
+		}
+	}
+	// They are timed on the original timeline, some of which may not play.
+	if out.clock == nil || !slices.ContainsFunc(out.clock.Segments, func(seg MetafileSegment) bool { return seg.StartTicks != nil }) {
+		return nil
+	}
+	played := func(at time.Duration) time.Duration {
+		return time.Duration(out.clock.PlayedMS(at.Milliseconds())) * time.Millisecond
+	}
+	for id, cues := range out.cues {
+		kept := cues[:0]
+		for _, cue := range cues {
+			if cue.Start, cue.End = played(cue.Start), played(cue.End); cue.End > cue.Start {
+				kept = append(kept, cue)
+			}
+		}
+		out.cues[id] = kept
+	}
+	return nil
+}
+
 // addArchived adds the captions in a blob to out. A blob that isn't on this node
 // has none to add.
 func (p *VideoCaptions) addArchived(ctx context.Context, cid, author string, out *videoCaptionView) error {
@@ -150,6 +196,7 @@ func (p *VideoCaptions) addArchived(ctx context.Context, cid, author string, out
 		p.archived[key] = v
 		p.mu.Unlock()
 	}
+	out.setClock(v.clock)
 	for _, track := range v.tracks {
 		if _, ok := out.cues[track.ID]; !ok {
 			out.tracks = append(out.tracks, track)
@@ -190,6 +237,7 @@ func (p *VideoCaptions) readMuxl(ctx context.Context, cid, author string, out *v
 	known := map[string]bool{}
 	for tid, t := range meta.Tracks {
 		if t.Type != "text" {
+			out.setClock(&t)
 			continue
 		}
 		id, err := strconv.ParseUint(tid, 10, 32)
@@ -227,6 +275,19 @@ func (p *VideoCaptions) readMuxl(ctx context.Context, cid, author string, out *v
 		}
 	}
 	return nil
+}
+
+// PlayedMS is how long a video plays before atMS of its original timeline.
+func (p *VideoCaptions) PlayedMS(ctx context.Context, uri string, atMS int64) (int64, error) {
+	rec, err := p.Model.GetVideoByURI(ctx, uri)
+	if err != nil || rec == nil || rec.Source.MediaDefs_SourceTracks == nil || p.Store == nil {
+		return atMS, err
+	}
+	v := &videoCaptionView{cues: map[string][]captions.TimedCue{}}
+	if err := p.readTracks(ctx, rec.Source.MediaDefs_SourceTracks.Tracks, uri, v); err != nil || v.clock == nil {
+		return atMS, err
+	}
+	return v.clock.PlayedMS(atMS), nil
 }
 
 func videoAuthor(uri string) string {

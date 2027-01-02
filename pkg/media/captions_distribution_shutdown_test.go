@@ -14,6 +14,7 @@ import (
 	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/ingdasl"
+	"stream.place/streamplace/pkg/localdb"
 )
 
 func TestDistributionShutdownReleasesSpeechAndStopsAdmission(t *testing.T) {
@@ -41,6 +42,7 @@ func TestDistributionShutdownReleasesSpeechAndStopsAdmission(t *testing.T) {
 }
 
 type shutdownCaptionPDS struct {
+	records.Publisher
 	text string
 }
 
@@ -55,13 +57,13 @@ func TestDistributionShutdownArchivesAcceptedCanonicalQueue(t *testing.T) {
 	seg, _ := distributionFixture(t)
 	canonical, hdr := distributionCanonicalFixture(t, seg, []upstream.TextCue{{ID: "last", Text: "Last accepted speech", Start: 100, End: 400}})
 	mm := &MediaManager{cli: &config.CLI{}, bus: bus.NewBus()}
-	pds := &shutdownCaptionPDS{}
+	pds, dvr := &shutdownCaptionPDS{}, true
 	writer, err := records.NewWriter(records.Config{Hub: mm.bus.Captions, Publisher: pds, Subject: func(context.Context, string, time.Time) (comatproto.RepoStrongRef, error) {
 		return comatproto.RepoStrongRef{Uri: "at://alice/place.stream.livestream/live", Cid: "bafy"}, nil
 	}})
 	require.NoError(t, err)
 	mm.captionState().writer = writer
-	vs := &validatedSegment{repoDID: "alice", local: true, meta: &SegmentMetadata{StartTime: aqtime.FromTime(time.Now()), Published: true}}
+	vs := &validatedSegment{repoDID: "alice", local: true, meta: &SegmentMetadata{StartTime: aqtime.FromTime(time.Now()), Published: true, DistributionPolicy: &localdb.DistributionPolicy{DVREnabled: &dvr}}}
 	mm.distributeCaptions(context.Background(), vs, canonical, hdr)
 	mm.ShutdownCaptions()
 	require.Equal(t, "Last accepted speech", pds.text, "shutdown drains accepted canonical segments before the final transcript snapshot")

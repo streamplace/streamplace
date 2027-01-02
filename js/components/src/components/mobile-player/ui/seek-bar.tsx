@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useState } from "react";
 import {
   Image,
   KeyDownEvent,
@@ -19,6 +19,7 @@ import Animated, {
   useDerivedValue,
   useSharedValue,
 } from "react-native-reanimated";
+import { createStore, useStore } from "zustand";
 import {
   borderAlphas,
   borderRadius,
@@ -27,15 +28,23 @@ import {
   scrims,
   shadows,
   spacing,
+  statusColors,
   surfaces,
   tabularNums,
   textAlphas,
   touchTargets,
 } from "../../../lib/theme/tokens";
+import type { LivestreamState } from "../../../livestream-store";
+import { LivestreamContext } from "../../../livestream-store/context";
 import { usePlayerStore } from "../../../player-store";
+import { PlayerProtocol } from "../../../player-store/player-state";
 import { useStreamplaceStore } from "../../../streamplace-store";
 import { Text, useTheme } from "../../ui";
 import { formatTime } from "./format-time";
+
+const emptyLivestreamStore = createStore<Partial<LivestreamState>>()(
+  () => ({}),
+);
 
 const TRACK_HEIGHT = spacing[1];
 const TRACK_HEIGHT_ACTIVE = spacing[4];
@@ -166,14 +175,45 @@ export function SeekBar({
   visible?: boolean;
 }) {
   const mode = usePlayerStore((x) => x.mode);
+  const protocol = usePlayerStore((x) => x.protocol);
   const src = usePlayerStore((x) => x.src);
-  const playTime = usePlayerStore((x) => (x.mode === "vod" ? x.playTime : 0));
-  const duration = usePlayerStore((x) => x.duration);
+  const playTime = usePlayerStore((x) => x.playTime);
+  const rawDuration = usePlayerStore((x) => x.duration);
+  const seekableStart = usePlayerStore((x) => x.seekableStart);
   const bufferedEnd = usePlayerStore((x) => x.bufferedEnd);
   const seekTo = usePlayerStore((x) => x.seekTo);
   const observePlayhead = usePlayerStore((x) => x.observePlayhead);
+  const requestLiveRewind = usePlayerStore((x) => x.requestLiveRewind);
+  const dvrDisabled = usePlayerStore((x) => x.dvrDisabled);
   const { theme } = useTheme();
   const storyboard = useVodStoryboard(mode, src, storyboardProp);
+
+  const livestreamCtx = useContext(LivestreamContext);
+  const lsStore = livestreamCtx?.store ?? emptyLivestreamStore;
+  const liveSegment = useStore(lsStore, (x) => x.segment);
+  const dvrStartMs = useStore(lsStore, (x) => x.dvrStartMs);
+
+  const isLiveMode = mode === "live";
+  const isLiveWebRTC = isLiveMode && protocol !== PlayerProtocol.HLS;
+
+  const dvrEnabled =
+    mode === "vod" ||
+    (!dvrDisabled && liveSegment?.distributionPolicy?.dvrEnabled === true);
+  // Until HLS is playing, the node says how far back it can go.
+  const estimatedLiveSpan =
+    dvrStartMs != null && liveSegment?.startTime
+      ? Math.max(0, (Date.parse(liveSegment.startTime) - dvrStartMs) / 1000)
+      : 0;
+
+  const rangeStart = isLiveMode && !isLiveWebRTC ? seekableStart : 0;
+  const rangeEnd = isLiveMode
+    ? isLiveWebRTC
+      ? estimatedLiveSpan
+      : rawDuration > rangeStart
+        ? rawDuration
+        : estimatedLiveSpan
+    : rawDuration;
+  const duration = Math.max(0, rangeEnd - rangeStart);
 
   const [containerWidth, setContainerWidth] = useState(0);
   const [scrubbing, setScrubbing] = useState(false);
@@ -184,7 +224,10 @@ export function SeekBar({
   const isActive = scrubbing || hoverX !== null;
   const trackHeight = isActive ? TRACK_HEIGHT_ACTIVE : TRACK_HEIGHT;
   const thumbSize = isActive ? THUMB_SIZE_ACTIVE : THUMB_SIZE;
-  const visualTime = useSharedValue(playTime);
+  const effectivePlayOffset = isLiveWebRTC
+    ? duration
+    : Math.max(0, Math.min(duration, playTime - rangeStart));
+  const visualTime = useSharedValue(effectivePlayOffset);
   const observe =
     mode === "vod" && duration > 0 && visible && !scrubbing
       ? observePlayhead
@@ -195,8 +238,8 @@ export function SeekBar({
     });
   }, [observe, visualTime]);
   useLayoutEffect(() => {
-    if (!observePlayhead) visualTime.value = playTime;
-  }, [observePlayhead, playTime, visualTime]);
+    if (!observe) visualTime.value = effectivePlayOffset;
+  }, [observe, effectivePlayOffset, visualTime]);
   const progress = useDerivedValue(() => {
     const time = scrubbing ? scrubTime : visualTime.value;
     return duration > 0 ? Math.max(0, Math.min(1, time / duration)) : 0;
@@ -204,10 +247,6 @@ export function SeekBar({
   const progressStyle = useAnimatedStyle(() => ({
     width: `${progress.value * 100}%`,
   }));
-  const seek = (time: number) => {
-    visualTime.value = time;
-    seekTo(time);
-  };
 
   // Full-bleed bar with a small magnetic snap margin at both ends so hitting
   // 0:00 or the end doesn't require pixel-exact aim at x=0 or x=width.
@@ -218,7 +257,19 @@ export function SeekBar({
     return (clamped / activeSpan) * duration;
   };
 
+  const commitSeek = (localOffsetSec: number) => {
+    const clamped = Math.max(0, Math.min(duration, localOffsetSec));
+    visualTime.value = clamped;
+    if (isLiveMode) {
+      const behindSec = Math.max(0, duration - clamped);
+      requestLiveRewind(behindSec);
+    } else {
+      seekTo(rangeStart + clamped);
+    }
+  };
+
   const pan = usePanGesture({
+    enabled: visible,
     runOnJS: true,
     minDistance: Platform.OS === "web" ? 0 : undefined,
     onBegin: (e) => {
@@ -230,7 +281,7 @@ export function SeekBar({
       setScrubTime(timeAt(e.x));
     },
     onDeactivate: (e) => {
-      if (!e.canceled) seek(timeAt(e.x));
+      if (!e.canceled) commitSeek(timeAt(e.x));
     },
     onFinalize: () => {
       setScrubbing(false);
@@ -239,14 +290,16 @@ export function SeekBar({
   });
 
   const tap = useTapGesture({
+    enabled: visible,
     runOnJS: true,
     onDeactivate: (e) => {
-      if (!e.canceled) seek(timeAt(e.x));
+      if (!e.canceled) commitSeek(timeAt(e.x));
       onScrubbingChange?.(false);
     },
   });
 
   const hover = useHoverGesture({
+    enabled: visible,
     runOnJS: true,
     onBegin: (e) => {
       setHoverX(e.x);
@@ -264,12 +317,16 @@ export function SeekBar({
     useCompetingGestures(pan, tap),
   );
 
-  if (mode !== "vod" || duration <= 0) {
+  if (!dvrEnabled || duration <= (isLiveMode ? 3 : 0)) {
     return null;
   }
 
-  const current = scrubbing ? scrubTime : playTime;
-  const bufferedPct = Math.max(0, Math.min(1, bufferedEnd / duration)) * 100;
+  const current = scrubbing ? scrubTime : effectivePlayOffset;
+  const effectiveBuffered = isLiveWebRTC
+    ? duration
+    : Math.max(0, bufferedEnd - rangeStart);
+  const bufferedPct =
+    Math.max(0, Math.min(1, effectiveBuffered / duration)) * 100;
 
   const showPreview = activeSpan > 0 && isActive;
   const previewTime = scrubbing
@@ -374,7 +431,11 @@ export function SeekBar({
               weight="medium"
               style={[tabularNums, { color: colors.white }]}
             >
-              {formatTime(previewTime)}
+              {isLiveMode
+                ? duration - previewTime <= 2
+                  ? "LIVE"
+                  : `-${formatTime(Math.max(0, duration - previewTime))}`
+                : formatTime(previewTime)}
             </Text>
           </View>
         </View>
@@ -383,7 +444,9 @@ export function SeekBar({
         <View
           accessible
           accessibilityRole="adjustable"
-          accessibilityLabel="Playback position"
+          accessibilityLabel={
+            isLiveMode ? "Live DVR position" : "Playback position"
+          }
           accessibilityValue={{ min: 0, max: duration, now: current }}
           {...(Platform.OS === "web" && {
             tabIndex: 0,
@@ -395,11 +458,11 @@ export function SeekBar({
               switch (event.nativeEvent.key) {
                 case "ArrowLeft":
                 case "ArrowDown":
-                  time = playTime - 10;
+                  time = effectivePlayOffset - 10;
                   break;
                 case "ArrowRight":
                 case "ArrowUp":
-                  time = playTime + 10;
+                  time = effectivePlayOffset + 10;
                   break;
                 case "Home":
                   time = 0;
@@ -411,7 +474,7 @@ export function SeekBar({
                   return;
               }
               event.preventDefault();
-              seek(Math.max(0, Math.min(duration, time)));
+              commitSeek(time);
               onScrubbingChange?.(false);
             },
           })}
@@ -419,14 +482,8 @@ export function SeekBar({
           onAccessibilityAction={({ nativeEvent: { actionName } }) => {
             if (actionName !== "increment" && actionName !== "decrement")
               return;
-            seek(
-              Math.max(
-                0,
-                Math.min(
-                  duration,
-                  playTime + (actionName === "increment" ? 10 : -10),
-                ),
-              ),
+            commitSeek(
+              effectivePlayOffset + (actionName === "increment" ? 10 : -10),
             );
             onScrubbingChange?.(false);
           }}
@@ -480,7 +537,10 @@ export function SeekBar({
                   top: 0,
                   bottom: 0,
                   left: 0,
-                  backgroundColor: theme.colors.primary,
+                  backgroundColor:
+                    isLiveMode && duration - current <= 6
+                      ? statusColors.live
+                      : theme.colors.primary,
                 },
                 progressStyle,
               ]}

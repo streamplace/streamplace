@@ -2,11 +2,16 @@ package spxrpc
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/labstack/echo/v4"
 	glex "github.com/streamplace/glex/runtime"
 
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/model"
@@ -68,7 +73,7 @@ func (s *Server) resolveClipSourceStreamerDepth(ctx context.Context, uri string,
 		}
 	}
 	if rec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
-		if blobs, berr := s.trackBlobs(ctx, rec.Source.MediaDefs_SourceTracks); berr == nil {
+		if blobs, berr := s.trackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks); berr == nil {
 			if meta, merr := s.cachedMetafile(ctx, blobs); merr == nil && meta != nil {
 				if srcDID, serr := s.verifiedMetaSourceDID(ctx, meta); serr == nil && srcDID != "" {
 					if (rec.IsClip != nil && *rec.IsClip) || srcDID != row.RepoDID {
@@ -97,8 +102,8 @@ func (s *Server) isClipPlayable(ctx context.Context, uri string, rec *placestrea
 	if err := s.gateClip(ctx, uri); err != nil {
 		return false
 	}
-	if rec != nil && rec.Source.MediaDefs_SourceClip != nil && rec.Source.MediaDefs_SourceClip.Video != "" {
-		parentURI := rec.Source.MediaDefs_SourceClip.Video
+	if clip := rec.Source.MediaDefs_SourceClip; clip != nil && clip.Video != "" {
+		parentURI := clip.Video
 		if pURI, err := s.normalizeURI(ctx, parentURI); err == nil {
 			parentURI = pURI.String()
 		}
@@ -106,7 +111,77 @@ func (s *Server) isClipPlayable(ctx context.Context, uri string, rec *placestrea
 			return false
 		}
 	}
-	return true
+	owner, err := syntax.ParseATURI(uri)
+	if err != nil {
+		return false
+	}
+	if s.playbackStore == nil || !isForeign(owner.Authority().String(), rec) {
+		return true
+	}
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
+	if err != nil {
+		return false
+	}
+	meta, err := s.cachedMetafile(ctx, resolved.blobs)
+	if err != nil {
+		// Another node may have it.
+		var he *echo.HTTPError
+		return errors.As(err, &he) && he.Code == http.StatusNotFound
+	}
+	if resolved.clipEndMS != nil && !hasSegments(meta, &resolved.clipStartMS, resolved.clipEndMS) {
+		return false
+	}
+	return s.gateClipPolicy(ctx, uri, owner.Authority().String(), resolved, meta) == nil
+}
+
+// isForeign reports whether a video plays media that isn't, or may not be, its
+// author's own: any clip, and tracks from another repo.
+func isForeign(owner string, rec *placestream.Video) bool {
+	src := rec.Source.MediaDefs_SourceTracks
+	return src == nil || slices.ContainsFunc(src.Tracks, func(ref comatproto.RepoStrongRef) bool {
+		return !strings.HasPrefix(ref.Uri, "at://"+owner+"/")
+	})
+}
+
+// gateClipPolicy refuses to play a video someone made of another streamer's
+// media when that streamer's clipping policy doesn't let them, wherever the
+// record was written.
+func (s *Server) gateClipPolicy(ctx context.Context, uri, owner string, resolved *resolvedVideo, meta *vod.Metafile) error {
+	rec, err := s.loadVideoRecord(ctx, uri)
+	if err != nil {
+		return err
+	}
+	if !isForeign(owner, rec) {
+		return nil
+	}
+	var start *int64
+	if resolved.clipEndMS != nil {
+		start = &resolved.clipStartMS
+	}
+	streamer, policy := s.effectiveVideoRangeClippingPolicy(ctx, owner, rec, meta, start, resolved.clipEndMS, true)
+	if streamer == owner {
+		return nil
+	}
+	if ref := referenceMetafileTrack(meta); ref != nil {
+		plays := trackMS(ref)
+		if clip := rec.Source.MediaDefs_SourceTracksClip; clip != nil {
+			plays = ref.PlayedMS(clip.End) - ref.PlayedMS(clip.Start)
+		} else if resolved.clipEndMS != nil {
+			plays = 0 // a range of one of the streamer's own videos can be any length
+		}
+		if plays > maxTracksClipMS {
+			return echo.NewHTTPError(http.StatusForbidden, "ClippingRestricted")
+		}
+	}
+	return s.checkClipAllowed(ctx, owner, streamer, policy)
+}
+
+func trackMS(t *vod.MetafileTrack) int64 {
+	var ticks uint64
+	for _, seg := range t.Segments {
+		ticks += seg.DurationTicks
+	}
+	return ticksToDuration(ticks, t.Timescale).Milliseconds()
 }
 
 // gateClip rejects playback or re-clipping when a clip has been gated by its source streamer.
@@ -141,6 +216,10 @@ func (s *Server) gateClip(ctx context.Context, uri string) error {
 // effectiveVideoClippingPolicy computes the governing streamer DID and UI-level clipping policy
 // for a VOD or clip, layering the source streamer's record override on top of the S2PA manifest.
 func (s *Server) effectiveVideoClippingPolicy(ctx context.Context, ownerDID string, videoRec *placestream.Video, meta *vod.Metafile) (string, string) {
+	if videoRec != nil && videoRec.Source.MediaDefs_SourceTracksClip != nil {
+		start, end := videoRec.Source.MediaDefs_SourceTracksClip.Start, videoRec.Source.MediaDefs_SourceTracksClip.End
+		return s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &start, &end, true)
+	}
 	if videoRec != nil && videoRec.Source.MediaDefs_SourceClip != nil {
 		start, end := videoRec.Source.MediaDefs_SourceClip.Start, videoRec.Source.MediaDefs_SourceClip.End
 		return s.effectiveVideoRangeClippingPolicy(ctx, ownerDID, videoRec, meta, &start, &end, true)
@@ -226,7 +305,7 @@ func (s *Server) resolveGoverningVideoPolicy(ctx context.Context, ownerDID strin
 			}
 			parentMeta := meta
 			if parentMeta == nil && parentRec != nil && parentRec.Source.MediaDefs_SourceTracks != nil && s.playbackStore != nil {
-				if blobs, berr := s.trackBlobs(ctx, parentRec.Source.MediaDefs_SourceTracks); berr == nil {
+				if blobs, berr := s.trackBlobs(ctx, parentRec.Source.MediaDefs_SourceTracks.Tracks); berr == nil {
 					parentMeta, _ = s.cachedMetafile(ctx, blobs)
 				}
 			}

@@ -36,7 +36,8 @@ func (s *Server) HandleGetVideoStoryboard(c echo.Context) error {
 		return err
 	}
 	cid := vod.StoryboardCID(playback.meta)
-	if cid == "" {
+	// A recording still growing gets a storyboard once it is whole.
+	if cid == "" || playback.meta.Recording {
 		return errStoryboardNotFound
 	}
 	sb, err := s.loadStoryboard(ctx, playback.resolved.blobs, cid)

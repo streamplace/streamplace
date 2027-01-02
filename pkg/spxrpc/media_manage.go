@@ -111,7 +111,7 @@ func videoOwner(uri string) (string, error) {
 // videoError maps the vod package's failures onto XRPC errors.
 func videoError(what string, err error) error {
 	switch {
-	case errors.Is(err, vod.ErrNotAVideo):
+	case errors.Is(err, vod.ErrNotAVideo), errors.Is(err, vod.ErrInvalidClippingPolicy):
 		return echo.NewHTTPError(http.StatusBadRequest, what+": "+err.Error())
 	case errors.Is(err, vod.ErrUploadNotFound):
 		return echo.NewHTTPError(http.StatusNotFound, what+": no such upload for this streamer")
@@ -206,10 +206,15 @@ func (s *Server) handlePlaceStreamMediaUpdateVideo(ctx context.Context, body *pl
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
 	}
 	cid, err := vod.UpdateVideo(ctx, s.statefulDB, s.playbackStore, body.Uri, vod.VideoUpdate{
-		Title: body.Title, Description: body.Description, Tags: body.Tags, UploadID: deref(body.UploadId),
+		Title: body.Title, Description: body.Description, Tags: body.Tags, UploadID: deref(body.UploadId), ClippingPolicy: body.ClippingPolicy,
 	})
 	if err != nil {
 		return nil, videoError("update video", err)
+	}
+	if updatedRec, gerr := vod.GetVideoRecord(ctx, s.statefulDB, body.Uri); gerr == nil && updatedRec != nil && updatedRec.Video != nil {
+		if aturi, perr := syntax.ParseATURI(body.Uri); perr == nil {
+			_ = s.model.UpsertVideo(ctx, *updatedRec.Video, aturi)
+		}
 	}
 	log.Log(ctx, "video record updated", "uri", body.Uri, "cid", cid)
 	return &placestream.MediaUpdateVideo_Output{Uri: body.Uri, Cid: cid}, nil

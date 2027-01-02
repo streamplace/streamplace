@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/xrpc"
+	glex "github.com/streamplace/glex/runtime"
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
@@ -194,6 +195,13 @@ func markRenditions(tracks []TrackBlob) {
 	}
 }
 
+// PublishedTrack is a track record in someone's repo.
+type PublishedTrack struct {
+	Ref    comatproto.RepoStrongRef
+	Record glex.Record
+	Blob   TrackBlob // unset for a track that shares its blob
+}
+
 // byKind orders tracks so that sources come before the tracks made from them:
 // video first, then audio, the main mix before any stems, then text.
 func byKind(tracks []TrackBlob) []TrackBlob {
@@ -206,11 +214,11 @@ func byKind(tracks []TrackBlob) []TrackBlob {
 }
 
 // publishTracks publishes one ing.dasl.muxl.track record per track, in the order
-// of byKind, and returns them as a video record's source.
-func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
+// of byKind.
+func publishTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) ([]PublishedTrack, error) {
 	ordered := byKind(tracks)
 	createdAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	refs := make([]comatproto.RepoStrongRef, 0, len(ordered))
+	out := make([]PublishedTrack, 0, len(ordered))
 	sources := map[uint32]*ingdasl.MuxlTrack_TrackSource{}
 	for _, t := range ordered {
 		rec := trackRecord(t, signingKey, createdAt)
@@ -221,7 +229,7 @@ func publishTracks(ctx context.Context, client XRPCClient, did, signingKey strin
 		}
 		ref, err := putTrackRecord(ctx, client, did, constants.MUXL_TRACK, rec)
 		var xerr *xrpc.Error
-		if len(refs) == 0 && errors.As(err, &xerr) && xerr.StatusCode == http.StatusForbidden {
+		if len(out) == 0 && errors.As(err, &xerr) && xerr.StatusCode == http.StatusForbidden {
 			// The session predates the ing.dasl.muxl.track scope.
 			log.Warn(ctx, "session can't write ing.dasl.muxl.track records, publishing place.stream.media.track until the user signs in again", "did", did, "error", err)
 			return publishPlaceStreamTracks(ctx, client, did, signingKey, ordered)
@@ -230,16 +238,16 @@ func publishTracks(ctx context.Context, client XRPCClient, did, signingKey strin
 			return nil, fmt.Errorf("putRecord %s track %d: %w", t.Type, t.ID, err)
 		}
 		sources[t.ID] = &ingdasl.MuxlTrack_TrackSource{Cid: t.CID, Uri: &ref.Uri}
-		refs = append(refs, *ref)
+		out = append(out, PublishedTrack{Ref: *ref, Record: rec, Blob: t})
 		log.Log(ctx, "published muxl.track", "type", t.Type, "trackId", t.ID, "cid", t.CID, "uri", ref.Uri)
 	}
-	return sourceTracks(refs), nil
+	return out, nil
 }
 
 // publishPlaceStreamTracks publishes tracks that have a blob each as
 // place.stream.media.track records.
-func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) (*placestream.MediaDefs_SourceTracks, error) {
-	refs := make([]comatproto.RepoStrongRef, 0, len(tracks))
+func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signingKey string, tracks []TrackBlob) ([]PublishedTrack, error) {
+	out := make([]PublishedTrack, 0, len(tracks))
 	for _, t := range tracks {
 		var video *media.VODVideoTrack
 		var audio *media.VODAudioTrack
@@ -252,13 +260,14 @@ func publishPlaceStreamTracks(ctx context.Context, client XRPCClient, did, signi
 				audio.Codec = "x-opus"
 			}
 		}
-		ref, err := publishTrack(ctx, client, did, t.CID, t.Size, t.DurationMS, t.ID, t.Type, signingKey, video, audio)
+		pub, err := publishTrack(ctx, client, did, t.CID, t.Size, t.DurationMS, t.ID, t.Type, signingKey, video, audio)
 		if err != nil {
 			return nil, fmt.Errorf("publish %s track %d: %w", t.Type, t.ID, err)
 		}
-		refs = append(refs, *ref)
+		pub.Blob = t
+		out = append(out, *pub)
 	}
-	return sourceTracks(refs), nil
+	return out, nil
 }
 
 func trackRecord(t TrackBlob, signingKey, createdAt string) *ingdasl.MuxlTrack {
@@ -289,6 +298,14 @@ func trackRecord(t TrackBlob, signingKey, createdAt string) *ingdasl.MuxlTrack {
 		rec.Media.MuxlTrack_Text = &ingdasl.MuxlTrack_Text{Codec: t.Codec}
 	}
 	return rec
+}
+
+func trackRefs(tracks []PublishedTrack) []comatproto.RepoStrongRef {
+	refs := make([]comatproto.RepoStrongRef, len(tracks))
+	for i, t := range tracks {
+		refs[i] = t.Ref
+	}
+	return refs
 }
 
 func sourceTracks(refs []comatproto.RepoStrongRef) *placestream.MediaDefs_SourceTracks {

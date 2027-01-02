@@ -279,7 +279,7 @@ func (s *Server) vodSubtitlePlaylist(ctx context.Context, meta *vod.Metafile, ur
 
 	// The segments the video playlist lists: filterSegments' result is a
 	// contiguous run of the track's segments, found again by byte offset.
-	listed, discSeq := filterSegments(ref.Segments, ref.Timescale, startMS, endMS)
+	listed, discSeq := vod.FilterSegments(ref.Segments, ref.Timescale, startMS, endMS)
 	if len(listed) == 0 {
 		return "", echo.NewHTTPError(http.StatusNotFound, "CaptionTrackNotFound")
 	}

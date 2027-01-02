@@ -23,6 +23,9 @@ func (s *Server) handlePlaceStreamMediaGetVideo(ctx context.Context, uri string)
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusBadRequest, "uri must be a valid AT-URI: "+err.Error())
 	}
+	if err := s.gateVideo(ctx, aturi.String(), aturi.Authority().String()); err != nil {
+		return nil, err
+	}
 	view, err := s.model.GetVideoView(ctx, aturi.String())
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
@@ -31,5 +34,6 @@ func (s *Server) handlePlaceStreamMediaGetVideo(ctx context.Context, uri string)
 		return nil, echo.NewHTTPError(http.StatusNotFound, "VideoNotFound")
 	}
 	s.addLivestreamViews(ctx, view)
+	s.populateVideoClippingView(ctx, view)
 	return view, nil
 }

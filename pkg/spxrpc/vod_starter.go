@@ -91,6 +91,19 @@ func (s *Server) discardVideoParts(parts *vodParts) {
 	}
 }
 
+// evictVideoParts forgets every cached video that uses a blob.
+func (s *Server) evictVideoParts(cid string) {
+	cache := &s.vodCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for key, el := range cache.entries {
+		if strings.Contains(key, cid) {
+			cache.lru.Remove(el)
+			delete(cache.entries, key)
+		}
+	}
+}
+
 func (s *Server) readPlaybackBytes(ctx context.Context, cid string, offset, size int64) ([]byte, error) {
 	r, err := s.playbackStore.Open(ctx, vod.BlobsPrefix+cid+".mp4")
 	if err != nil {

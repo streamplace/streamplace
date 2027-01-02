@@ -125,7 +125,7 @@ func storyboardOffsetMS(playback *videoPlayback) int64 {
 		return 0
 	}
 	track := playback.meta.Tracks[videos[0]]
-	served, _ := filterSegments(track.Segments, track.Timescale, playback.start, playback.end)
+	served, _ := vod.FilterSegments(track.Segments, track.Timescale, playback.start, playback.end)
 	if len(served) == 0 {
 		return 0
 	}

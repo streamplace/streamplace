@@ -37,6 +37,26 @@ const (
 // A missing thumbnail is not fatal to VOD processing: callers should log
 // and continue if this returns an error.
 func generateThumbnail(ctx context.Context, store blob.Store, cid string, meta *Metafile) ([]byte, error) {
+	return generateThumbnailAt(ctx, store, cid, meta, -1)
+}
+
+func segmentIndexAtMS(video *MetafileTrack, targetMS int64) int {
+	if targetMS < 0 || video.Timescale == 0 || len(video.Segments) <= 1 {
+		return len(video.Segments) / 2
+	}
+	targetTicks := uint64(targetMS) * uint64(video.Timescale) / 1000
+	var cursor uint64
+	for i, seg := range video.Segments {
+		end := cursor + seg.DurationTicks
+		if targetTicks < end {
+			return i
+		}
+		cursor = end
+	}
+	return len(video.Segments) - 1
+}
+
+func generateThumbnailAt(ctx context.Context, store blob.Store, cid string, meta *Metafile, targetMS int64) ([]byte, error) {
 	ctx, span := vodTracer.Start(ctx, "vod.generateThumbnail", trace.WithAttributes(
 		attribute.String("cid", cid),
 	))
@@ -54,10 +74,7 @@ func generateThumbnail(ctx context.Context, store blob.Store, cid string, meta *
 		return nil, fmt.Errorf("no video segments to thumbnail")
 	}
 
-	// "Approximately halfway" — the middle segment by index. VOD GoPs are
-	// short and roughly uniform, so index-midpoint is close enough to
-	// time-midpoint without summing durations.
-	idx := len(video.Segments) / 2
+	idx := segmentIndexAtMS(video, targetMS)
 	seg := video.Segments[idx]
 	span.SetAttributes(
 		attribute.Int("segment_index", idx),

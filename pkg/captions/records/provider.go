@@ -52,10 +52,11 @@ type Store interface {
 // A livestream can have one transcript per live session, each its own chain
 // of versions, so the latest version of every chain is used.
 //
-// Only the video owner's transcripts and this node's own (the sidecar captions
-// of its server repo) are shown; anyone can write a transcript that names
-// someone else's video, and a viewer should not get a stranger's captions on
-// a streamer's video unannounced.
+// Only the video owner's transcripts, those of the accounts its tracks come from
+// (the streamer, for a clip), and this node's own (the sidecar captions of its
+// server repo) are shown; anyone can write a transcript that names someone
+// else's video, and a viewer should not get a stranger's captions on a
+// streamer's video unannounced.
 //
 // # Placing live captions on the video
 //
@@ -168,6 +169,17 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 		trusted[p.NodeDID] = true
 	}
 
+	trustTracks := func(rec *placestream.Video) {
+		if src := rec.Source.MediaDefs_SourceTracks; src != nil {
+			for _, ref := range src.Tracks {
+				if u, err := syntax.ParseATURI(ref.Uri); err == nil {
+					trusted[u.Authority().String()] = true
+				}
+			}
+		}
+	}
+	trustTracks(rec)
+
 	v := &videoView{}
 	subjects := []struct {
 		uri   string
@@ -176,6 +188,11 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 	if clip := rec.Source.MediaDefs_SourceClip; clip != nil {
 		if parent, err := syntax.ParseATURI(clip.Video); err == nil {
 			trusted[parent.Authority().String()] = true
+			if parentRec, err := p.Store.GetVideoByURI(ctx, clip.Video); err != nil {
+				return nil, fmt.Errorf("get clipped video: %w", err)
+			} else if parentRec != nil {
+				trustTracks(parentRec)
+			}
 			v.clipStart = time.Duration(clip.Start) * time.Millisecond
 			v.clipEnd = time.Duration(clip.End) * time.Millisecond
 			subjects = append(subjects, struct {
@@ -184,9 +201,11 @@ func (p *Provider) view(ctx context.Context, videoURI string) (*videoView, error
 			}{clip.Video, classClip})
 		}
 	}
+	isClip := rec.IsClip != nil && *rec.IsClip
 	for _, c := range rec.Connections {
 		ref := c.Video_Connection
-		if ref == nil || ref.Ref == nil {
+		// A clip doesn't start where its livestream does.
+		if isClip || ref == nil || ref.Ref == nil {
 			continue
 		}
 		if u, err := syntax.ParseATURI(ref.Ref.Uri); err == nil && u.Collection().String() == constants.PLACE_STREAM_LIVESTREAM {

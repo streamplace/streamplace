@@ -307,6 +307,31 @@ func at(min, sec int) time.Time {
 	return liveStart.Add(time.Duration(min)*time.Minute + time.Duration(sec)*time.Second)
 }
 
+// A clip of a livestream shows the transcript the streamer's repo has of it.
+// The livestream's own can't be placed on it.
+func TestProviderShowsAClipsTranscript(t *testing.T) {
+	f := newFixture(t)
+	f.video(videoURI, func(v *placestream.Video) {
+		connections(live1URI)(v)
+		isClip := true
+		v.IsClip = &isClip
+		v.Source.MediaDefs_SourceTracks.Tracks = []comatproto.RepoStrongRef{{Uri: "at://" + bob + "/ing.dasl.muxl.track/1", Cid: "bafy"}}
+	})
+	word := func(text string) [][]transcript.Word {
+		return [][]transcript.Word{{{Text: text, StartMs: 0, EndMs: 500}}}
+	}
+	f.transcript(fixtureVersion{repo: bob, rkey: "live", media: live1URI, lang: "en", source: "auto", originMs: liveStart.UnixMilli(), chunks: word("Whole stream.")})
+	f.transcript(fixtureVersion{repo: bob, rkey: "clip", media: videoURI, lang: "en", source: "auto", chunks: word("Clip.")})
+	p := f.provider(nil)
+	tracks, err := p.Tracks(context.Background(), videoURI)
+	require.NoError(t, err)
+	require.Len(t, tracks, 1)
+	cues, err := p.Cues(context.Background(), videoURI, tracks[0].ID)
+	require.NoError(t, err)
+	require.Len(t, cues, 1)
+	require.Equal(t, "Clip.", cues[0].Text)
+}
+
 func TestProviderPlacesLiveCaptionsOnTheVideo(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

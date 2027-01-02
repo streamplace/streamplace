@@ -117,4 +117,11 @@ func TestVideoCaptionsMuxlPrecedenceAndLazyTrack(t *testing.T) {
 			require.Equal(t, captions.SourceImported, track.Source)
 		}
 	}
+
+	// Without the media, there are still its transcripts.
+	remote, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	tracks, err = (&VideoCaptions{Model: m, Store: remote, Records: &records.Provider{Store: m}}).Tracks(ctx, video)
+	require.NoError(t, err)
+	require.NotEmpty(t, tracks)
 }

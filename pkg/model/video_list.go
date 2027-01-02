@@ -53,18 +53,20 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 	scanned := 0
 	lastExaminedURI := ""
 	moreRows := true
+	checkerPtr := m.clipPlayableChecker.Load()
 
 	for len(videos) < limit && scanned < videoListMaxScan {
 		// When filtering we expect to drop rows, so pull a wider batch to
 		// keep the number of round trips down. Unfiltered, limit+1 reproduces
 		// the original single-query behavior exactly.
 		batchSize := limit + 1
-		if hostedByServerDID != "" {
+		if hostedByServerDID != "" || checkerPtr != nil {
 			batchSize = 100
 		}
 
 		query := m.DB.WithContext(ctx).
 			Model(&Video{}).
+			Where("NOT EXISTS (SELECT 1 FROM clip_gates WHERE clip_gates.hidden_clip = videos.uri AND clip_gates.repo_did = videos.source_streamer_did)").
 			Order("indexed_at DESC, uri DESC")
 		if repoDID != "" {
 			query = query.Where("repo_did = ?", repoDID)
@@ -93,7 +95,7 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 		var hosted map[string]bool
 		if hostedByServerDID != "" {
 			var err error
-			hosted, err = m.hostedVideoRows(ctx, rows, hostedByServerDID)
+			hosted, err = m.hostedVideoRows(ctx, rows, hostedByServerDID, checkerPtr)
 			if err != nil {
 				return placestream.MediaGetVideoList_Output{}, err
 			}
@@ -109,6 +111,12 @@ func (m *DBModel) GetVideoList(ctx context.Context, repoDID string, limit int, c
 
 			if hostedByServerDID != "" && !hosted[row.URI] {
 				continue
+			}
+			if hostedByServerDID == "" && checkerPtr != nil {
+				rec, rerr := row.ToRecord()
+				if rerr != nil || !(*checkerPtr)(ctx, row.URI, &rec) {
+					continue
+				}
 			}
 
 			view, err := m.hydrateVideoView(ctx, row)
@@ -165,7 +173,11 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 		}
 		for i := range rows {
 			row := &rows[i]
-			blobs, err := m.videoContentBlobs(ctx, row)
+			rec, err := row.ToRecord()
+			if err != nil {
+				return err
+			}
+			blobs, err := m.videoContentBlobs(ctx, &rec)
 			if err != nil {
 				return fmt.Errorf("resolve content blobs for %s: %w", row.URI, err)
 			}
@@ -186,11 +198,18 @@ func (m *DBModel) WalkVideoContentBlobs(ctx context.Context, visit func(string) 
 // set of row URIs whose blobs this server hosts (has a place.stream.media.origin
 // for each under serverDID). A row we can't resolve to a blob is treated as not
 // hosted — if we can't find the blob we certainly can't serve it.
-func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string) (map[string]bool, error) {
+func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID string, checkerPtr *ClipPlayableFunc) (map[string]bool, error) {
 	uriToBlobs := make(map[string][]string, len(rows))
 	blobSet := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		blobs, err := m.videoContentBlobs(ctx, row)
+		rec, err := row.ToRecord()
+		if err != nil {
+			return nil, fmt.Errorf("decode video record for %s: %w", row.URI, err)
+		}
+		if checkerPtr != nil && !(*checkerPtr)(ctx, row.URI, &rec) {
+			continue
+		}
+		blobs, err := m.videoContentBlobs(ctx, &rec)
 		if err != nil {
 			return nil, fmt.Errorf("resolve content blobs for %s: %w", row.URI, err)
 		}
@@ -219,16 +238,12 @@ func (m *DBModel) hostedVideoRows(ctx context.Context, rows []*Video, serverDID 
 	return out, nil
 }
 
-// videoContentBlobs resolves a video row to the BDASL CIDs of the content
+// videoContentBlobs resolves a video record to the BDASL CIDs of the content
 // blobs a player would read segments from: those of a sourceTracks record's
 // tracks, or — for a sourceClip — the same on its parent video (one level
 // only, mirroring the playback resolver). Returns none (not an error) when the
 // record has no resolvable blob.
-func (m *DBModel) videoContentBlobs(ctx context.Context, row *Video) ([]string, error) {
-	rec, err := row.ToRecord()
-	if err != nil {
-		return nil, err
-	}
+func (m *DBModel) videoContentBlobs(ctx context.Context, rec *placestream.Video) ([]string, error) {
 	switch {
 	case rec.Source.MediaDefs_SourceTracks != nil:
 		return m.TrackBlobs(ctx, rec.Source.MediaDefs_SourceTracks.Tracks)
@@ -299,12 +314,22 @@ func (m *DBModel) hydrateVideoView(ctx context.Context, row *Video) (placestream
 		return placestream.MediaGetVideo_VideoView{}, fmt.Errorf("get like count: %w", err)
 	}
 
+	sourceStreamer := row.SourceStreamerDID
+	if sourceStreamer == "" {
+		sourceStreamer = m.deriveClipSourceStreamerDID(rec, row.RepoDID)
+	}
+	var sourceStreamerPtr *string
+	if sourceStreamer != "" {
+		sourceStreamerPtr = &sourceStreamer
+	}
+
 	return placestream.MediaGetVideo_VideoView{
-		Uri:        row.URI,
-		Cid:        row.CID,
-		Author:     author,
-		Record:     &glex.LexiconTypeDecoder{Val: &rec},
-		ViewCounts: summary,
-		LikeCount:  likeCount,
+		Uri:               row.URI,
+		Cid:               row.CID,
+		Author:            author,
+		Record:            &glex.LexiconTypeDecoder{Val: &rec},
+		ViewCounts:        summary,
+		LikeCount:         likeCount,
+		SourceStreamerDid: sourceStreamerPtr,
 	}, nil
 }

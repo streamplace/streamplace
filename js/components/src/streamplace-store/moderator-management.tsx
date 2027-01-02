@@ -84,7 +84,14 @@ export function useListModerators(): ListModeratorsResult {
 
 interface AddModeratorParams {
   moderatorDID: string;
-  permissions: ("ban" | "hide" | "livestream.manage" | "message.pin")[];
+  permissions: (
+    | "ban"
+    | "clip"
+    | "hide"
+    | "livestream.manage"
+    | "message.pin"
+    | "vod.comment.hide"
+  )[];
   expirationTime?: string; // ISO 8601 datetime string
 }
 

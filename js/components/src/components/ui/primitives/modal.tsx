@@ -99,6 +99,14 @@ export const ModalOverlay = forwardRef<
     const { theme } = useTheme();
     const handlePress = React.useCallback(
       (event: GestureResponderEvent) => {
+        if (
+          Platform.OS === "web" &&
+          event?.target &&
+          event?.currentTarget &&
+          event.target !== event.currentTarget
+        ) {
+          return;
+        }
         if (dismissible && onDismiss) {
           onDismiss();
         }
@@ -191,6 +199,9 @@ export const ModalContent = forwardRef<ViewInstance, ModalContentProps>(
         onStartShouldSetResponder={
           onStartShouldSetResponder || handleStartShouldSetResponder
         }
+        {...(Platform.OS === "web"
+          ? ({ onClick: (e: any) => e.stopPropagation?.() } as any)
+          : {})}
         {...props}
       >
         {children}

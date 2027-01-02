@@ -141,6 +141,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	if atsync != nil {
 		s.identityDirectory = atsync.IdentityDirectory
 	}
+	s.registerModelHooks()
 	e.Use(s.ErrorHandlingMiddleware())
 	e.Use(s.ContextPreservingMiddleware())
 	e.Use(captionPushBodyLimitMiddleware())
@@ -195,6 +196,7 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	e.GET("/xrpc/place.stream.caption.getCaptions", s.HandleGetCaptions)
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
+	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandleGetVideoClip)
 	// glex code-generated these but we want them just passed upstream
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleWildcard)
 	e.POST("/xrpc/com.atproto.repo.putRecord", s.HandleWildcard)

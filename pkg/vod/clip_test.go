@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"stream.place/streamplace/pkg/blob"
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/config"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/s3"
@@ -183,4 +185,80 @@ func TestFindClipOpenRecording(t *testing.T) {
 	}
 	require.NoError(t, clip(moved, ago(5), ago(2)))
 	require.ErrorIs(t, clip(moved, ago(5), now), ErrClipUnavailable)
+}
+
+func TestReadVODClip(t *testing.T) {
+	ctx := context.Background()
+	segs := liveSegments(t)
+	require.Len(t, segs, 2)
+
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+
+	blobs, err := splitTracks(ctx, store, "staging", bytes.NewReader(bytes.Join(segs, nil)))
+	require.NoError(t, err)
+	metas := make([]*Metafile, len(blobs))
+	for i, b := range blobs {
+		metas[i], err = readMetafile(ctx, store, b.CID)
+		require.NoError(t, err)
+	}
+	meta := MergeMetafiles(metas)
+
+	// The tracks' blobs interleave back into the MP4 of just the second segment.
+	first := metafileTrackDurationMS(MetafileTrack{Timescale: meta.Tracks["1"].Timescale, Segments: meta.Tracks["1"].Segments[:1]})
+	from := first + 500
+	vodClip, err := NewVODClip(store, meta, &from, nil)
+	require.NoError(t, err)
+	var clipOut bytes.Buffer
+	require.NoError(t, vodClip.WriteMP4(ctx, &clipOut))
+	require.Equal(t, flatOracle(t, segs[1:]), clipOut.Bytes())
+
+	// Verify segmentIndexAtMS targets the requested timestamp rather than always picking the midpoint.
+	var videoTrack MetafileTrack
+	for _, tr := range meta.Tracks {
+		if tr.Type == "video" {
+			videoTrack = tr
+			break
+		}
+	}
+	require.Equal(t, 0, segmentIndexAtMS(&videoTrack, 100))
+	require.Equal(t, 1, segmentIndexAtMS(&videoTrack, 50000))
+}
+
+// A clip of a stream nobody recorded gets tracks of its own, covering just the
+// clip, in the streamer's repo; only the video is the clipper's.
+func TestPublishClipRecords(t *testing.T) {
+	ctx := context.Background()
+	store, err := blob.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	blobs, err := splitTracks(ctx, store, "staging", bytes.NewReader(bytes.Join(liveSegments(t)[1:], nil)))
+	require.NoError(t, err)
+	streamer, clipper := &fakePDS{}, &fakePDS{}
+	livestream := comatproto.RepoStrongRef{Uri: "at://did:plc:streamer/place.stream.livestream/1", Cid: "bafyrei"}
+	transcript := comatproto.RepoStrongRef{Uri: "at://did:plc:streamer/ing.dasl.taml.transcript/1", Cid: "bafyrei"}
+	var transcribed string
+	res, err := publishClipRecords(ctx, store, clipper, streamer, LiveClipInput{
+		CallerDID: "did:plc:clipper", StreamerDID: "did:plc:streamer", Livestreams: []comatproto.RepoStrongRef{livestream},
+		Transcribe: func(_ context.Context, video string, audio *comatproto.RepoStrongRef, length time.Duration) []comatproto.RepoStrongRef {
+			transcribed = video
+			require.Equal(t, "at://did:plc:streamer/ing.dasl.muxl.track/2", audio.Uri)
+			require.Equal(t, tracksDurationMS(blobs), length.Milliseconds())
+			return []comatproto.RepoStrongRef{transcript}
+		},
+	}, blobs)
+	require.NoError(t, err)
+
+	require.Len(t, streamer.records, 2)
+	for i, rec := range streamer.records {
+		require.Equal(t, constants.MUXL_TRACK, rec["$type"])
+		require.Equal(t, blobs[i].CID, rec["content"].(map[string]any)["cid"])
+	}
+	require.Len(t, clipper.records, 1)
+	require.Equal(t, constants.PLACE_STREAM_VIDEO, clipper.records[0]["$type"])
+	require.Contains(t, transcribed, "at://did:plc:clipper/place.stream.video/")
+	require.True(t, *res.Record.IsClip)
+	require.Equal(t, "at://did:plc:streamer/ing.dasl.muxl.track/1", res.Record.Source.MediaDefs_SourceTracks.Tracks[0].Uri)
+	require.Equal(t, []string{livestream.Uri, transcript.Uri}, []string{
+		res.Record.Connections[0].Video_Connection.Ref.Uri, res.Record.Connections[1].Video_Connection.Ref.Uri,
+	})
 }

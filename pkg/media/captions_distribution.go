@@ -10,6 +10,7 @@ import (
 
 	"stream.place/streamplace/pkg/captions"
 	"stream.place/streamplace/pkg/captions/records"
+	"stream.place/streamplace/pkg/comatproto"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/muxl"
 	"stream.place/streamplace/pkg/statedb"
@@ -73,6 +74,15 @@ func (mm *MediaManager) ConfigureCaptionRecords(ctx context.Context, state *stat
 		<-ctx.Done()
 		mm.ShutdownCaptions()
 	}()
+	return nil
+}
+
+// PublishClipTranscripts publishes transcripts of a clip of a live stream from
+// the captions this node has of it; see records.Writer.PublishClip.
+func (mm *MediaManager) PublishClipTranscripts(ctx context.Context, streamer, video string, audio *comatproto.RepoStrongRef, start time.Time, length time.Duration) []comatproto.RepoStrongRef {
+	if d := mm.captionState(); d.writer != nil {
+		return d.writer.PublishClip(ctx, streamer, video, audio, start, length)
+	}
 	return nil
 }
 

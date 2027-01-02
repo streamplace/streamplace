@@ -107,6 +107,12 @@ func splitRecordings(ctx context.Context, store blob.Store, staging string, keys
 		return nil, err
 	}
 	defer closeAll(closers)
+	return splitTracks(ctx, store, staging, io.MultiReader(readers...))
+}
+
+// splitTracks copies each track of a stream of canonical segments into a blob
+// of its own.
+func splitTracks(ctx context.Context, store blob.Store, staging string, r io.Reader) ([]TrackBlob, error) {
 	unwrapCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -115,7 +121,7 @@ func splitRecordings(ctx context.Context, store blob.Store, staging string, keys
 	events := make(chan *muxl.MuxlEvent, 16)
 	unwrapped := make(chan error, 1)
 	go func() {
-		unwrapped <- muxl.RunMuxlUnwrapEvents(unwrapCtx, io.MultiReader(readers...), events)
+		unwrapped <- muxl.RunMuxlUnwrapEvents(unwrapCtx, r, events)
 		close(events)
 	}()
 	var splitErr error
@@ -127,7 +133,7 @@ func splitRecordings(ctx context.Context, store blob.Store, staging string, keys
 			cancel()
 		}
 	}
-	err = <-unwrapped
+	err := <-unwrapped
 	if splitErr != nil {
 		return nil, splitErr
 	}

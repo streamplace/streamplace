@@ -30,7 +30,7 @@ func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResu
 	}
 	span.SetAttributes(attribute.Int64("source_size_bytes", st.Size()))
 
-	res, err := buildTracks(ctx, span, store, f, st.Size(), StagingPrefix+"import-"+uuid.NewString(), &byteCounter{})
+	res, err := buildTracks(ctx, span, store, f, st.Size(), StagingPrefix+"import-"+uuid.NewString(), "", nil, &byteCounter{})
 	if err != nil {
 		return nil, err
 	}
@@ -41,5 +41,9 @@ func ImportFile(ctx context.Context, store blob.Store, path string) (*ImportResu
 // PublishImportTracks publishes an ing.dasl.muxl.track record per track of an
 // imported file into did's repo and returns them as a video record's source.
 func PublishImportTracks(ctx context.Context, client XRPCClient, did string, res *ImportResult) (*placestream.MediaDefs_SourceTracks, error) {
-	return publishTracks(ctx, client, did, res.SigningKey, res.Tracks)
+	tracks, err := publishTracks(ctx, client, did, res.SigningKey, res.Tracks)
+	if err != nil {
+		return nil, err
+	}
+	return sourceTracks(trackRefs(tracks)), nil
 }

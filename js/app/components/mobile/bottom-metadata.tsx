@@ -1,5 +1,6 @@
 import {
   Avatar,
+  Button,
   ContentRights,
   formatActivity,
   IconButton,
@@ -8,8 +9,10 @@ import {
   Text,
   useAuthor,
   useAvatar,
+  useCanClip,
   useDID,
   useLivestreamStore,
+  usePlayerStore,
   useTheme,
   useTitle,
   useTranslation,
@@ -30,6 +33,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Scissors,
 } from "lucide-react-native";
 import { useRef, useState } from "react";
 import { Linking, Pressable, View } from "react-native";
@@ -138,6 +142,8 @@ function FullStreamInfo({
   } = useStreamMeta();
   const { theme } = useTheme();
   const { t } = useTranslation("common");
+  const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const canClip = useCanClip("live");
   const [showDetails, setShowDetails] = useState(false);
   const count = isLive ? views : presence;
 
@@ -247,6 +253,19 @@ function FullStreamInfo({
         >
           {profile && (
             <FollowButton streamerDID={profile.did} currentUserDID={did} />
+          )}
+          {isLive && canClip && (
+            <Button
+              testID="live-clip-button"
+              accessibilityLabel="Create clip"
+              variant="secondary"
+              size="sm"
+              width="min"
+              onPress={() => setClipModalOpen(true)}
+            >
+              <Scissors size={spacing[4]} color={theme.colors.foreground} />
+              <Text size="sm">Clip</Text>
+            </Button>
           )}
           <ShareSheet />
           <KebabMenu />
@@ -401,6 +420,8 @@ function useStreamMeta() {
 function CompactStreamInfo() {
   const { theme } = useTheme();
   const { t } = useTranslation("common");
+  const setClipModalOpen = usePlayerStore((x) => x.setClipModalOpen);
+  const canClip = useCanClip("live");
   const {
     profile,
     did,
@@ -576,6 +597,15 @@ function CompactStreamInfo() {
             currentUserDID={did}
             iconOnly
           />
+        )}
+        {isLive && canClip && (
+          <IconButton
+            testID="live-clip-button"
+            accessibilityLabel="Create clip"
+            onPress={() => setClipModalOpen(true)}
+          >
+            <Scissors size={spacing[4]} color={chevronColor} />
+          </IconButton>
         )}
         <IconButton
           onPress={() => setExpandedAnimated(!expanded)}

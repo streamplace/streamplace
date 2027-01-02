@@ -226,17 +226,18 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 	if err != nil {
 		return nil, err
 	}
-	var source *placestream.MediaDefs_SourceTracks
+	var tracks []PublishedTrack
 	if len(processed.Tracks) > 0 {
-		source, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks)
+		tracks, err = publishTracks(ctx, client, did, upload.SigningKey, processed.Tracks)
 	} else if upload.ContentCID == "" {
 		return nil, fmt.Errorf("upload %s has no content_cid", upload.ID)
 	} else {
-		source, err = publishSharedBlobTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, processed.VODResult)
+		tracks, err = publishSharedBlobTracks(ctx, client, did, upload.ContentCID, upload.BlobSize, upload.SigningKey, processed.VODResult)
 	}
-	if err != nil || source == nil {
+	if err != nil || len(tracks) == 0 {
 		return nil, err
 	}
+	source := sourceTracks(trackRefs(tracks))
 	log.Log(ctx, "published track records (deferred to publish)",
 		"uploadId", upload.ID, "cid", upload.ContentCID, "tracks", len(source.Tracks))
 	if b, err := json.Marshal(trackRefsJSON(source.Tracks)); err == nil {
@@ -248,28 +249,25 @@ func tracksForUpload(ctx context.Context, state *statedb.StatefulDB, client XRPC
 }
 
 // publishSharedBlobTracks publishes one place.stream.media.track record per
-// probed A/V stream of the blob at cid; nil when the probe found none.
-func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) (*placestream.MediaDefs_SourceTracks, error) {
-	tracks := make([]comatproto.RepoStrongRef, 0, 1+len(probe.Audio))
+// probed A/V stream of the blob at cid; none when the probe found none.
+func publishSharedBlobTracks(ctx context.Context, client XRPCClient, did, cid string, blobSize int64, signingKey string, probe media.VODResult) ([]PublishedTrack, error) {
+	tracks := make([]PublishedTrack, 0, 1+len(probe.Audio))
 	if probe.Video != nil {
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, probe.Video.TrackID, "video", signingKey, probe.Video, nil)
 		if err != nil {
 			return nil, fmt.Errorf("publish video track: %w", err)
 		}
-		tracks = append(tracks, *ref)
+		tracks = append(tracks, *track)
 	}
 	for i := range probe.Audio {
 		audio := &probe.Audio[i]
-		ref, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
+		track, err := publishTrack(ctx, client, did, cid, blobSize, probe.DurationMS, audio.TrackID, "audio", signingKey, nil, audio)
 		if err != nil {
 			return nil, fmt.Errorf("publish audio track %d: %w", audio.TrackID, err)
 		}
-		tracks = append(tracks, *ref)
+		tracks = append(tracks, *track)
 	}
-	if len(tracks) == 0 {
-		return nil, nil
-	}
-	return sourceTracks(tracks), nil
+	return tracks, nil
 }
 
 func trackRefsJSON(tracks []comatproto.RepoStrongRef) []trackRefJSON {

@@ -34,6 +34,12 @@
             "uploadId": {
               "type": "string",
               "description": "A finished upload whose tracks become the record's source and whose duration the record's."
+            },
+            "clippingPolicy": {
+              "type": "string",
+              "knownValues": ["everyone", "mods", "off"],
+              "maxLength": 32,
+              "description": "Post-facto clipping policy override ('everyone', 'mods', or 'off'), or empty string to clear the override and fall back to the S2PA manifest policy."
             }
           }
         }

@@ -127,6 +127,9 @@ type fakePDS struct {
 }
 
 func (f *fakePDS) Do(_ context.Context, _, _, _ string, _ map[string]any, body, out any) error {
+	if _, ok := out.(*comatproto.RepoUploadBlob_Output); ok {
+		return nil
+	}
 	in := body.(comatproto.RepoPutRecord_Input)
 	if in.Collection == f.refuse {
 		return fmt.Errorf("do: %w", &xrpc.Error{StatusCode: http.StatusForbidden})
@@ -140,7 +143,7 @@ func (f *fakePDS) Do(_ context.Context, _, _, _ string, _ map[string]any, body, 
 		return err
 	}
 	f.records = append(f.records, rec)
-	*out.(*comatproto.RepoPutRecord_Output) = comatproto.RepoPutRecord_Output{Uri: fmt.Sprintf("at://did:plc:alice/%s/%d", in.Collection, len(f.records)), Cid: "bafyrei"}
+	*out.(*comatproto.RepoPutRecord_Output) = comatproto.RepoPutRecord_Output{Uri: fmt.Sprintf("at://%s/%s/%d", in.Repo, in.Collection, len(f.records)), Cid: "bafyrei"}
 	return nil
 }
 
@@ -150,7 +153,7 @@ func TestPublishTracks(t *testing.T) {
 	markRenditions(tracks)
 	source, err := publishTracks(context.Background(), pds, "did:plc:alice", "did:key:z1", tracks)
 	require.NoError(t, err)
-	require.Len(t, source.Tracks, 6)
+	require.Len(t, source, 6)
 
 	type want struct {
 		cid, media, from string
@@ -167,7 +170,7 @@ func TestPublishTracks(t *testing.T) {
 		require.Equal(t, constants.MUXL_TRACK, rec["$type"])
 		require.Equal(t, w.cid, rec["content"].(map[string]any)["cid"])
 		require.Equal(t, "ing.dasl.muxl.track#"+w.media, rec["media"].(map[string]any)["$type"])
-		require.Equal(t, fmt.Sprintf("at://did:plc:alice/%s/%d", constants.MUXL_TRACK, i+1), source.Tracks[i].Uri)
+		require.Equal(t, fmt.Sprintf("at://did:plc:alice/%s/%d", constants.MUXL_TRACK, i+1), source[i].Ref.Uri)
 		if w.from == "" {
 			require.NotContains(t, rec, "derivedFrom")
 			require.Contains(t, rec, "signers")
@@ -195,7 +198,7 @@ func TestPublishTracksWithoutScope(t *testing.T) {
 	pds := &fakePDS{refuse: constants.MUXL_TRACK}
 	source, err := publishTracks(ctx, pds, "did:plc:alice", "did:key:z1", recordedTracks[:2])
 	require.NoError(t, err)
-	require.Len(t, source.Tracks, 2)
+	require.Len(t, source, 2)
 
 	m, err := model.MakeDB(":memory:")
 	require.NoError(t, err)
@@ -204,9 +207,9 @@ func TestPublishTracksWithoutScope(t *testing.T) {
 		require.NoError(t, err)
 		var track placestream.MediaTrack
 		require.NoError(t, json.Unmarshal(data, &track))
-		require.NoError(t, m.UpsertMediaTrack(ctx, track, syntax.ATURI(source.Tracks[i].Uri)))
+		require.NoError(t, m.UpsertMediaTrack(ctx, track, syntax.ATURI(source[i].Ref.Uri)))
 	}
-	blobs, err := m.TrackBlobs(ctx, source.Tracks)
+	blobs, err := m.TrackBlobs(ctx, trackRefs(source))
 	require.NoError(t, err)
 	require.Equal(t, []string{"bafkr4ia", "bafkr4ib"}, blobs)
 }

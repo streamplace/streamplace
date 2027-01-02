@@ -1,6 +1,7 @@
 package vod
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -392,4 +394,54 @@ func dedupedInitCIDs(meta *Metafile) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// segmentSource returns the account and signing key named by the S2PA manifest
+// of a canonical segment, or nothing for one a node signed for itself.
+func segmentSource(ctx context.Context, segment []byte) (did, key string) {
+	valid, err := media.ValidateMP4MediaC2PA(ctx, segment)
+	if err != nil || valid == nil || valid.Meta == nil || valid.Pub == nil {
+		return "", ""
+	}
+	if creator := valid.Meta.Creator; creator != "" && !strings.HasPrefix(creator, "did:key:") {
+		return creator, valid.Pub.DIDKey()
+	}
+	return "", ""
+}
+
+// PopulateMetafileFromReader fills in the source identity and clipping policies
+// of a metafile written before metafiles held them.
+func PopulateMetafileFromReader(ctx context.Context, r io.ReaderAt, totalSize int64, meta *Metafile) {
+	const maxInspectBytes = 32 * 1024 * 1024
+	needPolicies := !meta.HasSegmentClippingPolicies()
+	for _, tr := range meta.Tracks {
+		for i := range tr.Segments {
+			if !needPolicies && (i > 0 || meta.SourceDID != "") {
+				break
+			}
+			seg := &tr.Segments[i]
+			start := meta.FlatHeaderSize + seg.Offset
+			if start < 0 || seg.Size <= 0 || start+seg.Size > totalSize || seg.Size > maxInspectBytes {
+				continue
+			}
+			buf := make([]byte, seg.Size)
+			if _, err := r.ReadAt(buf, start); err != nil && !errors.Is(err, io.EOF) {
+				continue
+			}
+			if meta.SourceDID == "" && i == 0 {
+				meta.SourceDID, meta.SourceSigningKey = segmentSource(ctx, buf)
+			}
+			if !needPolicies {
+				continue
+			}
+			cp := media.ExtractSegmentClippingPolicy(ctx, buf)
+			if cp == "" && i == 0 {
+				break // signed before policies existed: don't read the rest
+			}
+			if cp != "" {
+				seg.ClippingPolicy = cp
+				meta.ClippingPolicy = PermissiveClippingPolicy(cmp.Or(meta.ClippingPolicy, cp), cp)
+			}
+		}
+	}
 }

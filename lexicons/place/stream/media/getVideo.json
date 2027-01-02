@@ -57,6 +57,16 @@
             "type": "ref",
             "ref": "place.stream.media.track#trackView"
           }
+        },
+        "clippingPolicy": {
+          "type": "string",
+          "enum": ["everyone", "mods", "off"],
+          "description": "Effective clipping policy for this video ('everyone', 'mods', or 'off'), combining any record-level override with the policy burned into the underlying media segments' S2PA manifest."
+        },
+        "sourceStreamerDid": {
+          "type": "string",
+          "format": "did",
+          "description": "When this video is a clip, the DID of the source streamer whose livestream or VOD was clipped."
         }
       }
     },

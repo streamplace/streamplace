@@ -25,7 +25,7 @@ type ModerationPermission struct {
 	ExpirationTime *string `json:"expirationTime,omitempty"`
 	// moderator: The DID of the user granted moderator permissions.
 	Moderator string `json:"moderator"`
-	// permissions: Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata.
+	// permissions: Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'clip' allows clipping when restricted to moderators and gating clips, 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata.
 	Permissions []string `json:"permissions"`
 }
 

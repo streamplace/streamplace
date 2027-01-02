@@ -1,6 +1,7 @@
 package vod
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/log"
+	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
 )
 
@@ -39,6 +41,27 @@ type Metafile struct {
 	// the whole blob directly. Zero for legacy [init][segments] blobs whose
 	// offsets are already absolute.
 	FlatHeaderSize int64 `json:"flatHeaderSize,omitempty"`
+	// SourceDID and SourceSigningKey are the account and key the segments' S2PA
+	// manifests name. The key's owner still has to be checked before trusting them.
+	SourceDID        string `json:"sourceDid,omitempty"`
+	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// ClippingPolicy caches the S2PA-burned clipping policy ("everyone", "mods", "off") of the signed segments.
+	ClippingPolicy string `json:"clippingPolicy,omitempty"`
+}
+
+// HasSegmentClippingPolicies reports whether any track segment carries a per-segment S2PA clippingPolicy.
+func (m *Metafile) HasSegmentClippingPolicies() bool {
+	if m == nil {
+		return false
+	}
+	for _, tr := range m.Tracks {
+		for _, seg := range tr.Segments {
+			if seg.ClippingPolicy != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MetafileTrack describes one track within a MUXL container.
@@ -91,6 +114,8 @@ type MetafileSegment struct {
 	// timeline instead of choking on the backward jump. Omitted (false) for the
 	// common single-session case.
 	Discontinuity bool `json:"discontinuity,omitempty"`
+	// ClippingPolicy records this segment's S2PA-burned clipping policy ("everyone", "mods", "off").
+	ClippingPolicy string `json:"clippingPolicy,omitempty"`
 }
 
 // metafileBuilder consumes the rich event stream from the muxl
@@ -120,6 +145,9 @@ type metafileBuilder struct {
 	// discontinuity. See MetafileSegment.Discontinuity.
 	lastTFDT        map[string]uint64
 	tfdtSeen        map[string]bool
+	summaryPolicy   string
+	sourceDID       string
+	sourceKey       string
 	textConfigs     map[string]muxl.TextTrack
 	referenceScale  uint32
 	referenceTicks  uint64
@@ -182,6 +210,18 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 			b.trackInitCIDs[tid] = cid
 		}
 	case "segment", "signed-segment":
+		segPolicy := ""
+		for _, tid := range ids {
+			if b.sourceDID == "" {
+				b.sourceDID, b.sourceKey = segmentSource(b.ctx, ev.Tracks[tid])
+			}
+			if segPolicy == "" {
+				segPolicy = media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid])
+			}
+		}
+		if segPolicy != "" {
+			b.summaryPolicy = PermissiveClippingPolicy(cmp.Or(b.summaryPolicy, segPolicy), segPolicy)
+		}
 		refID, scale := catalogCaptionReference(b.catalog, ev.Tracks)
 		refTicks, referenceKnown := muxl.FirstTFDT(ev.Tracks[refID])
 		if b.referenceScale != scale {
@@ -225,6 +265,7 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 				Discontinuity:    disc,
 				FirstDecodeTicks: tfdt,
 				DecodeTimeKnown:  known,
+				ClippingPolicy:   segPolicy,
 			}
 			if config, ok := b.textConfigs[tid]; ok {
 				entry.CaptionLanguage = config.Language
@@ -324,9 +365,11 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		tracks[tid] = track
 	}
 	return &Metafile{
-		BlobCID:  cid,
-		BlobSize: size,
-		Tracks:   tracks,
+		BlobCID:        cid,
+		BlobSize:       size,
+		Tracks:         tracks,
+		ClippingPolicy: b.summaryPolicy,
+		SourceDID:      b.sourceDID, SourceSigningKey: b.sourceKey,
 	}
 }
 
@@ -351,6 +394,12 @@ func MergeMetafiles(metas []*Metafile) *Metafile {
 			out.BlobCID = m.BlobCID
 		}
 		out.BlobSize += m.BlobSize
+		if out.SourceDID == "" {
+			out.SourceDID, out.SourceSigningKey = m.SourceDID, m.SourceSigningKey
+		}
+		if m.ClippingPolicy != "" {
+			out.ClippingPolicy = RestrictiveClippingPolicy(out.ClippingPolicy, m.ClippingPolicy)
+		}
 		for _, id := range sortTrackIDs(slices.Collect(maps.Keys(m.Tracks))) {
 			t := m.Tracks[id]
 			if m.FlatHeaderSize != 0 {
@@ -369,6 +418,52 @@ func MergeMetafiles(metas []*Metafile) *Metafile {
 		}
 	}
 	return out
+}
+
+// FilterSegments returns the subset of segments that overlap
+// [startMS, endMS). Segments are GOP-aligned, so any segment whose
+// time span intersects the requested range is included in full —
+// no sub-segment splitting. Bounds are in the parent video's
+// timeline; clip-record local times must be composed by the caller
+// before they get here.
+// It also returns the discontinuity sequence: the number of discontinuity
+// boundaries at or before the first returned segment (i.e. trimmed off the
+// front), which the caller emits as EXT-X-DISCONTINUITY-SEQUENCE so a clipped
+// playlist's timeline stays correct.
+func FilterSegments(segments []MetafileSegment, timescale uint32, startMS, endMS *int64) ([]MetafileSegment, int) {
+	if startMS == nil && endMS == nil {
+		return segments, 0
+	}
+	tsf := float64(timescale)
+	startTicks := int64(0)
+	endTicks := int64(1 << 62)
+	if startMS != nil {
+		startTicks = int64(float64(*startMS) / 1e3 * tsf)
+	}
+	if endMS != nil {
+		endTicks = int64(float64(*endMS) / 1e3 * tsf)
+	}
+
+	out := segments[:0:0]
+	cursor := int64(0)
+	discontinuitySeq := 0
+	started := false
+	for _, seg := range segments {
+		segEnd := cursor + int64(seg.DurationTicks)
+		if segEnd > startTicks && cursor < endTicks {
+			// The first served segment being itself a boundary is reflected in
+			// the discontinuity sequence rather than an inline tag.
+			if !started && seg.Discontinuity {
+				discontinuitySeq++
+			}
+			started = true
+			out = append(out, seg)
+		} else if !started && seg.Discontinuity {
+			discontinuitySeq++
+		}
+		cursor = segEnd
+	}
+	return out, discontinuitySeq
 }
 
 // writeMetafile JSON-encodes m and writes it to the store at

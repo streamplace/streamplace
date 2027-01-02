@@ -31,6 +31,7 @@ import (
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/media"
 	"stream.place/streamplace/pkg/muxl"
+	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/spmetrics"
 	"stream.place/streamplace/pkg/statedb"
 )
@@ -85,6 +86,9 @@ type Input struct {
 	// "s3://bucket/key" URL) the upload landed at. Translated to a
 	// Store key via Store.ParseLocation.
 	Location string
+	// Metadata is the uploader's place.stream.metadata.configuration at processing
+	// time, stamped into the signed VOD's S2PA segment manifests.
+	Metadata *placestream.MetadataConfiguration
 }
 
 // StagingPrefix is where in-progress VOD outputs land before being
@@ -148,7 +152,7 @@ func ProcessVOD(ctx context.Context, cli *config.CLI, state *statedb.StatefulDB,
 	defer close(progressDone)
 	go reportProgress(ctx, state, in.UploadID, counter, size, progressDone, 2*time.Second)
 
-	res, err := buildTracks(ctx, span, store, src, size, StagingPrefix+in.UploadID, counter)
+	res, err := buildTracks(ctx, span, store, src, size, StagingPrefix+in.UploadID, in.RepoDID, in.Metadata, counter)
 	if err != nil {
 		return "", err
 	}
@@ -197,12 +201,12 @@ func (r *ImportResult) DurationMS() int64 { return tracksDurationMS(r.Tracks) }
 
 // buildTracks runs src through the pipeline into store, one blob and metafile
 // per track. counter tallies bytes written (for a progress reporter).
-func buildTracks(ctx context.Context, span trace.Span, store blob.Store, src io.ReaderAt, size int64, staging string, counter *byteCounter) (*ImportResult, error) {
+func buildTracks(ctx context.Context, span trace.Span, store blob.Store, src io.ReaderAt, size int64, staging, repoDID string, metadata *placestream.MetadataConfiguration, counter *byteCounter) (*ImportResult, error) {
 	// Ephemeral per-upload signing key. Generated here as muxing starts,
 	// used to C2PA-sign every segment, and dropped when this function
 	// returns — so once the upload is processed nobody can mint more
 	// signatures under its did:key.
-	signer, err := newUploadSigner(time.Now())
+	signer, err := newUploadSignerWithMetadata(time.Now(), repoDID, metadata)
 	if err != nil {
 		recordErr(span, stageSigner, err)
 		return nil, fmt.Errorf("create upload signer: %w", err)
@@ -359,7 +363,7 @@ func ProcessToDiscard(ctx context.Context, src io.ReaderAt, size int64) ([]Track
 		return nil, 0, fmt.Errorf("file store: %w", err)
 	}
 	counter := &byteCounter{}
-	res, err := buildTracks(ctx, span, store, src, size, StagingPrefix+"vod-test", counter)
+	res, err := buildTracks(ctx, span, store, src, size, StagingPrefix+"vod-test", "", nil, counter)
 	if err != nil {
 		return nil, counter.load(), err
 	}

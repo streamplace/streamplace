@@ -2,6 +2,7 @@ package spxrpc
 
 import (
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -59,17 +60,20 @@ func (s *Server) resolveCaptionSource(ctx context.Context, streamer, video strin
 		return captionSource{}, echo.NewHTTPError(http.StatusBadRequest, "UnsupportedCollection: "+aturi.Collection().String())
 	}
 	uri := aturi.String()
-	if labeled, err := s.recordLabeled(uri); err != nil {
-		return captionSource{}, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if labeled {
-		return captionSource{}, echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
-	}
-	if banned, err := s.accountBanned(aturi.Authority().String()); err != nil {
-		return captionSource{}, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
-	} else if banned {
-		return captionSource{}, echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+	if err := s.gateVideo(ctx, uri, aturi.Authority().String()); err != nil {
+		return captionSource{}, err
 	}
 	if _, err := s.loadVideoRecord(ctx, uri); err != nil {
+		return captionSource{}, err
+	}
+	resolved, err := s.resolveVideoBlobs(ctx, uri)
+	var he *echo.HTTPError
+	if err == nil {
+		err = s.gateVideoBlob(ctx, resolved.blobs...)
+	} else if errors.As(err, &he) && (he.Code == http.StatusNotFound || he.Code == http.StatusUnprocessableEntity) {
+		err = nil // a video can have transcripts without its media being here
+	}
+	if err != nil {
 		return captionSource{}, err
 	}
 	return captionSource{video: uri}, nil

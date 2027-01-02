@@ -827,3 +827,26 @@ func TestWriterExtendedCanonicalIDStaysDeduplicated(t *testing.T) {
 	require.Len(t, calls, 1, "extending a canonical cue updates its deduplication lifetime, not just its pending words")
 	require.Equal(t, int64(2000), decode(calls[0].chunk())[2].EndMs)
 }
+
+func TestPublishClipCutsTheTranscript(t *testing.T) {
+	h := newHarness(t, nil)
+	say(h, autoTrack, "c1", 0, "before")
+	say(h, autoTrack, "c2", 9800, "over", "the", "edge")
+	say(h, autoTrack, "c3", 15_000, "inside")
+	say(h, autoTrack, "c4", 30_000, "after")
+	video := "at://did:plc:clipper/place.stream.video/3clip"
+	audio := &comatproto.RepoStrongRef{Uri: "at://" + streamer + "/ing.dasl.muxl.track/3audio", Cid: "bafyaudio"}
+	refs := h.w.PublishClip(context.Background(), streamer, video, audio, t0.Add(10*time.Second), 10*time.Second)
+
+	calls := h.repos.snapshot()
+	require.Len(t, calls, 2)
+	require.Equal(t, []string{calls[1].uri()}, []string{refs[0].Uri})
+	require.Equal(t, Target{Repo: streamer}, calls[1].target)
+	require.Equal(t, "over the edge inside", calls[0].chunk().Text)
+	require.Equal(t, int64(0), calls[0].chunk().StartMs, "offsets count from the start of the clip")
+	require.Equal(t, []int64{100, 300, 300, -4300, 300}, calls[0].chunk().Timings)
+	media := calls[1].transcript().Media.TamlTranscript_HostedMedia
+	require.Equal(t, video, media.Record)
+	require.Equal(t, audio, media.Audio)
+	require.Nil(t, calls[1].transcript().OriginMs)
+}

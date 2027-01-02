@@ -24,13 +24,14 @@ Rewrite a place.stream.video record in place: retitle, redescribe or retag it, o
 
 **Schema Type:** `object`
 
-| Name          | Type              | Req'd | Description                                                                                | Constraints       |
-| ------------- | ----------------- | ----- | ------------------------------------------------------------------------------------------ | ----------------- |
-| `uri`         | `string`          | ✅    | The place.stream.video record.                                                             | Format: `at-uri`  |
-| `title`       | `string`          | ❌    |                                                                                            | Max Length: 1000  |
-| `description` | `string`          | ❌    |                                                                                            | Max Length: 10000 |
-| `tags`        | Array of `string` | ❌    |                                                                                            |                   |
-| `uploadId`    | `string`          | ❌    | A finished upload whose tracks become the record's source and whose duration the record's. |                   |
+| Name             | Type              | Req'd | Description                                                                                                                                          | Constraints                                                |
+| ---------------- | ----------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `uri`            | `string`          | ✅    | The place.stream.video record.                                                                                                                       | Format: `at-uri`                                           |
+| `title`          | `string`          | ❌    |                                                                                                                                                      | Max Length: 1000                                           |
+| `description`    | `string`          | ❌    |                                                                                                                                                      | Max Length: 10000                                          |
+| `tags`           | Array of `string` | ❌    |                                                                                                                                                      |                                                            |
+| `uploadId`       | `string`          | ❌    | A finished upload whose tracks become the record's source and whose duration the record's.                                                           |                                                            |
+| `clippingPolicy` | `string`          | ❌    | Post-facto clipping policy override ('everyone', 'mods', or 'off'), or empty string to clear the override and fall back to the S2PA manifest policy. | Max Length: 32<br/>Known Values: `everyone`, `mods`, `off` |
 
 **Output:**
 
@@ -90,6 +91,12 @@ Rewrite a place.stream.video record in place: retitle, redescribe or retag it, o
             "uploadId": {
               "type": "string",
               "description": "A finished upload whose tracks become the record's source and whose duration the record's."
+            },
+            "clippingPolicy": {
+              "type": "string",
+              "knownValues": ["everyone", "mods", "off"],
+              "maxLength": 32,
+              "description": "Post-facto clipping policy override ('everyone', 'mods', or 'off'), or empty string to clear the override and fall back to the S2PA manifest policy."
             }
           }
         }

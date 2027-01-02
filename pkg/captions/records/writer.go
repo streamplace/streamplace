@@ -305,7 +305,6 @@ type queued struct {
 	target           Target
 	collection, rkey string
 	rec              Record
-	cid              string // what the PDS should answer
 }
 
 // backfill takes in the final cues the hub still holds, for a session started
@@ -546,15 +545,11 @@ func (s *session) write(tb *trackBuf, track captions.Track, created string) erro
 			c.chunks, c.open = listed[:len(listed)-1], transcript.Decode(compact)
 		}
 	}
-	language := track.Language
-	if language == "" {
-		language = "und"
-	}
 	_, err := s.enqueue(tb, c.target, constants.TAML_TRANSCRIPT, c.rkey, &ingdasl.TamlTranscript{
 		LexiconTypeID: constants.TAML_TRANSCRIPT,
 		Media:         hostedMedia(c.media, nil),
 		OriginMs:      &c.originMs,
-		Language:      language,
+		Language:      languageOf(track),
 		Provenance:    provenance(track, s.w.cfg.NodeDID, true),
 		Chunks:        append([]comatproto.RepoStrongRef(nil), listed...),
 		CreatedAt:     c.created,
@@ -574,7 +569,7 @@ func (s *session) enqueue(tb *trackBuf, target Target, collection, rkey string, 
 	tb.queue = slices.DeleteFunc(tb.queue, func(q *queued) bool {
 		return q.target == target && q.collection == collection && q.rkey == rkey
 	})
-	tb.queue = append(tb.queue, &queued{target: target, collection: collection, rkey: rkey, rec: rec, cid: ref.Cid})
+	tb.queue = append(tb.queue, &queued{target: target, collection: collection, rkey: rkey, rec: rec})
 	if over := len(tb.queue) - maxQueuedRecords; over > 0 {
 		log.Warn(s.ctx, "dropping the oldest unwritten caption records", "track", tb.track.ID, "dropped", over)
 		tb.queue = tb.queue[over:]
@@ -608,32 +603,13 @@ func (s *session) publishQueued(ctx context.Context) bool {
 			head := tb.queue[0]
 			s.mu.Unlock()
 
-			uri := recordURI(head.target.Repo, head.collection, head.rkey)
-			cid, err := s.w.cfg.Publisher.Publish(ctx, head.target, head.collection, head.rkey, head.rec)
-			if err != nil {
+			if _, err := s.w.publish(ctx, head.target, head.collection, head.rkey, head.rec); err != nil {
 				s.fail(ctx, id, err)
 				ok = false
 				if s.rateLimited {
 					return false
 				}
 				break
-			}
-			if cid != head.cid {
-				// The transcript lists its chunks by the CID computed here.
-				log.Error(ctx, "the PDS gave a caption record another CID", "uri", uri, "want", head.cid, "got", cid)
-			}
-			log.Log(ctx, "wrote caption record", "uri", uri, "track", id)
-			if s.w.cfg.Index != nil {
-				var err error
-				switch rec := head.rec.(type) {
-				case *ingdasl.TamlTranscript:
-					err = s.w.cfg.Index.UpsertTamlTranscript(ctx, *rec, syntax.ATURI(uri))
-				case *ingdasl.TamlChunk:
-					err = s.w.cfg.Index.UpsertTamlChunk(ctx, *rec, syntax.ATURI(uri))
-				}
-				if err != nil {
-					log.Warn(ctx, "failed to index caption record", "uri", uri, "error", err)
-				}
 			}
 			s.drop(id, head)
 		}

@@ -10,6 +10,7 @@ import {
 import { formatHandle, formatHandleWithAt } from "@streamplace/core";
 import { Image } from "expo-image";
 import { VideoView } from "hooks/useVideoList";
+import { Scissors } from "lucide-react-native";
 import { View } from "react-native";
 import { place } from "streamplace";
 import {
@@ -48,6 +49,11 @@ export default function VideoCard({
   const duration = formatDuration(record.durationMs);
   const viewCount = video.viewCounts?.count ?? 0;
   const likeCount = video.likeCount ?? 0;
+  const isClip = Boolean(
+    record.source &&
+    "$type" in record.source &&
+    record.source.$type === "place.stream.media.defs#sourceClip",
+  );
 
   return (
     <AQLink to={{ screen: "Video", params: { user, tid } }} style={{ flex: 1 }}>
@@ -86,6 +92,7 @@ export default function VideoCard({
           )}
           {duration && (
             <View
+              testID={isClip ? "video-card-clip-badge" : undefined}
               style={{
                 position: "absolute",
                 bottom: spacing[1],
@@ -93,8 +100,12 @@ export default function VideoCard({
                 backgroundColor: scrims.dark,
                 borderRadius: borderRadius.sm,
                 paddingHorizontal: spacing[1],
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing[1],
               }}
             >
+              {isClip && <Scissors size={spacing[3]} color={colors.white} />}
               <Text size="xs" style={[{ color: colors.white }, tabularNums]}>
                 {duration}
               </Text>

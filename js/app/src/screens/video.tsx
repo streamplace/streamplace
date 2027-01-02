@@ -40,7 +40,7 @@ export default function VideoScreen({
   // The player mounts its own VideoProvider, which defers to this one; this
   // one lets the screen read the video too.
   return (
-    <VideoProvider aturi={url}>
+    <VideoProvider key={url} aturi={url}>
       <VideoTitle />
       <View style={[zero.flex.values[1], { backgroundColor: colors.black }]}>
         <View style={{ flex: 1 }}>

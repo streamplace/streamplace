@@ -23,9 +23,10 @@ type BufferedSegment struct {
 	// Local is set for a segment ingested by this node rather than replicated
 	// to it. A node sees every segment of a stream it ingests, so a run of
 	// local segments has no gaps; replication can drop some.
-	Local   bool
-	Data    []byte // bare canonical .m4s bytes; never modified once buffered
-	addedAt time.Time
+	Local          bool
+	ClippingPolicy string
+	Data           []byte // bare canonical .m4s bytes; never modified once buffered
+	addedAt        time.Time
 }
 
 // segmentBuffer is a stream's time-bounded run of recent segments. All
@@ -43,16 +44,21 @@ type segmentBuffer struct {
 // here, so a stream that ended is freed once its segments age out even if
 // nothing reads its buffer again.
 func (mm *MediaManager) bufferSegment(did string, start time.Time, published, local bool, segment []byte) {
+	mm.bufferSegmentWithPolicy(did, start, published, local, "", segment)
+}
+
+func (mm *MediaManager) bufferSegmentWithPolicy(did string, start time.Time, published, local bool, clippingPolicy string, segment []byte) {
 	now := time.Now()
 	mm.segBuffersMut.Lock()
 	defer mm.segBuffersMut.Unlock()
 	b := mm.segmentBufferLocked(did)
 	b.segs = append(b.segs, BufferedSegment{
-		Start:     start,
-		Published: published,
-		Local:     local,
-		Data:      append([]byte(nil), segment...),
-		addedAt:   now,
+		Start:          start,
+		Published:      published,
+		Local:          local,
+		ClippingPolicy: clippingPolicy,
+		Data:           append([]byte(nil), segment...),
+		addedAt:        now,
 	})
 	for other, ob := range mm.segBuffers {
 		ob.evict(now)

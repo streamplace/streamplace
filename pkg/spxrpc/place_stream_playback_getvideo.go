@@ -93,6 +93,9 @@ func (s *Server) HandleGetVideoBlob(c echo.Context) error {
 	if err := s.gateVideoBlob(ctx, cid); err != nil {
 		return err
 	}
+	if err := s.gateDirectClipBlob(ctx, cid, did); err != nil {
+		return err
+	}
 
 	if s.playbackStore == nil {
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "playback store not configured")
@@ -128,6 +131,206 @@ func (s *Server) gateVideoBlob(ctx context.Context, cids ...string) error {
 				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
 			}
 		}
+		if s.playbackStore == nil || len(tracks) == 0 {
+			continue
+		}
+		meta, err := s.cachedMetafile(ctx, []string{cid})
+		if err != nil {
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Code == http.StatusNotFound {
+				continue
+			}
+			return err
+		}
+		sourceDID, serr := s.verifiedMetaSourceDID(ctx, meta)
+		if serr != nil {
+			return serr
+		}
+		if sourceDID != "" {
+			if banned, err := s.accountBanned(sourceDID); err != nil {
+				return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+			} else if banned {
+				return echo.NewHTTPError(http.StatusForbidden, "VideoUnavailable")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) verifiedMetaSourceDID(ctx context.Context, meta *vod.Metafile) (string, error) {
+	if meta == nil || meta.SourceDID == "" {
+		return "", nil
+	}
+	if meta.SourceSigningKey != "" {
+		if s.ATSync != nil {
+			_, _ = s.ATSync.SyncBlueskyRepoCached(ctx, meta.SourceDID)
+		}
+		hasKey, err := s.model.HasRepoSigningKey(meta.SourceSigningKey, meta.SourceDID)
+		if err != nil {
+			log.Error(ctx, "playback: HasRepoSigningKey failed", "did", meta.SourceSigningKey, "repoDID", meta.SourceDID, "error", err)
+			return "", echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+		}
+		if !hasKey {
+			return "", nil
+		}
+	}
+	return meta.SourceDID, nil
+}
+
+// gateDirectClipBlob enforces record-specific clip gates on direct getVideoBlob?cid=...&did=...
+// requests using indexed records and verified segment provenance: when two clip records reference the same
+// content hash, hiding one rejects that record while leaving any ungated sibling clip or full VOD playable.
+func (s *Server) gateDirectClipBlob(ctx context.Context, cid, did string) error {
+	if s.playbackStore == nil || s.model == nil {
+		return nil
+	}
+	tracks, err := s.model.GetMediaTracksByBlob(ctx, cid)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if len(tracks) == 0 {
+		return nil
+	}
+	var meta *vod.Metafile
+	if m, merr := s.cachedMetafile(ctx, []string{cid}); merr == nil {
+		meta = m
+	} else {
+		var he *echo.HTTPError
+		if !errors.As(merr, &he) || he.Code != http.StatusNotFound {
+			return merr
+		}
+	}
+	verifiedSourceDID, err := s.verifiedMetaSourceDID(ctx, meta)
+	if err != nil {
+		return err
+	}
+	didHasTrack := false
+	trackSet := make(map[string]bool, len(tracks))
+	repoSet := map[string]bool{did: true}
+	repos := []string{did}
+	for _, tr := range tracks {
+		trackSet[tr.URI] = true
+		didHasTrack = didHasTrack || tr.RepoDID == did
+		if !repoSet[tr.RepoDID] {
+			repoSet[tr.RepoDID] = true
+			repos = append(repos, tr.RepoDID)
+		}
+	}
+	if verifiedSourceDID != "" && !repoSet[verifiedSourceDID] {
+		repos = append(repos, verifiedSourceDID)
+	}
+	// Most streamers never hide a clip, and this runs for every segment.
+	if gates, err := s.model.HasClipGates(ctx, repos); err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	} else if !gates {
+		return nil
+	}
+	videos, err := s.model.GetVideosForRepos(ctx, repos)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	rootUngated := map[string]bool{}
+	rootSourceDID := map[string]string{}
+	anyRootClip := false
+	hasFullVOD := false
+	for _, v := range videos {
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceTracks == nil {
+			continue
+		}
+		matchesBlob := false
+		for _, ref := range rec.Source.MediaDefs_SourceTracks.Tracks {
+			if trackSet[ref.Uri] {
+				matchesBlob = true
+				break
+			}
+		}
+		if !matchesBlob {
+			continue
+		}
+		clipStreamer := ""
+		if verifiedSourceDID != "" && ((rec.IsClip != nil && *rec.IsClip) || verifiedSourceDID != v.RepoDID) {
+			clipStreamer = verifiedSourceDID
+		} else {
+			clipStreamer = v.SourceStreamerDID
+		}
+		if clipStreamer == "" && rec.IsClip != nil && *rec.IsClip {
+			clipStreamer = v.RepoDID
+		}
+		if clipStreamer == "" {
+			hasFullVOD = true
+			rootUngated[v.URI] = true
+			rootSourceDID[v.URI] = v.RepoDID
+			if v.RepoDID == did {
+				return nil
+			}
+			continue
+		}
+		anyRootClip = true
+		rootSourceDID[v.URI] = clipStreamer
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, clipStreamer)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		rootUngated[v.URI] = !gated
+	}
+	didHasMatching := false
+	didHasUngated := false
+	for _, v := range videos {
+		if v.RepoDID != did {
+			continue
+		}
+		if ungated, ok := rootUngated[v.URI]; ok {
+			didHasMatching = true
+			if ungated {
+				didHasUngated = true
+			}
+			continue
+		}
+		rec, rerr := v.ToRecord()
+		if rerr != nil || rec.Source.MediaDefs_SourceClip == nil {
+			continue
+		}
+		parentURI := rec.Source.MediaDefs_SourceClip.Video
+		if pNorm, nerr := s.normalizeURI(ctx, parentURI); nerr == nil {
+			parentURI = pNorm.String()
+		}
+		parentAllowed, ok := rootUngated[parentURI]
+		if !ok {
+			continue
+		}
+		didHasMatching = true
+		if !parentAllowed {
+			continue
+		}
+		govDID := rootSourceDID[parentURI]
+		if govDID == "" {
+			govDID = v.SourceStreamerDID
+		}
+		if govDID == "" {
+			didHasUngated = true
+			continue
+		}
+		gated, gerr := s.model.IsClipGated(ctx, v.URI, govDID)
+		if gerr != nil {
+			return echo.NewHTTPError(http.StatusInternalServerError, gerr.Error())
+		}
+		if !gated {
+			didHasUngated = true
+		}
+	}
+	// The tracks of a clip are the streamer's, and the video is the clipper's: a
+	// request for the tracks' owner is as good as any clip of them is.
+	if !didHasMatching && didHasTrack {
+		for _, ungated := range rootUngated {
+			didHasUngated = didHasUngated || ungated
+		}
+	}
+	if didHasUngated {
+		return nil
+	}
+	if didHasMatching || (anyRootClip && !hasFullVOD) {
+		return echo.NewHTTPError(http.StatusForbidden, "ClipGated")
 	}
 	return nil
 }
@@ -365,6 +568,11 @@ func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVi
 		if clip.Start < 0 || clip.End <= clip.Start {
 			return nil, echo.NewHTTPError(http.StatusUnprocessableEntity, "sourceClip bounds must be 0 <= start < end")
 		}
+		if parentATURI, err := syntax.ParseATURI(clip.Video); err == nil {
+			if err := s.gateVideo(ctx, parentATURI.String(), parentATURI.Authority().String()); err != nil {
+				return nil, err
+			}
+		}
 		parentRec, err := s.loadVideoRecord(ctx, clip.Video)
 		if err != nil {
 			return nil, err
@@ -443,6 +651,12 @@ func (s *Server) fetchMetafile(ctx context.Context, cid string) (*vod.Metafile, 
 	if err := json.Unmarshal(body, &meta); err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			fmt.Sprintf("malformed metafile for cid %s: %v", cid, err))
+	}
+	if meta.ClippingPolicy == "" || !meta.HasSegmentClippingPolicies() {
+		if br, berr := s.playbackStore.Open(ctx, vod.BlobsPrefix+cid+".mp4"); berr == nil {
+			vod.PopulateMetafileFromReader(ctx, br, br.Size(), &meta)
+			_ = br.Close()
+		}
 	}
 	return &meta, nil
 }
@@ -642,7 +856,7 @@ func mediaPlaylist(meta *vod.Metafile, trackID, ownerDID, sid string, c vodCDN, 
 	if !ok {
 		return "", echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
 	}
-	segments, discontinuitySeq := filterSegments(t.Segments, t.Timescale, startMS, endMS)
+	segments, discontinuitySeq := vod.FilterSegments(t.Segments, t.Timescale, startMS, endMS)
 
 	// Signed CDN URLs expire relative to the whole track's duration
 	// (not the clipped window) so every playlist over one VOD gets a
@@ -743,52 +957,6 @@ func composeClipBounds(clipStartMS int64, clipEndMS, queryStartMS, queryEndMS *i
 		startPtr = &effStart
 	}
 	return startPtr, effEnd
-}
-
-// filterSegments returns the subset of segments that overlap
-// [startMS, endMS). Segments are GOP-aligned, so any segment whose
-// time span intersects the requested range is included in full —
-// no sub-segment splitting. Bounds are in the parent video's
-// timeline; clip-record local times must be composed by the caller
-// before they get here.
-// It also returns the discontinuity sequence: the number of discontinuity
-// boundaries at or before the first returned segment (i.e. trimmed off the
-// front), which the caller emits as EXT-X-DISCONTINUITY-SEQUENCE so a clipped
-// playlist's timeline stays correct.
-func filterSegments(segments []vod.MetafileSegment, timescale uint32, startMS, endMS *int64) ([]vod.MetafileSegment, int) {
-	if startMS == nil && endMS == nil {
-		return segments, 0
-	}
-	tsf := float64(timescale)
-	startTicks := int64(0)
-	endTicks := int64(1 << 62)
-	if startMS != nil {
-		startTicks = int64(float64(*startMS) / 1e3 * tsf)
-	}
-	if endMS != nil {
-		endTicks = int64(float64(*endMS) / 1e3 * tsf)
-	}
-
-	out := segments[:0:0]
-	cursor := int64(0)
-	discontinuitySeq := 0
-	started := false
-	for _, seg := range segments {
-		segEnd := cursor + int64(seg.DurationTicks)
-		if segEnd > startTicks && cursor < endTicks {
-			// The first served segment being itself a boundary is reflected in
-			// the discontinuity sequence rather than an inline tag.
-			if !started && seg.Discontinuity {
-				discontinuitySeq++
-			}
-			started = true
-			out = append(out, seg)
-		} else if !started && seg.Discontinuity {
-			discontinuitySeq++
-		}
-		cursor = segEnd
-	}
-	return out, discontinuitySeq
 }
 
 // computeBandwidth derives an approximate average bitrate (bits/s)

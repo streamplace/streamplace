@@ -19,12 +19,12 @@ Record granting moderation permissions to a user for this streamer's content.
 
 **Record Properties:**
 
-| Name             | Type              | Req'd | Description                                                                                                                                                                                | Constraints        |
-| ---------------- | ----------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------ |
-| `moderator`      | `string`          | ✅    | The DID of the user granted moderator permissions.                                                                                                                                         | Format: `did`      |
-| `permissions`    | Array of `string` | ✅    | Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata. |                    |
-| `createdAt`      | `string`          | ✅    | Client-declared timestamp when this moderator was added.                                                                                                                                   | Format: `datetime` |
-| `expirationTime` | `string`          | ❌    | Optional expiration time for this delegation. If set, the delegation is invalid after this time.                                                                                           | Format: `datetime` |
+| Name             | Type              | Req'd | Description                                                                                                                                                                                                                                                       | Constraints        |
+| ---------------- | ----------------- | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| `moderator`      | `string`          | ✅    | The DID of the user granted moderator permissions.                                                                                                                                                                                                                | Format: `did`      |
+| `permissions`    | Array of `string` | ✅    | Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'clip' allows clipping when restricted to moderators and gating clips, 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata. |                    |
+| `createdAt`      | `string`          | ✅    | Client-declared timestamp when this moderator was added.                                                                                                                                                                                                          | Format: `datetime` |
+| `expirationTime` | `string`          | ❌    | Optional expiration time for this delegation. If set, the delegation is invalid after this time.                                                                                                                                                                  | Format: `datetime` |
 
 ---
 
@@ -54,13 +54,14 @@ Record granting moderation permissions to a user for this streamer's content.
               "type": "string",
               "enum": [
                 "ban",
+                "clip",
                 "hide",
                 "livestream.manage",
                 "message.pin",
                 "vod.comment.hide"
               ]
             },
-            "description": "Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata."
+            "description": "Array of permissions granted to this moderator. 'ban' covers blocks/bans (with optional expiration), 'clip' allows clipping when restricted to moderators and gating clips, 'hide' covers message gates, 'livestream.manage' allows updating livestream metadata."
           },
           "createdAt": {
             "type": "string",

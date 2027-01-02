@@ -1,15 +1,18 @@
 package vod
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/config"
 	"stream.place/streamplace/pkg/log"
@@ -66,29 +69,31 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 		recordErr(span, "list_segments", err)
 		return "", err
 	}
-	keys := make([]string, len(segs))
-	var recorded []s3.RecordedSegment
-	for i, s := range segs {
-		keys[i] = s.Key
-		recorded = append(recorded, s.Segments...)
-	}
-	span.SetAttributes(attribute.Int("object_count", len(keys)))
-	log.Log(ctx, "finalizing livestream VOD", "objects", len(keys))
+	span.SetAttributes(attribute.Int("object_count", len(segs)))
+	log.Log(ctx, "finalizing livestream VOD", "objects", len(segs))
 
-	tracks, err := splitRecordings(ctx, store, StagingPrefix+in.UploadID, keys, recorded)
+	sourceTracks, renditionTracks, err := finalizeRecordingGroups(ctx, store, StagingPrefix+in.UploadID, segs)
 	if err != nil {
 		recordErr(span, "split_tracks", err)
 		return "", err
 	}
-	cid := primaryTrack(tracks).CID
-	span.SetAttributes(attribute.String("cid", cid), attribute.Int("track_count", len(tracks)))
+	allTracks := append(slices.Clone(sourceTracks), renditionTracks...)
+	markRenditions(allTracks)
+	if len(sourceTracks) == 0 {
+		sourceTracks = renditionTracks
+		renditionTracks = nil
+	}
+
+	primary := primaryTrack(sourceTracks)
+	cid := primary.CID
+	span.SetAttributes(attribute.String("cid", cid), attribute.Int("track_count", len(sourceTracks)), attribute.Int("rendition_count", len(renditionTracks)))
 
 	if err := runVODStage(ctx, stagePublish, func(ctx context.Context) error {
 		return publishRecords(ctx, publishParams{
 			cli:        cli,
 			state:      state,
 			in:         Input{UploadID: in.UploadID, RepoDID: in.RepoDID},
-			tracks:     tracks,
+			tracks:     sourceTracks,
 			signingKey: in.SigningKey,
 		})
 	}); err != nil {
@@ -96,9 +101,83 @@ func FinalizeLivestreamVOD(ctx context.Context, cli *config.CLI, state *statedb.
 		return "", fmt.Errorf("publish records: %w", err)
 	}
 
+	// Publish station-owned transcoded renditions to the server repo so playback
+	// discovers them as soon as the VOD is published.
+	if len(renditionTracks) > 0 && cli != nil && cli.ServerHost != "" && atproto.ServerRepo != nil {
+		for _, rt := range renditionTracks {
+			if err := PublishOrigin(ctx, cli, rt.CID, rt.Size, trackMimeType); err != nil {
+				log.Warn(ctx, "finalize: failed to publish rendition origin", "cid", rt.CID, "error", err)
+				continue
+			}
+			if state != nil {
+				_ = state.IndexOwnMediaOrigin(ctx, rt.CID, rt.Size, trackMimeType)
+			}
+			rec := BuildDerivedTrackRecord(rt, primary.CID, "", rt.Signer, "")
+			if _, _, err := PublishStationTrack(ctx, cli, state, "", rec); err != nil {
+				log.Warn(ctx, "finalize: failed to publish station rendition track", "cid", rt.CID, "error", err)
+			}
+		}
+	}
+
 	span.SetStatus(codes.Ok, "")
-	log.Log(ctx, "livestream VOD finalized", "cid", cid, "tracks", len(tracks), "objects", len(keys))
+	log.Log(ctx, "livestream VOD finalized", "cid", cid, "tracks", len(sourceTracks), "renditions", len(renditionTracks), "objects", len(segs))
 	return cid, nil
+}
+
+type recordingGroupKey struct {
+	isRendition bool
+	trackID     uint32
+}
+
+// finalizeRecordingGroups concatenates per-track recording objects independently
+// by (isRendition, TrackID), separating source tracks from station-transcoded renditions.
+func finalizeRecordingGroups(ctx context.Context, store blob.Store, staging string, segs []statedb.S3Segment) (sourceTracks, renditionTracks []TrackBlob, err error) {
+	byGroup := map[recordingGroupKey][]statedb.S3Segment{}
+	for _, s := range segs {
+		k := recordingGroupKey{isRendition: s.IsRendition, trackID: s.TrackID}
+		byGroup[k] = append(byGroup[k], s)
+	}
+	keysList := make([]recordingGroupKey, 0, len(byGroup))
+	for k := range byGroup {
+		keysList = append(keysList, k)
+	}
+	slices.SortFunc(keysList, func(a, b recordingGroupKey) int {
+		if a.isRendition != b.isRendition {
+			if !a.isRendition {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.trackID, b.trackID)
+	})
+
+	for _, k := range keysList {
+		group := byGroup[k]
+		keys := make([]string, len(group))
+		var recorded []s3.RecordedSegment
+		for i, s := range group {
+			keys[i] = s.Key
+			recorded = append(recorded, s.Segments...)
+		}
+		prefix := staging
+		if k.isRendition {
+			prefix = fmt.Sprintf("%s-r%d", staging, k.trackID)
+		} else if k.trackID > 0 {
+			prefix = fmt.Sprintf("%s-t%d", staging, k.trackID)
+		}
+		tracks, err := splitRecordings(ctx, store, prefix, keys, recorded)
+		if err != nil {
+			return nil, nil, fmt.Errorf("track group %d: %w", k.trackID, err)
+		}
+		if k.isRendition {
+			renditionTracks = append(renditionTracks, tracks...)
+		} else {
+			sourceTracks = append(sourceTracks, tracks...)
+		}
+	}
+	slices.SortFunc(sourceTracks, func(a, b TrackBlob) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(renditionTracks, func(a, b TrackBlob) int { return cmp.Compare(a.ID, b.ID) })
+	return sourceTracks, renditionTracks, nil
 }
 
 // splitRecordings copies each track of the recorded objects, in order, into a

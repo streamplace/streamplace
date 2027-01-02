@@ -17,6 +17,7 @@ import (
 	"github.com/bluesky-social/indigo/atproto/syntax"
 	"github.com/bluesky-social/indigo/xrpc"
 	glex "github.com/streamplace/glex/runtime"
+	"stream.place/streamplace/pkg/atproto"
 	"stream.place/streamplace/pkg/bdasl"
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/comatproto"
@@ -59,7 +60,7 @@ type LiveTracks struct {
 	did, session string
 
 	mu     sync.Mutex
-	meta   *metafileBuilder // nil when the stored tracks have to be read again
+	metas  map[string]*metafileBuilder // nil when the stored tracks have to be read again
 	tracks map[string]*liveTrack
 }
 
@@ -92,7 +93,7 @@ func (t *LiveTracks) Add(ctx context.Context, objectID string) error {
 	if err != nil {
 		return err
 	}
-	if t.meta == nil || !t.matches(stored) {
+	if t.metas == nil || !t.matches(stored) {
 		// New, or a redaction rewrote what this session had.
 		err = t.reload(ctx, stored)
 	} else {
@@ -102,10 +103,34 @@ func (t *LiveTracks) Add(ctx context.Context, objectID string) error {
 		}
 	}
 	if err != nil {
-		t.meta = nil
+		t.metas = nil
 		return err
 	}
 	return t.publish(ctx, t.did, t.rows())
+}
+
+func (t *LiveTracks) metaKey(obj *statedb.S3Segment) string {
+	if obj == nil || obj.TrackID == 0 {
+		return ""
+	}
+	if obj.IsRendition {
+		return "r" + trackIDString(obj.TrackID)
+	}
+	return trackIDString(obj.TrackID)
+}
+
+func (t *LiveTracks) metaFor(ctx context.Context, obj *statedb.S3Segment) *metafileBuilder {
+	if t.metas == nil {
+		t.metas = map[string]*metafileBuilder{}
+	}
+	key := t.metaKey(obj)
+	if m := t.metas[key]; m != nil {
+		return m
+	}
+	m := newMetafileBuilder(ctx, t.Store)
+	m.trackOffsets = map[string]int64{}
+	t.metas[key] = m
+	return m
 }
 
 func (t *LiveTracks) rows() []*statedb.RecordedTrack {
@@ -133,22 +158,18 @@ func (t *LiveTracks) matches(stored []*statedb.RecordedTrack) bool {
 // reload works the tracks out again from the recording's objects, under the
 // records they already have.
 func (t *LiveTracks) reload(ctx context.Context, stored []*statedb.RecordedTrack) error {
-	t.meta = newMetafileBuilder(ctx, t.Store)
-	t.meta.trackOffsets = map[string]int64{}
+	t.metas = map[string]*metafileBuilder{}
 	t.tracks = map[string]*liveTrack{}
 	old := map[string]*statedb.RecordedTrack{}
+	oldPlaces := map[string]map[int64]uint64{}
 	for _, row := range stored {
 		id := trackIDString(row.TrackID)
 		old[id] = row
-		t.meta.startTimeline(id, row.BaseTicks)
 		places, err := t.places(ctx, row)
 		if err != nil {
 			return err
 		}
-		if t.meta.placed == nil {
-			t.meta.placed = map[string]map[int64]uint64{}
-		}
-		t.meta.placed[id] = places
+		oldPlaces[id] = places
 	}
 	if err := t.State.DeleteRecordedTrackParts(ctx, t.session); err != nil {
 		return err
@@ -157,7 +178,23 @@ func (t *LiveTracks) reload(ctx context.Context, stored []*statedb.RecordedTrack
 	if err != nil {
 		return err
 	}
+	seeded := map[string]bool{}
 	for i := range objs {
+		mb := t.metaFor(ctx, &objs[i])
+		key := t.metaKey(&objs[i])
+		if !seeded[key] {
+			seeded[key] = true
+			for id, row := range old {
+				if objs[i].TrackID != 0 && trackIDString(objs[i].TrackID) != id {
+					continue
+				}
+				mb.startTimeline(id, row.BaseTicks)
+				if mb.placed == nil {
+					mb.placed = map[string]map[int64]uint64{}
+				}
+				mb.placed[id] = oldPlaces[id]
+			}
+		}
 		if err := t.observeAs(ctx, &objs[i], old); err != nil {
 			return err
 		}
@@ -213,23 +250,24 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 	}
 	defer r.Close()
 
+	mb := t.metaFor(ctx, obj)
 	added := map[string][]recordedSegment{}
-	t.meta.trackSegments = map[string][]MetafileSegment{}
-	t.meta.runningOffset, t.meta.wallStart = 0, recordedAt(obj.Segments)
+	mb.trackSegments = map[string][]MetafileSegment{}
+	mb.runningOffset, mb.wallStart = 0, recordedAt(obj.Segments)
 	var off int64
 	err = unwrapEach(ctx, io.NewSectionReader(r, 0, r.Size()), func(ev *muxl.MuxlEvent) error {
 		ids := sortedTrackIDs(ev)
-		if err := t.meta.Observe(ev, ids); err != nil || !isSegmentEvent(ev) {
+		if err := mb.Observe(ev, ids); err != nil || !isSegmentEvent(ev) {
 			return err
 		}
 		for _, id := range ids {
-			lt, err := t.track(id, old)
+			lt, err := t.track(id, obj.IsRendition, old)
 			if err != nil {
 				return err
 			}
 			chunk := ev.Tracks[id]
 			_, _ = lt.hash.Write(chunk)
-			segs := t.meta.trackSegments[id]
+			segs := mb.trackSegments[id]
 			seg := segs[len(segs)-1]
 			lt.ticks += seg.DurationTicks
 			added[id] = append(added[id], recordedSegment{MetafileSegment: seg, ObjectOffset: off})
@@ -241,7 +279,7 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 		return fmt.Errorf("read recording %s: %w", obj.Key, err)
 	}
 
-	meta := t.meta.Finalize("", 0)
+	meta := mb.Finalize("", 0)
 	var parts []statedb.RecordedTrackPart
 	for id, segs := range added {
 		lt := t.tracks[id]
@@ -258,7 +296,7 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 		lt.desc.Blob.DurationMS = ticksMS(lt.ticks, m.Timescale)
 		if lt.row.StartMs == 0 {
 			lt.row.StartMs, lt.row.BaseTicks = first.WallStartMs, first.FirstDecodeTicks
-			if first.StartTicks != nil {
+			if first.StartTicks != nil && first.FirstDecodeTicks >= *first.StartTicks {
 				lt.row.BaseTicks -= *first.StartTicks
 			}
 		}
@@ -280,7 +318,7 @@ func (t *LiveTracks) observeAs(ctx context.Context, obj *statedb.S3Segment, old 
 	return t.State.SaveRecordedTracks(ctx, t.rows(), parts)
 }
 
-func (t *LiveTracks) track(id string, old map[string]*statedb.RecordedTrack) (*liveTrack, error) {
+func (t *LiveTracks) track(id string, isRendition bool, old map[string]*statedb.RecordedTrack) (*liveTrack, error) {
 	if lt := t.tracks[id]; lt != nil {
 		return lt, nil
 	}
@@ -291,8 +329,12 @@ func (t *LiveTracks) track(id string, old map[string]*statedb.RecordedTrack) (*l
 	row := old[id]
 	if row == nil {
 		now := time.Now().UTC()
+		repoAuthority := t.did
+		if isRendition && t.CLI != nil && t.CLI.ServerHost != "" && atproto.ServerRepo != nil {
+			repoAuthority = t.CLI.ServerDID()
+		}
 		row = &statedb.RecordedTrack{
-			URI:     fmt.Sprintf("at://%s/%s/%s", t.did, constants.MUXL_TRACK, spid.TIDClock.Next()),
+			URI:     fmt.Sprintf("at://%s/%s/%s", repoAuthority, constants.MUXL_TRACK, spid.TIDClock.Next()),
 			RepoDID: t.did, Session: t.session, TrackID: n, CreatedAt: now, UpdatedAt: now,
 		}
 	}
@@ -320,35 +362,79 @@ func (r *Recordings) publish(ctx context.Context, did string, rows []*statedb.Re
 	if !stale {
 		return nil
 	}
-	client, err := r.clientFor(ctx, did)
-	if err != nil {
-		return err
-	}
 	markRenditions(blobs)
-	var writes []recordWrite
+	var streamerWrites, stationWrites []recordWrite
+	var streamerIdx, stationIdx []int
 	for i, row := range rows {
-		rec := trackRecord(blobs[i], r.SigningKey(did), row.CreatedAt.Format("2006-01-02T15:04:05.000Z"))
+		isStation := syntax.ATURI(row.URI).Authority().String() != did
+		defaultSigner := ""
+		if !isStation && r.SigningKey != nil {
+			defaultSigner = r.SigningKey(did)
+		}
+		rec := trackRecord(blobs[i], defaultSigner, row.CreatedAt.Format("2006-01-02T15:04:05.000Z"))
+		foundSource := blobs[i].Source == 0
 		for j, src := range blobs {
 			if src.ID == blobs[i].Source {
+				foundSource = true
 				rec.DerivedFrom = []ingdasl.MuxlTrack_DerivedFrom_Elem{{MuxlTrack_TrackSource: &ingdasl.MuxlTrack_TrackSource{Cid: src.CID, Uri: &rows[j].URI}}}
-				rec.Signers = nil
+				if blobs[i].Signer != "" {
+					rec.Signers = []ingdasl.MuxlTrack_Signers_Elem{{MuxlTrack_DidSigner: &ingdasl.MuxlTrack_DidSigner{Did: blobs[i].Signer}}}
+				} else {
+					rec.Signers = nil
+				}
 			}
 		}
-		writes = append(writes, recordWrite{uri: row.URI, rec: rec, exists: row.RecordCID != ""})
+		if isStation && !foundSource {
+			// Wait until the source track is present so derivedFrom has a valid reference.
+			continue
+		}
+		w := recordWrite{uri: row.URI, rec: rec, exists: row.RecordCID != ""}
+		if isStation {
+			stationWrites = append(stationWrites, w)
+			stationIdx = append(stationIdx, i)
+		} else {
+			streamerWrites = append(streamerWrites, w)
+			streamerIdx = append(streamerIdx, i)
+		}
 	}
-	if err := writeRecords(ctx, client, did, writes); err != nil {
-		return fmt.Errorf("write track records: %w", err)
-	}
-	for i, row := range rows {
-		cid, data, err := encodeRecord(writes[i].rec)
+	if len(streamerWrites) > 0 {
+		client, err := r.clientFor(ctx, did)
 		if err != nil {
 			return err
 		}
-		if err := r.host(ctx, rkeyOf(row.URI), blobs[i]); err != nil {
+		if err := writeRecords(ctx, client, did, streamerWrites); err != nil {
+			return fmt.Errorf("write track records: %w", err)
+		}
+		for k, idx := range streamerIdx {
+			row := rows[idx]
+			cid, data, err := encodeRecord(streamerWrites[k].rec)
+			if err != nil {
+				return err
+			}
+			if err := r.host(ctx, rkeyOf(row.URI), blobs[idx]); err != nil {
+				return err
+			}
+			if err := r.State.IndexOwnTrack(ctx, streamerWrites[k].rec, row.URI, cid, data); err != nil {
+				return fmt.Errorf("index track record: %w", err)
+			}
+			row.RecordCID, row.PublishedCID = cid, row.CID
+		}
+	}
+	for k, idx := range stationIdx {
+		row := rows[idx]
+		w := stationWrites[k]
+		if err := atproto.CommitServerRepoRecord(ctx, r.CLI, constants.MUXL_TRACK, rkeyOf(row.URI), w.rec); err != nil {
+			return fmt.Errorf("commit station track record: %w", err)
+		}
+		cid, data, err := encodeRecord(w.rec)
+		if err != nil {
 			return err
 		}
-		if err := r.State.IndexOwnTrack(ctx, writes[i].rec, row.URI, cid, data); err != nil {
-			return fmt.Errorf("index track record: %w", err)
+		if err := r.host(ctx, rkeyOf(row.URI), blobs[idx]); err != nil {
+			return err
+		}
+		if err := r.State.IndexOwnTrack(ctx, w.rec, row.URI, cid, data); err != nil {
+			return fmt.Errorf("index station track record: %w", err)
 		}
 		row.RecordCID, row.PublishedCID = cid, row.CID
 	}
@@ -377,12 +463,19 @@ func (r *Recordings) host(ctx context.Context, rkey string, b TrackBlob) error {
 // unpublish deletes the record of a track that has nothing left in it.
 func (r *Recordings) unpublish(ctx context.Context, row *statedb.RecordedTrack) error {
 	if row.RecordCID != "" {
-		client, err := r.clientFor(ctx, row.RepoDID)
-		if err != nil {
-			return err
-		}
-		if err := deleteRecord(ctx, client, syntax.ATURI(row.URI)); err != nil {
-			return fmt.Errorf("delete track record: %w", err)
+		aturi := syntax.ATURI(row.URI)
+		if aturi.Authority().String() != row.RepoDID && r.CLI != nil && atproto.ServerRepo != nil {
+			if err := atproto.DeleteServerRepoRecord(ctx, r.CLI, constants.MUXL_TRACK, rkeyOf(row.URI)); err != nil {
+				return fmt.Errorf("delete station track record: %w", err)
+			}
+		} else {
+			client, err := r.clientFor(ctx, row.RepoDID)
+			if err != nil {
+				return err
+			}
+			if err := deleteRecord(ctx, client, aturi); err != nil {
+				return fmt.Errorf("delete track record: %w", err)
+			}
 		}
 	}
 	return r.State.DeleteRecordedTrack(ctx, row.URI)

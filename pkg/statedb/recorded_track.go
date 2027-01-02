@@ -177,7 +177,7 @@ func (state *StatefulDB) TagS3SegmentSession(ctx context.Context, id, session st
 // S3SegmentsForSession lists the objects of one recording in order.
 func (state *StatefulDB) S3SegmentsForSession(ctx context.Context, session string) ([]S3Segment, error) {
 	var out []S3Segment
-	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("started_at").Find(&out).Error
+	err := state.DB.WithContext(ctx).Where("session = ?", session).Order("started_at ASC, is_rendition ASC, track_id ASC").Find(&out).Error
 	return out, err
 }
 

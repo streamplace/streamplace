@@ -2,8 +2,11 @@ package director
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"sync"
 	"time"
 
 	"stream.place/streamplace/pkg/access"
@@ -18,6 +21,98 @@ type liveRecorder interface {
 	AddSegment(ctx context.Context, data []byte, start time.Time, livestreamURI string) error
 	Cutover(ctx context.Context) error
 	Close(ctx context.Context) error
+}
+
+type recorderTrackKey struct {
+	trackID     uint32
+	isRendition bool
+}
+
+// perTrackRecorder demuxes canonical MUXL segments by MP4 track ID and writes
+// each track to its own object stream (live-rec/<did>/<trackId>/... for source
+// tracks, live-rec/<did>/r<trackId>/... for transcoded renditions).
+type perTrackRecorder struct {
+	mu        sync.Mutex
+	tracks    map[recorderTrackKey]liveRecorder
+	makeTrack func(trackID uint32, isRendition bool) liveRecorder
+}
+
+func newPerTrackRecorder(makeTrack func(trackID uint32, isRendition bool) liveRecorder) *perTrackRecorder {
+	return &perTrackRecorder{
+		tracks:    map[recorderTrackKey]liveRecorder{},
+		makeTrack: makeTrack,
+	}
+}
+
+func (p *perTrackRecorder) track(tid uint32, isRendition bool) liveRecorder {
+	k := recorderTrackKey{trackID: tid, isRendition: isRendition}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	u := p.tracks[k]
+	if u == nil {
+		u = p.makeTrack(tid, isRendition)
+		p.tracks[k] = u
+	}
+	return u
+}
+
+func (p *perTrackRecorder) AddSegment(ctx context.Context, data []byte, start time.Time, livestreamURI string) error {
+	return p.addTracks(ctx, data, start, livestreamURI, false)
+}
+
+func (p *perTrackRecorder) AddRendition(ctx context.Context, data []byte, start time.Time, livestreamURI string) error {
+	return p.addTracks(ctx, data, start, livestreamURI, true)
+}
+
+func (p *perTrackRecorder) addTracks(ctx context.Context, data []byte, start time.Time, livestreamURI string, isRendition bool) error {
+	chunks, err := media.SplitCanonicalTracks(ctx, data)
+	if err != nil || len(chunks) == 0 {
+		return p.track(0, isRendition).AddSegment(ctx, data, start, livestreamURI)
+	}
+	tids := make([]uint32, 0, len(chunks))
+	for tid := range chunks {
+		tids = append(tids, tid)
+	}
+	slices.Sort(tids)
+	var errs []error
+	for _, tid := range tids {
+		if err := p.track(tid, isRendition).AddSegment(ctx, chunks[tid], start, livestreamURI); err != nil {
+			errs = append(errs, fmt.Errorf("track %d: %w", tid, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *perTrackRecorder) Cutover(ctx context.Context) error {
+	p.mu.Lock()
+	recorders := make([]liveRecorder, 0, len(p.tracks))
+	for _, u := range p.tracks {
+		recorders = append(recorders, u)
+	}
+	p.mu.Unlock()
+	var errs []error
+	for _, u := range recorders {
+		if err := u.Cutover(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *perTrackRecorder) Close(ctx context.Context) error {
+	p.mu.Lock()
+	recorders := make([]liveRecorder, 0, len(p.tracks))
+	for _, u := range p.tracks {
+		recorders = append(recorders, u)
+	}
+	p.mu.Unlock()
+	var errs []error
+	for _, u := range recorders {
+		if err := u.Close(ctx); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // recordingMode is why a stretch of a stream is recorded. An object has one.
@@ -69,14 +164,21 @@ func (ss *StreamSession) startS3Upload(ctx context.Context, repoDID string) erro
 		return errRoleDeclined
 	}
 	// live-rec/ namespaces the in-progress livestream recordings away from the
-	// finalized VOD blobs (blobs/) and anything else in the bucket.
-	keyPrefix := liveRecPrefix + repoDID + "/"
-	var u liveRecorder
-	if ss.cli.S3Configured() {
-		u = s3.NewS3Uploader(ss.cli.S3Config(), repoDID, keyPrefix, s3.DefaultCutoverEvery, sessionRecorder{ss})
-	} else {
-		u = newStoreRecorder(ss.vodStore, repoDID, keyPrefix, sessionRecorder{ss})
-	}
+	// finalized VOD blobs (blobs/) and anything else in the bucket, with one
+	// object stream per track ID.
+	u := newPerTrackRecorder(func(trackID uint32, isRendition bool) liveRecorder {
+		keyPrefix := liveRecPrefix + repoDID + "/"
+		if isRendition {
+			keyPrefix = fmt.Sprintf("%s%s/r%d/", liveRecPrefix, repoDID, trackID)
+		} else if trackID > 0 {
+			keyPrefix = fmt.Sprintf("%s%s/%d/", liveRecPrefix, repoDID, trackID)
+		}
+		rec := sessionRecorder{ss: ss, trackID: trackID, isRendition: isRendition}
+		if ss.cli.S3Configured() {
+			return s3.NewS3Uploader(ss.cli.S3Config(), repoDID, keyPrefix, s3.DefaultCutoverEvery, rec)
+		}
+		return newStoreRecorder(ss.vodStore, repoDID, keyPrefix, rec)
+	})
 	// The object being uploaded can't be read back until it completes, so
 	// hold the stream's segments in memory that long for clips to draw on.
 	ss.mm.RetainSegments(repoDID, s3.MaxOpenObjectAge)
@@ -143,6 +245,26 @@ func (ss *StreamSession) s3Upload(ctx context.Context, notif *media.NewSegmentNo
 	})
 }
 
+// s3UploadRendition records transcoded video rendition tracks into their own
+// per-track recording objects without blocking source segment recording.
+func (ss *StreamSession) s3UploadRendition(ctx context.Context, addendum []byte, notif *media.NewSegmentNotification) {
+	if len(addendum) == 0 || notif == nil {
+		return
+	}
+	uri := ss.recordingLivestreamURI(ctx, notif)
+	start := notif.Segment.StartTime
+	data := append([]byte(nil), addendum...)
+	ss.s3InOrder(ctx, nil, func(ctx context.Context, u liveRecorder, _ []byte) error {
+		if ss.recording.Load() == nil {
+			return nil
+		}
+		if pt, ok := u.(*perTrackRecorder); ok {
+			return pt.AddRendition(ctx, data, start, uri)
+		}
+		return u.AddSegment(ctx, data, start, uri)
+	})
+}
+
 // recordingMode reads what to record a segment for from its own policy, and
 // from the streamer's settings on this node.
 func (ss *StreamSession) recordingMode(ctx context.Context, notif *media.NewSegmentNotification) recordingMode {
@@ -192,11 +314,15 @@ type sessionRecording struct {
 
 // sessionRecorder indexes recording objects, and hands completed ones to the
 // tracks they extend.
-type sessionRecorder struct{ ss *StreamSession }
+type sessionRecorder struct {
+	ss          *StreamSession
+	trackID     uint32
+	isRendition bool
+}
 
 func (r sessionRecorder) RecordStart(ctx context.Context, userDID, bucket, key, livestreamURI string, started time.Time) (string, error) {
 	rec := r.ss.recording.Load()
-	return r.ss.statefulDB.RecordStartWithMode(ctx, userDID, bucket, key, livestreamURI, started, rec != nil && !rec.vod)
+	return r.ss.statefulDB.RecordStartForTrack(ctx, userDID, bucket, key, livestreamURI, started, rec != nil && !rec.vod, r.trackID, r.isRendition)
 }
 
 func (r sessionRecorder) RecordComplete(ctx context.Context, id string, parts int32, size int64, segments []s3.RecordedSegment) error {

@@ -185,6 +185,7 @@ type CLI struct {
 	AccessPolicy               map[string]string
 	Syndicate                  []string
 	TrustedTranscoders         []string
+	PullDerivedTracks          bool
 	PlayerTelemetry            bool
 	Ingests                    *placestream.IngestGetIngestUrls_Output
 	S3Endpoint                 string
@@ -1276,6 +1277,13 @@ func (cli *CLI) NewCommand(name string) *urfavecli.Command {
 					return nil
 				},
 				Sources: urfavecli.EnvVars("SP_TRUSTED_TRANSCODERS"),
+			},
+			&urfavecli.BoolFlag{
+				Name:        "pull-derived-tracks",
+				Usage:       "lazily pull and verify trusted third-party derived tracks into this node's playback store",
+				Value:       true,
+				Destination: &cli.PullDerivedTracks,
+				Sources:     urfavecli.EnvVars("SP_PULL_DERIVED_TRACKS"),
 			},
 			&urfavecli.BoolFlag{
 				Name:        "disable-syndication",

@@ -1041,11 +1041,12 @@ func (ss *StreamSession) Transcode(ctx context.Context, spseg *placestream.Segme
 		return nil
 	}
 	if addendum != nil {
-		// Into the live window (HLS variants), and to the peers pulling
-		// this stream (see subscribeSegments). Only the websocket
-		// replicator carries rendition addenda; a peer syndicating over
-		// Iroh receives the source track alone and no renditions.
+		// Into the live window (HLS variants), to live recording per-track streams,
+		// and to peers pulling this stream (see subscribeSegments).
 		ss.mm.FeedLiveRenditions(context.WithoutCancel(ctx), spseg.Creator, addendum, notif.Metadata.StartTime.Time(), notif.Metadata.Published)
+		if notif.Metadata.Published {
+			ss.s3UploadRendition(ctx, addendum, notif)
+		}
 		ss.bus.PublishSegment(ctx, spseg.Creator, media.RenditionsChannel, &bus.Seg{
 			Muxl:      addendum,
 			Published: notif.Metadata.Published,

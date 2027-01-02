@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/atcrypto"
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -563,23 +562,95 @@ func verifySegments(ctx context.Context, buf []byte) ([]segmentValidation, error
 	return doc.Segments, nil
 }
 
+// VerifiedSegment is the verified C2PA result for one canonical track segment,
+// without requiring full livestream metadata assertions like dc:title.
+type VerifiedSegment struct {
+	TrackID            uint32
+	SigningKey         string
+	Creator            string
+	TrustedTranscoders []string
+	Manifest           *c2patypes.Manifest
+}
+
+// VerifySegmentC2PA cryptographically verifies every canonical segment in buf
+// and returns each segment's signing key, optional dc:creator, and manifest.
+func VerifySegmentC2PA(ctx context.Context, buf []byte) ([]VerifiedSegment, error) {
+	segments, err := verifySegments(ctx, buf)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]VerifiedSegment, 0, len(segments))
+	for i := range segments {
+		seg := &segments[i]
+		pub, err := signers.ParseES256KCert([]byte(seg.Cert))
+		if err != nil {
+			return nil, fmt.Errorf("track %d: %w", seg.TrackID, err)
+		}
+		vs := VerifiedSegment{
+			TrackID:    seg.TrackID,
+			SigningKey: pub.DIDKey(),
+			Manifest:   &seg.Manifest,
+		}
+		if rights := extractContentRights(&seg.Manifest); rights != nil && rights.Creator != nil {
+			vs.Creator = *rights.Creator
+		}
+		if cfg := extractMetadataConfiguration(&seg.Manifest); cfg != nil && cfg.DistributionPolicy != nil {
+			vs.TrustedTranscoders = cfg.DistributionPolicy.TrustedTranscoders
+		}
+		out = append(out, vs)
+	}
+	return out, nil
+}
+
 // ErrUntrustedTranscoder reports a rendition signed by a transcoder this node
 // does not trust.
 var ErrUntrustedTranscoder = errors.New("untrusted transcoder")
 
+// TranscodeTrust returns this node's transcoder trust evaluator.
+func (mm *MediaManager) TranscodeTrust() TranscodeTrust {
+	return &DefaultTranscodeTrust{
+		CLI:          mm.cli,
+		Model:        mm.model,
+		ATSync:       mm.atsync,
+		OwnSignerKey: mm.OwnTranscodeSignerKey,
+	}
+}
+
+// OwnTranscodeSignerKey returns the did:key this node uses to sign its own transcodes.
+func (mm *MediaManager) OwnTranscodeSignerKey() (string, error) {
+	cert, _, err := mm.transcodeSigner()
+	if err != nil {
+		return "", err
+	}
+	pub, err := signers.ParseES256KCert(cert)
+	if err != nil {
+		return "", fmt.Errorf("own station key: %w", err)
+	}
+	return pub.DIDKey(), nil
+}
+
 // ValidateReplicatedRenditions checks that every track in a rendition addendum
-// was signed by a transcoder this node trusts.
+// was signed by a transcoder this node or the streamer trusts.
 func (mm *MediaManager) ValidateReplicatedRenditions(ctx context.Context, addendum []byte, streamer string) error {
 	segments, err := verifySegments(ctx, addendum)
 	if err != nil {
 		return err
 	}
+	var sourceTrusted []string
+	if mm.model != nil && streamer != "" {
+		if cfgRow, err := mm.model.GetMetadataConfiguration(ctx, streamer); err == nil && cfgRow != nil {
+			if cfg, err := cfgRow.ToStreamplaceMetadataConfiguration(); err == nil && cfg.DistributionPolicy != nil {
+				sourceTrusted = cfg.DistributionPolicy.TrustedTranscoders
+			}
+		}
+	}
+	tc := TrustContext{SourceDID: streamer, SourceTrustedDIDs: sourceTrusted}
 	for _, seg := range segments {
 		pub, err := signers.ParseES256KCert([]byte(seg.Cert))
 		if err != nil {
 			return fmt.Errorf("rendition track %d: %w", seg.TrackID, err)
 		}
-		if err := mm.trustTranscoder(ctx, pub.DIDKey(), streamer); err != nil {
+		if err := mm.trustTranscoder(ctx, pub.DIDKey(), tc); err != nil {
 			return fmt.Errorf("rendition track %d: %w", seg.TrackID, err)
 		}
 	}
@@ -589,69 +660,22 @@ func (mm *MediaManager) ValidateReplicatedRenditions(ctx context.Context, addend
 // trustSegmentTracks refuses a segment carrying a track neither signed by the
 // streamer nor a transcode from a trusted transcoder.
 func (mm *MediaManager) trustSegmentTracks(ctx context.Context, valid *ValidationResult, streamer string) error {
+	var sourceTrusted []string
+	if valid.Meta != nil && valid.Meta.DistributionPolicy != nil {
+		sourceTrusted = valid.Meta.DistributionPolicy.TrustedTranscoders
+	}
+	tc := TrustContext{SourceDID: streamer, SourceTrustedDIDs: sourceTrusted}
 	for _, key := range valid.TrackSigners[1:] {
 		if key == valid.Pub.DIDKey() {
 			continue
 		}
-		if err := mm.trustTranscoder(ctx, key, streamer); err != nil {
+		if err := mm.trustTranscoder(ctx, key, tc); err != nil {
 			return fmt.Errorf("segment track: %w", err)
 		}
 	}
 	return nil
 }
 
-// trustTranscoder reports whether key may transcode streamer's stream: the
-// streamer, this node's station, or one of --trusted-transcoders.
-func (mm *MediaManager) trustTranscoder(ctx context.Context, key, streamer string) error {
-	// This node's own station: the key it signs its own transcodes with.
-	if cert, _, err := mm.transcodeSigner(); err == nil {
-		pub, err := signers.ParseES256KCert(cert)
-		if err != nil {
-			return fmt.Errorf("own station key: %w", err)
-		}
-		if pub.DIDKey() == key {
-			return nil
-		}
-	}
-	// The streamer, one of whose signing keys signs its source segments.
-	if mm.model != nil && !strings.HasPrefix(streamer, constants.DID_KEY_PREFIX) {
-		if mm.atsync != nil {
-			if _, err := mm.atsync.SyncBlueskyRepoCached(ctx, streamer); err != nil {
-				return err
-			}
-		}
-		signingKey, err := mm.model.GetSigningKey(ctx, key, streamer)
-		if err != nil {
-			return err
-		}
-		if signingKey != nil {
-			return nil
-		}
-	}
-	var unresolved []string
-	for _, trusted := range mm.cli.TrustedTranscoders {
-		if strings.HasPrefix(trusted, constants.DID_KEY_PREFIX) {
-			if trusted == key {
-				return nil
-			}
-			continue
-		}
-		if mm.atsync == nil {
-			continue
-		}
-		ident, err := mm.atsync.IdentityDirectory().LookupDID(ctx, syntax.DID(trusted))
-		if err == nil {
-			var pub atcrypto.PublicKey
-			if pub, err = ident.PublicKey(); err == nil && pub.DIDKey() == key {
-				return nil
-			}
-		}
-		if err != nil {
-			unresolved = append(unresolved, fmt.Sprintf("%s (%s)", trusted, err))
-		}
-	}
-	if len(unresolved) > 0 {
-		return fmt.Errorf("%w: signed by %s, trusted neither by %s nor by this node, whose trusted transcoders %s could not be resolved", ErrUntrustedTranscoder, key, streamer, strings.Join(unresolved, ", "))
-	}
-	return fmt.Errorf("%w: signed by %s, a transcoder trusted neither by %s nor by this node", ErrUntrustedTranscoder, key, streamer)
+func (mm *MediaManager) trustTranscoder(ctx context.Context, key string, tc TrustContext) error {
+	return mm.TranscodeTrust().VerifyKey(ctx, key, tc)
 }

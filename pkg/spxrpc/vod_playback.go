@@ -105,21 +105,33 @@ func (s *Server) resolvePlayback(c echo.Context, aturi syntax.ATURI, redirect bo
 	return &videoPlayback{uri: uri, did: did, session: session, resolved: resolved, meta: meta, queryStart: start, queryEnd: end, start: effectiveStart, end: effectiveEnd}, nil
 }
 
-// resolvePlayable finds the media of did's video at uri, and refuses media that
-// can't be shown there.
+// resolvePlayable finds the media of did's video at uri, refuses media that
+// can't be shown there, and merges any locally available trusted derived tracks.
 func (s *Server) resolvePlayable(ctx context.Context, uri, did string) (*resolvedVideo, *vod.Metafile, error) {
 	resolved, err := s.resolveVideoBlobs(ctx, uri)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := s.gateVideoBlob(ctx, resolved.blobs...); err != nil {
+	if err := s.gateVideoBlobFor(ctx, did, resolved.blobs...); err != nil {
 		return nil, nil, err
 	}
 	meta, err := s.cachedMetafile(ctx, resolved.blobs)
 	if err != nil {
 		return nil, nil, err
 	}
-	return resolved, meta, s.gateClipPolicy(ctx, uri, did, resolved, meta)
+	if err := s.gateClipPolicy(ctx, uri, did, resolved, meta); err != nil {
+		return nil, nil, err
+	}
+	if derived := s.discoverDerivedBlobs(ctx, did, resolved, meta); len(derived) > 0 {
+		allBlobs := make([]string, 0, len(resolved.blobs)+len(derived))
+		allBlobs = append(allBlobs, resolved.blobs...)
+		allBlobs = append(allBlobs, derived...)
+		if merged, err := s.cachedMetafile(ctx, allBlobs); err == nil {
+			resolved.blobs = allBlobs
+			meta = merged
+		}
+	}
+	return resolved, meta, nil
 }
 
 // hasSegments reports whether there is anything to play in [startMS, endMS). The

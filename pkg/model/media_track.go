@@ -37,6 +37,20 @@ type MediaTrack struct {
 	IndexedAt time.Time `gorm:"column:indexed_at"`
 }
 
+// MediaTrackSource maps a derived ing.dasl.muxl.track to each source track or
+// repo blob referenced in its derivedFrom array for O(1) discovery across repos.
+type MediaTrackSource struct {
+	TrackURI  string `gorm:"primaryKey;column:track_uri"`
+	SourceCID string `gorm:"primaryKey;column:source_cid;index:idx_mts_source_cid"`
+	SourceURI string `gorm:"column:source_uri;index:idx_mts_source_uri"`
+	RepoDID   string `gorm:"column:repo_did;index:idx_mts_repo_did"`
+	Role      string `gorm:"column:role"`
+	MediaType string `gorm:"column:media_type"`
+	Codec     string `gorm:"column:codec"`
+	Width     int64  `gorm:"column:width"`
+	Height    int64  `gorm:"column:height"`
+}
+
 // ToRecord decodes the stored CBOR into a *ingdasl.MuxlTrack or a
 // *placestream.MediaTrack.
 func (t *MediaTrack) ToRecord() (glex.Record, error) {
@@ -158,6 +172,65 @@ func (m *DBModel) UpsertMediaTrack(ctx context.Context, rec placestream.MediaTra
 	return m.DB.WithContext(ctx).Save(t).Error
 }
 
+func muxlTrackSources(rec ingdasl.MuxlTrack, trackURI, repoDID string) []MediaTrackSource {
+	if len(rec.DerivedFrom) == 0 {
+		return nil
+	}
+	var role, mediaType, codec string
+	var width, height int64
+	if rec.Role != nil {
+		role = *rec.Role
+	}
+	switch {
+	case rec.Media.MuxlTrack_Video != nil:
+		mediaType = "video"
+		codec = rec.Media.MuxlTrack_Video.Codec
+		width = rec.Media.MuxlTrack_Video.CodedWidth
+		height = rec.Media.MuxlTrack_Video.CodedHeight
+	case rec.Media.MuxlTrack_Audio != nil:
+		mediaType = "audio"
+		codec = rec.Media.MuxlTrack_Audio.Codec
+	case rec.Media.MuxlTrack_Text != nil:
+		mediaType = "text"
+		codec = rec.Media.MuxlTrack_Text.Codec
+	}
+	seen := make(map[string]struct{}, len(rec.DerivedFrom))
+	out := make([]MediaTrackSource, 0, len(rec.DerivedFrom))
+	for _, d := range rec.DerivedFrom {
+		var srcCID, srcURI string
+		switch {
+		case d.MuxlTrack_TrackSource != nil:
+			srcCID = d.MuxlTrack_TrackSource.Cid
+			if d.MuxlTrack_TrackSource.Uri != nil {
+				srcURI = *d.MuxlTrack_TrackSource.Uri
+			}
+		case d.MuxlTrack_BlobSource != nil:
+			srcCID = d.MuxlTrack_BlobSource.Blob.Ref.String()
+		default:
+			continue
+		}
+		if srcCID == "" {
+			continue
+		}
+		if _, dup := seen[srcCID]; dup {
+			continue
+		}
+		seen[srcCID] = struct{}{}
+		out = append(out, MediaTrackSource{
+			TrackURI:  trackURI,
+			SourceCID: srcCID,
+			SourceURI: srcURI,
+			RepoDID:   repoDID,
+			Role:      role,
+			MediaType: mediaType,
+			Codec:     codec,
+			Width:     width,
+			Height:    height,
+		})
+	}
+	return out
+}
+
 // UpsertMuxlTrack indexes a record as it was signed: cid and data are the
 // record's own, since re-encoding it would lose fields added to the lexicon
 // after this node was built.
@@ -179,11 +252,98 @@ func (m *DBModel) UpsertMuxlTrack(ctx context.Context, rec ingdasl.MuxlTrack, at
 	if rb := muxlTrackRepoBlob(rec); rb != nil {
 		t.RepoBlob = rb.Ref.String()
 	}
-	return m.DB.WithContext(ctx).Save(t).Error
+	sources := muxlTrackSources(rec, t.URI, t.RepoDID)
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(t).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("track_uri = ?", t.URI).Delete(&MediaTrackSource{}).Error; err != nil {
+			return err
+		}
+		if len(sources) > 0 {
+			if err := tx.Create(&sources).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (m *DBModel) DeleteMediaTrack(ctx context.Context, uri string) error {
-	return m.DB.WithContext(ctx).Where("uri = ?", uri).Delete(&MediaTrack{}).Error
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("track_uri = ?", uri).Delete(&MediaTrackSource{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("uri = ?", uri).Delete(&MediaTrack{}).Error
+	})
+}
+
+// GetDerivedTracks returns indexed ing.dasl.muxl.track records whose
+// derivedFrom references any of sourceCIDs or sourceURIs with the given role
+// ("" for alternate encodings/transcodes), newest first.
+func (m *DBModel) GetDerivedTracks(ctx context.Context, sourceCIDs, sourceURIs []string, role string) ([]*MediaTrack, error) {
+	if len(sourceCIDs) == 0 && len(sourceURIs) == 0 {
+		return nil, nil
+	}
+	q := m.DB.WithContext(ctx).Model(&MediaTrackSource{}).Where("role = ?", role)
+	switch {
+	case len(sourceCIDs) > 0 && len(sourceURIs) > 0:
+		q = q.Where("source_cid IN ? OR source_uri IN ?", sourceCIDs, sourceURIs)
+	case len(sourceCIDs) > 0:
+		q = q.Where("source_cid IN ?", sourceCIDs)
+	default:
+		q = q.Where("source_uri IN ?", sourceURIs)
+	}
+	var uris []string
+	if err := q.Distinct("track_uri").Pluck("track_uri", &uris).Error; err != nil {
+		return nil, fmt.Errorf("list derived track uris: %w", err)
+	}
+	if len(uris) == 0 {
+		return nil, nil
+	}
+	var out []*MediaTrack
+	if err := m.DB.WithContext(ctx).
+		Where("uri IN ?", uris).
+		Order("indexed_at DESC, uri ASC").
+		Find(&out).Error; err != nil {
+		return nil, fmt.Errorf("load derived tracks: %w", err)
+	}
+	return out, nil
+}
+
+// backfillMediaTrackSources populates media_track_sources for existing
+// ing.dasl.muxl.track rows on upgrades without requiring an index rebuild.
+func backfillMediaTrackSources(ctx context.Context, m *DBModel) error {
+	var existing int64
+	if err := m.DB.WithContext(ctx).Model(&MediaTrackSource{}).Limit(1).Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return nil
+	}
+	var tracks []MediaTrack
+	if err := m.DB.WithContext(ctx).Find(&tracks).Error; err != nil {
+		return err
+	}
+	if len(tracks) == 0 {
+		return nil
+	}
+	var batch []MediaTrackSource
+	for i := range tracks {
+		rec, err := tracks[i].ToRecord()
+		if err != nil {
+			continue
+		}
+		mt, ok := rec.(*ingdasl.MuxlTrack)
+		if !ok {
+			continue
+		}
+		batch = append(batch, muxlTrackSources(*mt, tracks[i].URI, tracks[i].RepoDID)...)
+	}
+	if len(batch) == 0 {
+		return nil
+	}
+	return m.DB.WithContext(ctx).CreateInBatches(&batch, 200).Error
 }
 
 func (m *DBModel) GetMediaTrackByURI(ctx context.Context, uri string) (*MediaTrack, error) {

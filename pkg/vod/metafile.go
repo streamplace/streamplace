@@ -47,6 +47,9 @@ type Metafile struct {
 	// manifests name. The key's owner still has to be checked before trusting them.
 	SourceDID        string `json:"sourceDid,omitempty"`
 	SourceSigningKey string `json:"sourceSigningKey,omitempty"`
+	// TrustedTranscoders caches per-streamer trusted transcoder DIDs from the
+	// S2PA-burned distributionPolicy so holders can evaluate trust offline.
+	TrustedTranscoders []string `json:"trustedTranscoders,omitempty"`
 	// Recording is set on the metafile of a track whose recording isn't finished:
 	// its bytes can only be read through this node.
 	Recording bool `json:"recording,omitempty"`
@@ -91,6 +94,8 @@ type MetafileTrack struct {
 	// Group is the track's alternateGroup: the lowest is the full mix,
 	// higher ones are stems (absent on older metafiles: all one group).
 	Group uint32 `json:"group,omitempty"`
+	// SignerKey is the did:key that S2PA-signed this track's segments, if known.
+	SignerKey string `json:"signerKey,omitempty"`
 }
 
 // MetafileSegment is one GOP-sized byte range within the blob.
@@ -189,11 +194,13 @@ type metafileBuilder struct {
 
 	// clocks follow each track's decode time, to flag discontinuities and place
 	// segments on the original timeline.
-	clocks        map[string]*trackClock
-	summaryPolicy string
-	sourceDID     string
-	sourceKey     string
-	textConfigs   map[string]muxl.TextTrack
+	clocks             map[string]*trackClock
+	summaryPolicy      string
+	sourceDID          string
+	sourceKey          string
+	trustedTranscoders []string
+	trackSigners       map[string]string
+	textConfigs        map[string]muxl.TextTrack
 	// end is how far along the original timeline the segments are, by the
 	// reference track, whose timescale was referenceScale.
 	end            time.Duration
@@ -210,6 +217,7 @@ func newMetafileBuilder(ctx context.Context, store blob.Store) *metafileBuilder 
 		latestInits:   map[string]string{},
 		trackSegments: map[string][]MetafileSegment{},
 		clocks:        map[string]*trackClock{},
+		trackSigners:  map[string]string{},
 		textConfigs:   map[string]muxl.TextTrack{},
 	}
 }
@@ -374,8 +382,17 @@ func (b *metafileBuilder) Observe(ev *muxl.MuxlEvent, ids []string) error {
 		}
 		segPolicy := ""
 		for _, tid := range ids {
-			if b.sourceDID == "" {
-				b.sourceDID, b.sourceKey = segmentSource(b.ctx, ev.Tracks[tid])
+			if b.sourceDID == "" || b.trackSigners[tid] == "" {
+				did, key, trusted := segmentProvenance(b.ctx, ev.Tracks[tid])
+				if b.sourceDID == "" && did != "" {
+					b.sourceDID, b.sourceKey = did, key
+				}
+				if len(b.trustedTranscoders) == 0 && len(trusted) > 0 {
+					b.trustedTranscoders = trusted
+				}
+				if b.trackSigners[tid] == "" && key != "" {
+					b.trackSigners[tid] = key
+				}
 			}
 			if segPolicy == "" {
 				segPolicy = media.ExtractSegmentClippingPolicy(b.ctx, ev.Tracks[tid])
@@ -443,11 +460,12 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 	tracks := map[string]MetafileTrack{}
 	for tid, segments := range b.trackSegments {
 		track := MetafileTrack{
-			Type:     "unknown",
-			InitCID:  b.trackInitCIDs[tid],
-			BlobCID:  cid,
-			BlobSize: size,
-			Segments: segments,
+			Type:      "unknown",
+			InitCID:   b.trackInitCIDs[tid],
+			BlobCID:   cid,
+			BlobSize:  size,
+			Segments:  segments,
+			SignerKey: b.trackSigners[tid],
 		}
 		// Look up the per-track config in the catalog. Track keys are
 		// stringified u32; the catalog stores them in CMAF Container
@@ -515,11 +533,13 @@ func (b *metafileBuilder) Finalize(cid string, size int64) *Metafile {
 		tracks[tid] = track
 	}
 	return &Metafile{
-		BlobCID:        cid,
-		BlobSize:       size,
-		Tracks:         tracks,
-		ClippingPolicy: b.summaryPolicy,
-		SourceDID:      b.sourceDID, SourceSigningKey: b.sourceKey,
+		BlobCID:            cid,
+		BlobSize:           size,
+		Tracks:             tracks,
+		ClippingPolicy:     b.summaryPolicy,
+		SourceDID:          b.sourceDID,
+		SourceSigningKey:   b.sourceKey,
+		TrustedTranscoders: b.trustedTranscoders,
 	}
 }
 
@@ -547,6 +567,9 @@ func MergeMetafiles(metas []*Metafile) *Metafile {
 		out.Recording = out.Recording || m.Recording
 		if out.SourceDID == "" {
 			out.SourceDID, out.SourceSigningKey = m.SourceDID, m.SourceSigningKey
+		}
+		if len(out.TrustedTranscoders) == 0 && len(m.TrustedTranscoders) > 0 {
+			out.TrustedTranscoders = m.TrustedTranscoders
 		}
 		if m.ClippingPolicy != "" {
 			out.ClippingPolicy = RestrictiveClippingPolicy(out.ClippingPolicy, m.ClippingPolicy)

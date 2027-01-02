@@ -513,6 +513,7 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		AllowGenAiTraining: metadataConfig.DistributionPolicy.AllowGenAiTraining,
 		DVREnabled:         metadataConfig.DistributionPolicy.DvrEnabled,
 		DVRWindowSeconds:   metadataConfig.DistributionPolicy.DvrWindowSeconds,
+		TrustedTranscoders: metadataConfig.DistributionPolicy.TrustedTranscoders,
 	}
 	if cp := metadataConfig.DistributionPolicy.ClippingPolicy; cp != nil && IsValidClippingPolicy(*cp) {
 		v := *cp
@@ -525,7 +526,7 @@ func extractDistributionPolicy(mani *c2patypes.Manifest, segmentStart aqtime.AQT
 		policy.DeleteAfterSeconds = &deleteAfterSeconds
 	}
 
-	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil && policy.DVREnabled == nil && policy.DVRWindowSeconds == nil {
+	if policy.DeleteAfterSeconds == nil && policy.AllowGenAiTraining == nil && policy.ClippingPolicy == nil && policy.DVREnabled == nil && policy.DVRWindowSeconds == nil && len(policy.TrustedTranscoders) == 0 {
 		return nil
 	}
 
@@ -587,6 +588,35 @@ func ExtractTrackChunk(ctx context.Context, rawSeg []byte, trackID string) ([]by
 	for _, ev := range events {
 		if (ev.Type == "segment" || ev.Type == "signed-segment") && len(ev.Tracks[trackID]) > 0 {
 			out = append(out, ev.Tracks[trackID]...)
+		}
+	}
+	return out, nil
+}
+
+// SplitCanonicalTracks unwraps a bare canonical MUXL segment into per-track
+// canonical chunks keyed by numeric MP4 track ID.
+func SplitCanonicalTracks(ctx context.Context, rawSeg []byte) (map[uint32][]byte, error) {
+	events, err := unwrapMuxlEvents(ctx, rawSeg)
+	if err != nil {
+		return nil, err
+	}
+	var out map[uint32][]byte
+	for _, ev := range events {
+		if ev.Type != "segment" && ev.Type != "signed-segment" {
+			continue
+		}
+		for tidStr, chunk := range ev.Tracks {
+			if len(chunk) == 0 {
+				continue
+			}
+			tid, err := strconv.ParseUint(tidStr, 10, 32)
+			if err != nil {
+				continue
+			}
+			if out == nil {
+				out = make(map[uint32][]byte, len(ev.Tracks))
+			}
+			out[uint32(tid)] = append(out[uint32(tid)], chunk...)
 		}
 	}
 	return out, nil

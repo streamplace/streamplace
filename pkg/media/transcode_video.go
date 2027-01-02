@@ -58,16 +58,16 @@ type RenditionInput struct {
 	MP4  []byte
 }
 
-// renditionTrackBase + the rendition's index in the ladder is its track id.
+// RenditionTrackBase + the rendition's index in the ladder is its track id.
 // Fixed, not "next free", so a rendition keeps one id for the life of a
 // stream whatever the source segment's own track set does (the audio
 // completion adds a track), and the live window sees one continuous track
 // per rendition.
-const renditionTrackBase = 100
+const RenditionTrackBase = 100
 
 // RenditionTrackID is the track id rendition number i (in ladder order) is
 // minted under.
-func RenditionTrackID(i int) uint32 { return renditionTrackBase + uint32(i) }
+func RenditionTrackID(i int) uint32 { return RenditionTrackBase + uint32(i) }
 
 // MintVideoRenditions signs the transcoded renditions of srcSeg (a bare
 // canonical segment, as distributed) into one addendum of canonical video

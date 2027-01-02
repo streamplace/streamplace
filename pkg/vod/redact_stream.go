@@ -1,6 +1,7 @@
 package vod
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -156,7 +157,13 @@ func (c *streamCut) object(ctx context.Context, obj *statedb.S3Segment) error {
 		return nil
 	}
 
-	key := fmt.Sprintf("live-rec/%s/%s-redacted-%s.m4s", c.r.DID, time.Now().UTC().Format("2006-01-02T15-04-05"), uuid.NewString()[:8])
+	prefix := fmt.Sprintf("live-rec/%s/", c.r.DID)
+	if obj.IsRendition {
+		prefix = fmt.Sprintf("live-rec/%s/r%d/", c.r.DID, obj.TrackID)
+	} else if obj.TrackID > 0 {
+		prefix = fmt.Sprintf("live-rec/%s/%d/", c.r.DID, obj.TrackID)
+	}
+	key := fmt.Sprintf("%s%s-redacted-%s.m4s", prefix, time.Now().UTC().Format("2006-01-02T15-04-05"), uuid.NewString()[:8])
 	w, err := store.NewWriter(ctx, key, "video/iso.segment")
 	if err != nil {
 		return err
@@ -164,6 +171,7 @@ func (c *streamCut) object(ctx context.Context, obj *statedb.S3Segment) error {
 	defer w.Close()
 	var kept []s3.RecordedSegment
 	var size int64
+	changed := false
 	off = 0
 	for i, seg := range obj.Segments {
 		data, err := read(off, seg.Size)
@@ -172,11 +180,16 @@ func (c *streamCut) object(ctx context.Context, obj *statedb.S3Segment) error {
 		}
 		off += seg.Size
 		if hits[i] {
+			orig := data
 			if data, err = c.redact(ctx, seg.StartMs, data); err != nil {
 				return err
 			}
+			if !bytes.Equal(orig, data) {
+				changed = true
+			}
 		}
 		if len(data) == 0 {
+			changed = true
 			continue
 		}
 		if _, err := w.Write(data); err != nil {
@@ -184,6 +197,9 @@ func (c *streamCut) object(ctx context.Context, obj *statedb.S3Segment) error {
 		}
 		size += int64(len(data))
 		kept = append(kept, s3.RecordedSegment{StartMs: seg.StartMs, Size: int64(len(data))})
+	}
+	if !changed {
+		return nil
 	}
 	if len(kept) == 0 {
 		if err := deleteObject(ctx, store, obj.Key); err != nil {

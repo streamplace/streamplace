@@ -79,7 +79,7 @@ func TestRecordingFollowsTheSegmentsPolicy(t *testing.T) {
 		recordings: &vod.Recordings{CLI: cli, State: state, Store: store, SigningKey: func(string) string { return "" }},
 	}
 	close(ss.started)
-	ss.s3Uploader = newStoreRecorder(store, dvrStreamer, liveRecPrefix+dvrStreamer+"/", sessionRecorder{ss})
+	ss.s3Uploader = newStoreRecorder(store, dvrStreamer, liveRecPrefix+dvrStreamer+"/", sessionRecorder{ss: ss})
 
 	data := signedSegment(t)
 	start := time.Now().Add(-10 * time.Minute)

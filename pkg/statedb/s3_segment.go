@@ -26,9 +26,15 @@ type S3Segment struct {
 	// Session is the recording whose tracks the object is part of (see
 	// RecordedTrack), if any.
 	Session string `gorm:"column:session;index"`
-	Bucket  string `gorm:"column:bucket;not null"`
-	Key     string `gorm:"column:key;not null"`
-	URL     string `gorm:"column:url"`
+	// TrackID is the single MP4 track ID stored in this object, or 0 for legacy
+	// interleaved multi-track recording objects.
+	TrackID uint32 `gorm:"column:track_id;default:0"`
+	// IsRendition marks a station-transcoded video rendition recording object
+	// (distinct from source video/audio/caption tracks).
+	IsRendition bool   `gorm:"column:is_rendition;default:false"`
+	Bucket      string `gorm:"column:bucket;not null"`
+	Key         string `gorm:"column:key;not null"`
+	URL         string `gorm:"column:url"`
 	// StartedAt is the media start time of the object's earliest segment.
 	// Segments can reach the uploader slightly out of start-time order, so
 	// it's the first one queued until RecordComplete lowers it to the
@@ -57,6 +63,12 @@ func (state *StatefulDB) RecordStart(ctx context.Context, repoDID, bucket, key, 
 
 // RecordStartWithMode inserts a new S3Segment row tagged with whether it was recorded for DVR only.
 func (state *StatefulDB) RecordStartWithMode(ctx context.Context, repoDID, bucket, key, livestreamURI string, started time.Time, dvrOnly bool) (string, error) {
+	return state.RecordStartForTrack(ctx, repoDID, bucket, key, livestreamURI, started, dvrOnly, 0, false)
+}
+
+// RecordStartForTrack inserts a new S3Segment row for a single-track (trackID > 0)
+// or legacy interleaved (trackID == 0) recording object.
+func (state *StatefulDB) RecordStartForTrack(ctx context.Context, repoDID, bucket, key, livestreamURI string, started time.Time, dvrOnly bool, trackID uint32, isRendition bool) (string, error) {
 	uu, err := uuid.NewV7()
 	if err != nil {
 		return "", err
@@ -66,6 +78,8 @@ func (state *StatefulDB) RecordStartWithMode(ctx context.Context, repoDID, bucke
 		RepoDID:       repoDID,
 		LivestreamURI: livestreamURI,
 		DVROnly:       dvrOnly,
+		TrackID:       trackID,
+		IsRendition:   isRendition,
 		Bucket:        bucket,
 		Key:           key,
 		StartedAt:     started.UTC(),
@@ -97,7 +111,7 @@ func (state *StatefulDB) ListS3SegmentsForLivestreams(ctx context.Context, lives
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
 		Where("livestream_uri IN ? AND completed_at IS NOT NULL AND NOT dvr_only", livestreamURIs).
-		Order("started_at ASC").
+		Order("started_at ASC, is_rendition ASC, track_id ASC").
 		Find(&segs).Error
 	if err != nil {
 		return nil, err
@@ -114,7 +128,7 @@ func (state *StatefulDB) ListAllS3SegmentsForLivestreams(ctx context.Context, li
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
 		Where("livestream_uri IN ? AND completed_at IS NOT NULL", livestreamURIs).
-		Order("started_at ASC").
+		Order("started_at ASC, is_rendition ASC, track_id ASC").
 		Find(&segs).Error
 	if err != nil {
 		return nil, err
@@ -130,7 +144,7 @@ func (state *StatefulDB) ListS3SegmentsInRange(ctx context.Context, repoDID stri
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
 		Where("user_did = ? AND completed_at IS NOT NULL AND started_at <= ? AND completed_at >= ?", repoDID, to.UTC(), from.UTC()).
-		Order("started_at ASC").
+		Order("started_at ASC, is_rendition ASC, track_id ASC").
 		Find(&segs).Error
 	return segs, err
 }
@@ -209,21 +223,36 @@ func (state *StatefulDB) GetS3Segment(ctx context.Context, id string) (*S3Segmen
 }
 
 // FindS3SegmentAt locates the completed recording object key and byte range [off, off+size)
-// holding repoDID's canonical segment with exact media start time startMs.
-func (state *StatefulDB) FindS3SegmentAt(ctx context.Context, repoDID string, startMs int64) (key string, off, size int64, ok bool, err error) {
+// holding repoDID's canonical segment with exact media start time startMs. When trackID > 0,
+// single-track objects for trackID are preferred over legacy interleaved (trackID == 0) objects.
+func (state *StatefulDB) FindS3SegmentAt(ctx context.Context, repoDID string, startMs int64, trackID uint32) (key string, off, size int64, ok bool, err error) {
 	target := time.UnixMilli(startMs).UTC()
 	objs, err := state.ListS3SegmentsInRange(ctx, repoDID, target, target)
 	if err != nil {
 		return "", 0, 0, false, err
 	}
-	for _, obj := range objs {
-		var cur int64
-		for _, seg := range obj.Segments {
-			if seg.StartMs == startMs {
-				return obj.Key, cur, seg.Size, true, nil
+	findIn := func(wantTrack uint32) (string, int64, int64, bool) {
+		for _, obj := range objs {
+			if obj.TrackID != wantTrack {
+				continue
 			}
-			cur += seg.Size
+			var cur int64
+			for _, seg := range obj.Segments {
+				if seg.StartMs == startMs {
+					return obj.Key, cur, seg.Size, true
+				}
+				cur += seg.Size
+			}
 		}
+		return "", 0, 0, false
+	}
+	if trackID > 0 {
+		if k, o, sz, found := findIn(trackID); found {
+			return k, o, sz, true, nil
+		}
+	}
+	if k, o, sz, found := findIn(0); found {
+		return k, o, sz, true, nil
 	}
 	return "", 0, 0, false, nil
 }
@@ -244,7 +273,7 @@ func (state *StatefulDB) ListCompletedS3SegmentsForRepo(ctx context.Context, rep
 	var segs []S3Segment
 	err := state.DB.WithContext(ctx).
 		Where("user_did = ? AND completed_at IS NOT NULL", repoDID).
-		Order("started_at ASC").
+		Order("started_at ASC, is_rendition ASC, track_id ASC").
 		Find(&segs).Error
 	return segs, err
 }

@@ -184,6 +184,7 @@ type Model interface {
 	GetMediaTrackByURI(ctx context.Context, uri string) (*MediaTrack, error)
 	TrackBlobs(ctx context.Context, tracks []comatproto.RepoStrongRef) ([]string, error)
 	GetMediaTracksByBlob(ctx context.Context, blob string) ([]*MediaTrack, error)
+	GetMediaTracksByRepoBlob(ctx context.Context, did, cid string) ([]*MediaTrack, error)
 
 	UpsertTamlTranscript(ctx context.Context, rec ingdasl.TamlTranscript, aturi syntax.ATURI) error
 	UpsertTamlChunk(ctx context.Context, rec ingdasl.TamlChunk, aturi syntax.ATURI) error

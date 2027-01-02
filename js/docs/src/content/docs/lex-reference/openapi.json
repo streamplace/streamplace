@@ -6941,7 +6941,7 @@
     },
     "/xrpc/place.stream.playback.getVideoPlaylist": {
       "get": {
-        "summary": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` and `captions` are omitted, a single-track media playlist when `track` is supplied, or a WebVTT subtitle media playlist when `captions` is supplied. The master playlist lists the video's caption tracks as a SUBTITLES rendition group (GROUP-ID `cc`) that every variant references; subtitle segments are served by place.stream.caption.getCaptions and aligned to the video's segments. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record — today only place.stream.video records are supported, but the surface is collection-agnostic so other record types can join later.",
+        "summary": "Get an HLS CMAF playlist for a video. Returns a master playlist when `track` and `captions` are omitted, a single-track media playlist when `track` is supplied, or a WebVTT subtitle media playlist when `captions` is supplied. The master playlist lists the video's caption tracks as a SUBTITLES rendition group (GROUP-ID `cc`) that every variant references; subtitle segments are served by place.stream.caption.getCaptions and aligned to the video's segments. The playlist references each segment + per-track init segment via getVideoBlob, addressed by content hash. The `uri` is an AT-URI pointing at a playable record: a place.stream.video, an ing.dasl.muxl.track, or a place.stream.media.track.",
         "operationId": "place.stream.playback.getVideoPlaylist",
         "tags": ["place.stream.playback"],
         "responses": {
@@ -6992,10 +6992,10 @@
             "name": "uri",
             "in": "query",
             "required": true,
-            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>).",
+            "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>, at://did:plc:.../ing.dasl.muxl.track/<rkey>, or at://did:plc:.../place.stream.media.track/<rkey>).",
             "schema": {
               "type": "string",
-              "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>).",
+              "description": "AT-URI of the record to play back (e.g. at://did:plc:.../place.stream.video/<rkey>, at://did:plc:.../ing.dasl.muxl.track/<rkey>, or at://did:plc:.../place.stream.media.track/<rkey>).",
               "format": "uri"
             }
           },

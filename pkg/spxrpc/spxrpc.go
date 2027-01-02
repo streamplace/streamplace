@@ -200,6 +200,12 @@ func NewServer(ctx context.Context, cli *config.CLI, model model.Model, stateful
 	// Clips stream with a Content-Length the generated stub can't set.
 	e.GET("/xrpc/place.stream.live.getClip", s.HandleGetClip)
 	e.GET("/xrpc/place.stream.playback.getVideoClip", s.HandleGetVideoClip)
+	// Bluesky's video service API; uploadVideo and getJobStatus answer with
+	// bare jobStatus objects, which the generated stubs can't produce.
+	e.GET("/xrpc/app.bsky.video.getUploadLimits", s.HandleBskyGetUploadLimits)
+	e.POST("/xrpc/app.bsky.video.uploadVideo", s.HandleBskyUploadVideo)
+	e.GET("/xrpc/app.bsky.video.getJobStatus", s.HandleBskyGetJobStatus)
+	e.GET("/watch/:did/:cid/:file", s.HandleBskyWatch)
 	// glex code-generated these but we want them just passed upstream
 	e.POST("/xrpc/com.atproto.repo.createRecord", s.HandleWildcard)
 	e.POST("/xrpc/com.atproto.repo.putRecord", s.HandleWildcard)

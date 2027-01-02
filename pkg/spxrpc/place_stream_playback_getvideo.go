@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,15 +20,16 @@ import (
 	"stream.place/streamplace/pkg/blob"
 	"stream.place/streamplace/pkg/cdn"
 	"stream.place/streamplace/pkg/comatproto"
+	"stream.place/streamplace/pkg/constants"
 	"stream.place/streamplace/pkg/livehls"
 	"stream.place/streamplace/pkg/log"
 	"stream.place/streamplace/pkg/placestream"
 	"stream.place/streamplace/pkg/vod"
 )
 
-// videoCollection is the only collection getVideoPlaylist currently
-// knows how to dispatch on. The lexicon accepts any AT-URI so we have
-// room to grow into other playable record types without a wire break.
+// videoCollection is the record getVideoPlaylist plays besides bare
+// ing.dasl.muxl.track or place.stream.media.track records. The lexicon accepts
+// any AT-URI so we have room to grow into other playable record types.
 const videoCollection = "place.stream.video"
 
 // --- stubs for the auto-generated wrappers in stubs.go ------------------
@@ -449,9 +451,20 @@ func parseSingleRange(header string, size int64) (int64, int64, error) {
 // store plus the metafile — no extra round trips back to atproto
 // after this single resolve.
 func (s *Server) HandleGetVideoPlaylist(c echo.Context) error {
+	aturi, err := s.playbackURI(c, videoCollection, constants.MUXL_TRACK, constants.PLACE_STREAM_MEDIA_TRACK)
+	if err != nil {
+		return err
+	}
+	return s.servePlaylist(c, aturi)
+}
+
+// servePlaylist emits the master, media (?track=), or subtitle (?captions=)
+// playlist for the place.stream.video, ing.dasl.muxl.track, or
+// place.stream.media.track record at aturi.
+func (s *Server) servePlaylist(c echo.Context, aturi syntax.ATURI) error {
 	track := c.QueryParam("track")
 	captionTrack := c.QueryParam("captions")
-	playback, err := s.resolvePlaybackRequest(c, track != "" || captionTrack != "")
+	playback, err := s.resolvePlayback(c, aturi, track != "" || captionTrack != "")
 	if err != nil {
 		return err
 	}
@@ -552,6 +565,13 @@ type resolvedVideo struct {
 //     the clip's start/end millisecond bounds so the handler can
 //     restrict the emitted segments.
 func (s *Server) resolveVideoBlobs(ctx context.Context, uri string) (*resolvedVideo, error) {
+	if col := syntax.ATURI(uri).Collection().String(); col == constants.MUXL_TRACK || col == constants.PLACE_STREAM_MEDIA_TRACK {
+		blobs, err := s.resolveTrackBlobs(ctx, uri)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedVideo{blobs: blobs}, nil
+	}
 	videoRec, err := s.loadVideoRecord(ctx, uri)
 	if err != nil {
 		return nil, err
@@ -639,6 +659,43 @@ func (s *Server) trackBlobs(ctx context.Context, tracks []comatproto.RepoStrongR
 	if err != nil {
 		log.Error(ctx, "playback: TrackBlobs failed", "error", err)
 		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if len(blobs) == 0 {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+	}
+	return blobs, nil
+}
+
+// resolveTrackBlobs returns the content blob CID(s) of a bare track record.
+// When the track carries a repoBlob (e.g. app.bsky.video), all sibling tracks
+// sharing that repoBlob are included so video and audio play together.
+func (s *Server) resolveTrackBlobs(ctx context.Context, uri string) ([]string, error) {
+	track, err := s.model.GetMediaTrackByURI(ctx, uri)
+	if err != nil {
+		log.Error(ctx, "playback: GetMediaTrackByURI failed", "uri", uri, "error", err)
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if track == nil || track.Blob == "" {
+		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")
+	}
+	if track.RepoBlob == "" {
+		return []string{track.Blob}, nil
+	}
+	siblings, err := s.model.GetMediaTracksByRepoBlob(ctx, track.RepoDID, track.RepoBlob)
+	if err != nil {
+		log.Error(ctx, "playback: GetMediaTracksByRepoBlob failed", "did", track.RepoDID, "repoBlob", track.RepoBlob, "error", err)
+		return nil, echo.NewHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	blobs := make([]string, 0, len(siblings))
+	for _, sib := range siblings {
+		if sib.URI != uri {
+			if err := s.gateVideo(ctx, sib.URI, sib.RepoDID); err != nil {
+				return nil, err
+			}
+		}
+		if sib.Blob != "" && !slices.Contains(blobs, sib.Blob) {
+			blobs = append(blobs, sib.Blob)
+		}
 	}
 	if len(blobs) == 0 {
 		return nil, echo.NewHTTPError(http.StatusNotFound, "TrackNotFound")

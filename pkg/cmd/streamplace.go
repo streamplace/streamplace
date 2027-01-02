@@ -598,14 +598,15 @@ func runMain(ctx context.Context, build *config.BuildFlags, platformJobs []jobFu
 			}
 		}
 		return vod.ProcessVOD(ctx, cli, state, vodStore, vod.Input{
-			UploadID: t.UploadID,
-			RepoDID:  t.RepoDID,
-			MimeType: t.MimeType,
-			Filename: t.Filename,
-			Size:     t.Size,
-			Backend:  t.Backend,
-			Location: t.Location,
-			Metadata: uploaderMeta,
+			UploadID:  t.UploadID,
+			RepoDID:   t.RepoDID,
+			MimeType:  t.MimeType,
+			Filename:  t.Filename,
+			Size:      t.Size,
+			Backend:   t.Backend,
+			Location:  t.Location,
+			Metadata:  uploaderMeta,
+			BskyVideo: t.BskyVideo,
 		})
 	})
 	// Live-to-VOD finalize. Resolves the streamer's live signing key here

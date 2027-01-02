@@ -246,7 +246,7 @@ func TestProcessedUploadRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, p.Tracks)
 	pds := &fakePDS{}
-	_, err = publishSharedBlobTracks(context.Background(), pds, "did:plc:alice", "bafkr4is", 10, "did:key:z1", p.VODResult)
+	_, err = publishSharedBlobTracks(context.Background(), pds, "did:plc:alice", "bafkr4is", 10, "did:key:z1", p.VODResult, nil)
 	require.NoError(t, err)
 	require.Len(t, pds.records, 2)
 	for _, rec := range pds.records {
